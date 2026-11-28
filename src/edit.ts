@@ -86,10 +86,8 @@ function authorizationFailure(error:unknown):boolean{
 }
 let pdfDownloading=false;
 let saving = false;
-let deletionPending=false;
 let deletionConfirming=false;
 let deletionNeedsReload=false;
-let deletionAuthorization:(()=>boolean)|undefined;
 let leavingAfterSave = false;
 
 const employerInput=$<HTMLSelectElement>('employer-id');
@@ -104,9 +102,9 @@ let employerRoleSelectionRequired=false;
 function refreshEmployerSelect(selected?:string):void{
  renderEmployerSelect(employerInput,employerDirectory,getValues().job,selected);
 }
-employerManage.addEventListener('click',event=>{if(!canUseRecord()||saving||deletionPending||deletionNeedsReload||employerRefreshing){event.preventDefault();return;}employerManageOpened=true;employerRefresh.hidden=false;});
+employerManage.addEventListener('click',event=>{if(!canUseRecord()||saving||deletionConfirming||deletionNeedsReload||employerRefreshing){event.preventDefault();return;}employerManageOpened=true;employerRefresh.hidden=false;});
 async function refreshEmployerDirectory(allowPrompt:boolean){
- if(!record||!canUseRecord()||saving||deletionPending||deletionNeedsReload||employerRefreshing)return;
+ if(!record||!canUseRecord()||saving||deletionConfirming||deletionNeedsReload||employerRefreshing)return;
  const authorized=captureOperationAuthorization(),target=record,epoch=sharedNavigationEpoch();
  employerRefreshing=true;employerRefresh.disabled=true;employerStatus.textContent='勤務先一覧を確認しています…';updateUI();
  try{
@@ -186,17 +184,14 @@ function updateUI(): void {
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
   const zeroCount=zeroInputTargets(getValues()).length;
   if(zeroCount===0)zeroCheckbox.checked=false;
-  zeroApproval.hidden=deletionPending||deletionNeedsReload||zeroCount===0;
-  zeroCheckbox.disabled=saving||employerRefreshing||deletionPending||deletionConfirming||deletionNeedsReload||zeroCount===0;
+  zeroApproval.hidden=deletionNeedsReload||zeroCount===0;
+  zeroCheckbox.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload||zeroCount===0;
   const values = effectiveValues();
   const { errors, warnings } = validatePayrollForm(values);
   const selected=employerInput.value||undefined;
   if(employerRoleSelectionRequired||!validEmployerId(selected)||!employerAssignmentAllowed(employerDirectory,values.job,selected,record))errors.unshift('勤務区分に対応する勤務先（または未設定）を選び直してください。');
   const changed = hasUnsavedChanges();
-  form.inert=saving||deletionPending||deletionNeedsReload;
-  deleteButton.textContent=deletionPending?'元に戻す':'削除';
-  deleteButton.setAttribute('aria-label',deletionPending?'明細の削除を取り消す':'明細を削除待ちにする');
-  saveButton.textContent=deletionPending?'削除を確定':'変更を保存';
+  form.inert=saving||deletionConfirming||deletionNeedsReload;
   renderReviewConfirmation(reviewConfirmation,confirmDiff,{required:changed&&warnings.length>0,approved:hasApproval(),disabled:saving||errors.length>0,warnings,rows:personalReviewRows(values)});
   currentReview.textContent=errors.length?'現在の入力内容にエラーがあります。':warnings.length?`現在の検算警告：${warnings.length}件${changed?'（保存前の入力内容）':'（保存済みの入力内容）'}`:'検算警告なし（未入力項目を除く）';
   // Show the same calculated rows for saved warnings, without asking for a new approval until edited.
@@ -209,17 +204,17 @@ function updateUI(): void {
   status.textContent = errors[0] ?? (changed&&warnings.length&&!hasApproval() ? '確認事項を原本と照合してください。' : changed
     ? '未保存の変更があります。'
     : '');
-  saveButton.disabled = saving || employerRefreshing || !changed || errors.length > 0 || Boolean(warnings.length && !hasApproval());
-  employerInput.disabled=saving||employerRefreshing||deletionPending||deletionNeedsReload;
-  if(deletionPending||deletionNeedsReload){
+  saveButton.disabled = saving || deletionConfirming || employerRefreshing || !changed || errors.length > 0 || Boolean(warnings.length && !hasApproval());
+  employerInput.disabled=saving||employerRefreshing||deletionNeedsReload;
+  if(deletionNeedsReload){
     reviewConfirmation.hidden=true;currentReview.hidden=true;
     status.removeAttribute('data-routine');
-    status.textContent=deletionNeedsReload?'最新データを確認するため画面を開き直してください。':'削除待ち。確定するまで保存済みの明細は変更しません。';
-    saveButton.disabled=saving||deletionConfirming||deletionNeedsReload||!deletionAuthorization?.();
+    status.textContent='最新データを確認するため画面を開き直してください。';
+    saveButton.disabled=true;
   }
-  currentReview.hidden=deletionPending||deletionNeedsReload;
-  deleteButton.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload;
-  diagnosticButton.disabled=saving||employerRefreshing||deletionPending||deletionConfirming||deletionNeedsReload;
+  currentReview.hidden=deletionNeedsReload;
+  deleteButton.disabled=saving||pdfDownloading||employerRefreshing||deletionConfirming||deletionNeedsReload;
+  diagnosticButton.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload;
   const ready=canUseRecord();
   originalLink.inert=!ready;downloadLink.inert=!ready;employerManage.inert=!ready;employerRefresh.disabled=!ready||employerRefreshing;
   if(ready){originalLink.href=`../view/index.html#id=${encodeURIComponent(String(record.id))}`;downloadLink.href='#';}
@@ -228,7 +223,7 @@ function updateUI(): void {
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';
   }
   recheckButton.hidden=verification!=='failed'&&verification!=='preview';
-  recheckButton.disabled=saving||pdfDownloading||deletionPending||employerRefreshing;
+  recheckButton.disabled=saving||pdfDownloading||deletionConfirming||employerRefreshing;
 }
 diagnosticButton.addEventListener('click',()=>{
   if(!record||diagnosticButton.disabled)return;
@@ -272,8 +267,7 @@ confirmDiff.addEventListener('change', () => { draftTouched=true;reviewApproval=
 zeroCheckbox.addEventListener('change',()=>{draftTouched=true;reviewApproval=null;clearInlineError(errorView);updateUI();});
 saveButton.addEventListener('click', async () => {
   if(!canUseRecord())return;
-  if(deletionPending){await commitPendingDeletion();return;}
-  if (!record || saving || employerRefreshing || deletionNeedsReload || !hasUnsavedChanges()) return;
+  if (!record || saving || deletionConfirming || employerRefreshing || deletionNeedsReload || !hasUnsavedChanges()) return;
   const employerId=employerInput.value.trim()||undefined;
   const formValues = applicablePayrollForm(effectiveValues());
   if(employerRoleSelectionRequired||!validEmployerId(employerId)||!employerAssignmentAllowed(employerDirectory,formValues.job,employerId,record)){updateUI();return;}
@@ -367,25 +361,22 @@ saveButton.addEventListener('click', async () => {
     updateUI();
   }finally{perf.finish(completed);}
 });
-deleteButton.addEventListener('click',()=>{
-  if(!record||!canUseRecord()||saving||employerRefreshing||deletionConfirming||deletionNeedsReload)return;
-  if(!deletionPending)deletionAuthorization=captureOperationAuthorization();
-  if(!deletionAuthorization?.())return;
-  deletionPending=!deletionPending;updateUI();
-});
-async function commitPendingDeletion():Promise<void>{
-  if (!record || !canUseRecord() || saving || deletionConfirming || deletionNeedsReload || !deletionPending || !deletionAuthorization?.()) return;
+deleteButton.addEventListener('click',()=>{void confirmRecordDeletion();});
+async function confirmRecordDeletion():Promise<void>{
+  if (!record || !canUseRecord() || saving || pdfDownloading || employerRefreshing || deletionConfirming || deletionNeedsReload) return;
   const job = record.form.job === 'main' ? '本業' : '副業';
   const kind = record.form.kind === 'bonus' ? '賞与' : '給与';
-  const target=record,signature=recordSignature(record),operationEpoch=authEpoch(),authorized=deletionAuthorization;
+  const target=record,signature=recordSignature(record),operationEpoch=authEpoch(),authorized=captureOperationAuthorization();
+  if(!authorized())return;
   deletionConfirming=true;updateUI();
+  const guard=()=>authorized()&&canUseRecord()&&record===target&&recordSignature(record)===signature&&!saving&&!employerRefreshing&&!deletionNeedsReload;
   const approved=await confirmOperation({title:'給与明細を削除',subject:`${job} / ${employerDisplayName(employerDirectory,target.employerId,target.form.job)} / ${target.form.targetMonth}分 / ${kind}\n${target.fileName}`,tone:'danger',acceptLabel:'明細を削除',details:[
     '保存済みの入力情報とFinance連携用の収入情報から除外します。',
     '明細とFinance連携を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
     '編集中の未保存内容も破棄されます。復元には削除前のバックアップなどが必要です。',
-  ]},()=>authorized()&&deletionPending&&record===target);
+  ]},guard);
   deletionConfirming=false;
-  if(!approved||!authorized()||saving||record!==target||!deletionPending){updateUI();return;}
+  if(!approved||!guard()){updateUI();if(editAuthorized()&&!deleteButton.disabled)deleteButton.focus({preventScroll:true});return;}
   saving = true;
   appStatus.loading('明細を削除しています…');
   updateUI();
@@ -424,11 +415,10 @@ async function commitPendingDeletion():Promise<void>{
   }
 }
 window.addEventListener('beforeunload', event => {
-  if (leavingAfterSave || (!hasUnsavedChanges()&&!deletionPending&&!saving)) return;
+  if (leavingAfterSave || (!hasUnsavedChanges()&&!saving)) return;
   event.preventDefault();
   event.returnValue = '';
 });
-window.addEventListener('pagehide',()=>{if(!saving){deletionPending=false;deletionAuthorization=undefined;}});
 window.addEventListener('pageshow',event=>{if(event.persisted)updateUI();});
 window.addEventListener('focus',()=>{if(record&&!editAuthorized())discardUnauthorizedRecord();});
 /** Populate only on initial load or when no user draft would be overwritten. */
@@ -469,14 +459,14 @@ downloadLink.addEventListener('click',async event=>{
  finally{pdfDownloading=false;}
 });
 async function verifyRecord(id:number,yearHint?:string):Promise<void>{
- verification='checking';updateUI();
+ verification='checking';updateUI();appStatus.loading('最新の明細を確認しています…');
  try{
   let freshDirectory:EmployerEntry[]|undefined;
   const fresh=await getRecordSummary(id,yearHint,directory=>{freshDirectory=directory;});
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
   if(!freshDirectory)throw new Error('勤務先一覧を確認できませんでした。');
   if(!fresh){
-   if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';updateUI();return;}
+   if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';appStatus.warning('明細が更新されています。最新の明細を開き直してください。',true);updateUI();return;}
    record=undefined;editor.hidden=true;showError('保存済み明細が見つかりません。');return;
   }
   if(record&&recordSignature(record)===recordSignature(fresh)){
@@ -489,9 +479,9 @@ async function verifyRecord(id:number,yearHint?:string):Promise<void>{
     if(employerRoleSelectionRequired){const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='勤務先を選択してください';placeholder.disabled=true;employerInput.prepend(placeholder);employerInput.selectedIndex=0;}
    }
    record=fresh;verification='ready';updateUI();
-  }else if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';updateUI();return;}
+  }else if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';appStatus.warning('明細が更新されています。最新の明細を開き直してください。',true);updateUI();return;}
   else{verification='ready';renderRecord(fresh,freshDirectory);}
-  appStatus.clear();
+  appStatus.show('success','明細を読み込みました',false,{record:false});
  }catch(error){
   if(!editAuthorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}
   verification='failed';
@@ -511,10 +501,10 @@ void (async () => {
   editAuthorized=()=>session()&&unlocked();
   const preview=await perf.measure('edit-preview',()=>previewRecordSummary(id));
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
-  if(preview){verification='preview';renderRecord(preview.record,preview.directory);appStatus.clear();}
+  if(preview){verification='preview';renderRecord(preview.record,preview.directory);appStatus.show('success','明細を表示しました',false,{record:false});}
   completed=true;
  }catch(error){showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));return;}
  finally{perf.finish(completed);}
- recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionPending&&!employerRefreshing)void verifyRecord(id,yearHint);});
+ recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionConfirming&&!employerRefreshing)void verifyRecord(id,yearHint);});
  if(verification!=='preview')await verifyRecord(id,yearHint);
 })();

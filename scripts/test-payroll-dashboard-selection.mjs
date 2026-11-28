@@ -50,7 +50,7 @@ const A='emp_'+'a'.repeat(32),B='emp_'+'b'.repeat(32);records[0].employerId=A;re
 const el=id=>{if(!fields.has(id))fields.set(id,{textContent:''});return fields.get(id);};
 const button={disabled:false,title:''};
 const bonusToggle={checked:true};
-const ctx={saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},renderPendingDeletion(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
+const ctx={saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},updateDeletionControls(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
 runInNewContext(stripTypeScriptTypes(selector+render+update,{mode:'strip'})+'\nglobalThis.doRender=render;globalThis.exportSelection=()=>selectedPeriodRecords().filter(r=>r.form.job===\'side\');',ctx);
 ctx.doRender();assert.equal(el('total-gross').textContent,'180000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);
 bonusToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'120000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(lists.get('side'),[3,4]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);
@@ -71,7 +71,7 @@ ctx.forecastToggle.checked=true;bonusToggle.checked=false;ctx.doRender();assert.
 const drilldown=src.slice(src.indexOf('function showMissingRecords('),src.indexOf('function updateSummary('));
 let request,guard,authorized=true;
 const drillCtx={summary,withEstimates,periodMode:'fiscal',yearSelect:{value:'2026'},dashboardLoading:false,dashboardStale:false,deletionBusy:()=>false,
- captureOperationAuthorization:()=>()=>authorized,employerName:()=>'<synthetic>',pendingDeletion:{has:()=>false},
+ captureOperationAuthorization:()=>()=>authorized,employerName:()=>'<synthetic>',
  fiscalYearOfTargetMonth:()=>2026,editPeriodQuery:()=> 'mode=fiscal&year=2026',showOperationMessage:(req,g)=>{request=req;guard=g;}};
 runInNewContext(stripTypeScriptTypes(drilldown,{mode:'strip'})+'\nglobalThis.open=showMissingRecords;',drillCtx);
 const trigger={isConnected:true};
@@ -80,7 +80,6 @@ drillCtx.open('total','taxable',fiscal,[sample,unknown],trigger);
 assert.equal(request.links.length,1);assert.match(request.links[0].href,/#id=3&mode=fiscal&year=2026&hintYear=2026$/);
 assert.equal(request.links[0].label,'synthetic-statement.pdf');assert.match(request.links[0].description,/2026年12月 · 副業 · <synthetic> · 給与/);assert.deepEqual(Array.from(request.details),['未入力の明細：1件']);assert.match(request.afterLinks.join('\n'),/見込みの算出不足：1件/);
 assert.equal(request.afterLinks.length,1);assert.doesNotMatch(request.afterLinks.join('\n'),/0を入力/);
-drillCtx.pendingDeletion.has=()=>true;drillCtx.open('total','taxable',fiscal,[unknown],trigger);assert.match(request.links[0].description,/削除待ち$/);drillCtx.pendingDeletion.has=()=>false;
 assert.equal(guard(),true);trigger.isConnected=false;assert.equal(guard(),false);trigger.isConnected=true;authorized=false;assert.equal(guard(),false);authorized=true;
 drillCtx.open('main','taxable',[records[0]],[unknown],trigger);assert.equal(request.links.length,0);assert.match(request.details[0],/未入力はありません/);assert.match(request.afterLinks[0],/見込みの算出不足：1件/);
 drillCtx.open('side','nonTaxable',[records[2],records[3]],[],trigger);assert.equal(request.links.length,1);assert.match(request.links[0].href,/#id=3&/);assert.equal(request.afterLinks.length,0);

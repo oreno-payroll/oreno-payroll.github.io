@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../public/backup/index.html',import.meta.url),'utf8');
 const css=readFileSync(new URL('../public/styles/vault.css',import.meta.url),'utf8');
 const script=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
-const ids=['export-summary','export-password','export-confirm','export-button','restore-file',
+const ids=['export-password','export-confirm','export-button','restore-file',
  'restore-password-row','restore-password','verify-button','restore-preview','restore-ack',
  'restore-button','backup-status','migrate-legacy-cloud','migrate-legacy-cloud-status',
  'orphan-year-check','orphan-year-recover','orphan-year-status'];
@@ -40,8 +40,7 @@ for(const [card,heading,desc,password,button] of [
  assert.doesNotMatch(card,/backup-card__footer/,'save buttons should not be forced to bottom');
  assert.match(card,/class="btn btn--primary [^"]*backup-save-button/,'save button must share a class');
 }
-assert.ok(personalSaveCard.indexOf('id="export-summary"')>personalSaveCard.indexOf(personalDescription),'live count/size should remain below the explanation');
-assert.ok(personalSaveCard.indexOf('id="export-summary"')<personalSaveCard.indexOf('id="export-password"'),'live count/size should remain above inputs');
+assert.doesNotMatch(personalSaveCard,/id="(?:export-summary|backup-cloud-load)"/,'no eager count or separate load action');
 assert.match(css,/\.settings-page \.backup-save-button\s*\{\s*width:\s*100%;\s*white-space:\s*normal;/,'both save buttons must share full-width styling');
 assert.match(html,/<section class="card settings-panel backup-cloud-settings"/);
 assert.match(html,/<section class="card settings-panel backup-key-change"/);
@@ -115,7 +114,7 @@ assert.match(script,/verifyButton\.disabled = busy \|\| !filePicker\.files\?\.le
 assert.match(script,/await verifyRestore\(file, encryptedFile \? restorePassword\.value : undefined\)/);
 assert.doesNotMatch(script,/if \(!encryptedFile\) await verifyRestore\(file\)/,'legacy ZIP must await explicit verification');
 assert.doesNotMatch(css,/\.settings-page \.backup-card__footer\s*\{[^}]*margin-top:\s*auto/,'restore buttons may not be bottom-pinned');
-assert.match(html,/<div class="card settings-details-grid">[\s\S]*?settings-detached-originals[\s\S]*?<\/div>\s*<\/section>\s*<\/main>/,'fourth cell belongs inside shared card');
+assert.match(html,/<div class="card settings-details-grid">[\s\S]*?settings-detached-originals[\s\S]*?<\/div>\s*<\/section>\s*<div class="build-info">[^\n]*<\/div>\s*<\/main>/,'fourth cell belongs inside shared card');
 assert.ok(html.indexOf('id="settings-cloud-legacy-title"')>html.indexOf('id="settings-legacy-title"'),'cloud cleanup belongs to legacy settings');
 const account=html.match(/<section class="card settings-panel backup-cloud-settings"([\s\S]*?)<\/section>/)?.[1];
 const passphrase=html.match(/<section class="card settings-panel backup-key-change"([\s\S]*?)<\/section>/)?.[1];

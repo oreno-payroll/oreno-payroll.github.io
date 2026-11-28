@@ -12,7 +12,6 @@ import { capturePdfHandoffAuthorization,captureOperationAuthorization } from './
 import { deleteRecords, getOriginalForVerifiedEdit, getOriginalForBatchExport, loadRecordSummaries, summaryCacheInfo, recordSignature, type SavedPayrollRecord, type SavedPayrollSummary } from './storage/payrollStore';
 import {PayrollPartialSuccessError} from './storage/operationError';
 import {incompleteDeleteIncomeNotice,incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
-import {PendingDeletion} from './ui/pendingDeletion';
 import {mutationEpoch,authEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
 import { amountOrMissing } from './storage/payrollValidation';
 import { summary, withEstimates, type Summary, type SummaryKey } from './forecast/summary';
@@ -83,48 +82,28 @@ let legacyDirectory:LegacyEmployer[]=[];
 function employerName(record:SavedPayrollSummary):string{return employerDisplayName(employerDirectory,record.employerId,record.form.job,legacyDirectory);}
 const visibleCounts: Record<Job, number> = { main: 50, side: 50 };
 const deletingRecordIds = new Set<number>();
-const pendingDeletion=new PendingDeletion();
-const deletionPanel=required<HTMLDetailsElement>('#pending-deletion');
-const deletionList=required<HTMLUListElement>('#pending-deletion-list');
-const deletionStatus=required<HTMLElement>('#pending-deletion-status');
-const deletionSave=required<HTMLButtonElement>('#pending-deletion-save');
-const deletionUndo=required<HTMLButtonElement>('#pending-deletion-undo');
-let deletionAuthorization:(()=>boolean)|undefined;
 let confirmingDeletion=false;
 const deletionBusy=()=>confirmingDeletion||deletingRecordIds.size>0;
-function deletionMatches():boolean{return pendingDeletion.matches(saved.map(r=>({id:r.id,signature:recordSignature(r)})));}
 function deletionLabel(record:SavedPayrollSummary):string{return `${record.form.targetMonth} / ${record.form.job==='main'?'本業':'副業'} / ${employerName(record)} / ${record.fileName}`;}
-function renderPendingDeletion():void{
- if(deletionPanel.hidden&&pendingDeletion.size)deletionPanel.open=true;
- deletionPanel.hidden=pendingDeletion.size===0;
- deletionList.replaceChildren();
- const blocked=deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale;
- const current=!pendingDeletion.size||deletionMatches();
- deletionStatus.textContent=`削除待ち ${pendingDeletion.size}件（すべての期間・絞り込みを含む）`+(current?'':'。対象が更新されました。取り消して選び直してください。');
- for(const target of pendingDeletion.snapshot()){
-  const li=document.createElement('li'),name=document.createElement('span'),undo=document.createElement('button');
-  name.textContent=saved.find(r=>r.id===target.id)?deletionLabel(saved.find(r=>r.id===target.id)!):target.label;undo.type='button';undo.className='btn btn--secondary';undo.textContent='元に戻す';undo.disabled=deletionBusy();
-  undo.addEventListener('click',()=>{if(!deletionBusy()){pendingDeletion.remove(target.id);render();}});li.append(name,undo);deletionList.append(li);
- }
- deletionUndo.disabled=deletionBusy();
- deletionSave.disabled=blocked||!current||!pendingDeletion.size||!deletionAuthorization?.();
+function updateDeletionControls():void{
+ document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{
+  button.disabled=deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale;
+ });
 }
-deletionUndo.addEventListener('click',()=>{if(!deletionBusy()){pendingDeletion.clear();deletionAuthorization=undefined;render();}});
-window.addEventListener('beforeunload',event=>{if(pendingDeletion.size||deletingRecordIds.size){event.preventDefault();event.returnValue='';}});
-window.addEventListener('pagehide',()=>{pendingDeletion.clear();deletionAuthorization=undefined;});
-deletionSave.addEventListener('click',async()=>{
- if(deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale||!pendingDeletion.size||!deletionMatches()||!deletionAuthorization?.())return;
- const targets=pendingDeletion.snapshot(),authorized=deletionAuthorization;
- const guard=()=>authorized()&&!exportingSideZip&&!dashboardLoading&&!dashboardStale&&deletionMatches()&&JSON.stringify(targets)===JSON.stringify(pendingDeletion.snapshot());
- confirmingDeletion=true;renderPendingDeletion();
- const approved=await confirmOperation({title:'削除待ちの明細を確定',subject:`給与明細 ${targets.length}件`,tone:'danger',acceptLabel:'明細を削除',details:[
-  ...targets.map(t=>{const record=saved.find(r=>r.id===t.id);return record?deletionLabel(record):t.label;}),
+window.addEventListener('beforeunload',event=>{if(deletingRecordIds.size){event.preventDefault();event.returnValue='';}});
+async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButtonElement):Promise<void>{
+ if(deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale)return;
+ const targets=[{id:record.id,signature:recordSignature(record)}],authorized=captureOperationAuthorization();
+ const guard=()=>authorized()&&!exportingSideZip&&!dashboardLoading&&!dashboardStale&&saved.some(r=>r.id===targets[0].id&&recordSignature(r)===targets[0].signature);
+ if(!guard())return;
+ confirmingDeletion=true;
+ const approved=await confirmOperation({title:'給与明細を削除',subject:deletionLabel(record),tone:'danger',acceptLabel:'明細を削除',details:[
   '明細情報とFinance連携用の収入情報から選択した明細を除外します。',
   '明細とFinance連携を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
   '復元には削除前のバックアップなどが必要です。',
  ]},guard);
  confirmingDeletion=false;
- if(!approved||!guard()){renderPendingDeletion();return;}
+ if(!approved||!guard()){updateDeletionControls();if(authorized()&&trigger.isConnected&&!trigger.disabled)trigger.focus({preventScroll:true});return;}
  for(const target of targets)deletingRecordIds.add(target.id);
  render();
  appStatus.loading(`明細 ${targets.length}件を削除しています…`);
@@ -147,13 +126,13 @@ deletionSave.addEventListener('click',async()=>{
    await showOperationMessage({title:'削除結果を確認してください',details:[completion.message],tone:'danger',acceptLabel:'閉じる'},authorized);
   }
  }finally{
-  pendingDeletion.clear();deletionAuthorization=undefined;deletingRecordIds.clear();
+  deletingRecordIds.clear();
  }
  if(authorized()){
   if(completion.kind==='success')recordNotification('delete-saved','success');
   await refreshDashboard(true,completion);
  }
-});
+}
 const sideZipButton = required<HTMLButtonElement>('#download-side-zip');
 let exportingSideZip = false;
 let statementKind: StatementKindFilter = 'all';
@@ -167,7 +146,7 @@ sideZipButton.addEventListener('click', async () => {
   const side = selectedPeriodRecords().filter(item => item.form.job === 'side');
   if (!side.length) return;
   exportingSideZip = true;
-  renderPendingDeletion();
+  updateDeletionControls();
   const noticeScope=appStatus.begin('pdf-zip'),authorized=captureOperationAuthorization();
   appStatus.show('loading','副業PDFをまとめています…',false,{scope:noticeScope});
   sideZipButton.disabled = true;
@@ -212,7 +191,7 @@ sideZipButton.addEventListener('click', async () => {
     if(authorized())appStatus.show('error',`副業PDFのZIP作成に失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
   } finally {
     exportingSideZip = false;
-    renderPendingDeletion();
+    updateDeletionControls();
     sideZipButton.disabled = dashboardLoading || dashboardStale || selectedPeriodRecords().every(item => item.form.job !== 'side');
   }
 });
@@ -359,7 +338,7 @@ function showMissingRecords(prefix:'total'|Job,key:SummaryKey,records:readonly S
   if(projected.length)afterLinks.push(`見込みの算出不足：${projected.length}件（編集対象の明細ではありません）。\n${projected.map(e=>`${e.month} / ${role(e.job)} / ${kind(e.kind)}`).join('\n')}`);
   const links=[...actual].sort((a,b)=>b.form.targetMonth.localeCompare(a.form.targetMonth)||b.form.paymentDate.localeCompare(a.form.paymentDate)).map(record=>({
     label:record.fileName,
-    description:`${record.form.targetMonth.replace(/^(\d{4})-(\d{2})$/,(_,year,month)=>`${year}年${Number(month)}月`)} · ${role(record.form.job)} · ${employerName(record)} · ${kind(record.form.kind)}${pendingDeletion.has(record.id)?' · 削除待ち':''}`,
+    description:`${record.form.targetMonth.replace(/^(\d{4})-(\d{2})$/,(_,year,month)=>`${year}年${Number(month)}月`)} · ${role(record.form.job)} · ${employerName(record)} · ${kind(record.form.kind)}`,
     href:editRecordHref(record),
   }));
   void showOperationMessage({title:`${prefix==='total'?'総収入':role(prefix)}：${labels[key]}の未入力`,details,links,afterLinks,acceptLabel:'閉じる'},guard);
@@ -393,15 +372,13 @@ function updateSummary(prefix: 'total' | Job, result: Summary, count: number, re
 }
 function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:string): void {
   const list = required<HTMLUListElement>(`#${job}-records`);
-  const pendingCount=records.filter(record=>pendingDeletion.has(record.id)).length;
-  records=records.filter(record=>!pendingDeletion.has(record.id));
   required<HTMLElement>(`#${job}-count`).textContent = `${records.length}件`;
   list.replaceChildren();
   if (!records.length) {
     const li = document.createElement('li');
     li.className = 'empty-state';
     const strong = document.createElement('strong');
-    strong.textContent = pendingCount?"削除待ちの明細は上の一覧で確認できます":emptyMessage??(saved.some(item=>item.form.job===job)?(selectedPeriodRecords().some(item=>item.form.job===job)?'条件に一致する明細はありません':'この期間の明細はありません'):'明細が登録されていません');
+    strong.textContent = emptyMessage??(saved.some(item=>item.form.job===job)?(selectedPeriodRecords().some(item=>item.form.job===job)?'条件に一致する明細はありません':'この期間の明細はありません'):'明細が登録されていません');
     li.append(strong);
     list.append(li);
     return;
@@ -490,17 +467,11 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
     remove.type = 'button';
     remove.className = 'btn btn--icon btn--delete';
     remove.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#icon-trash"></use></svg>';
-    remove.setAttribute('aria-label', `${record.fileName} を削除待ちにする`);
-    remove.title = '削除待ちにする（確定までは暗号化PDF原本はOneDriveに保持）';
+    remove.setAttribute('aria-label', `${record.fileName} を削除`);
+    remove.title = '明細を削除（暗号化PDF原本は保全）';
     remove.dataset.recordId=String(record.id);
-    remove.disabled = deletionBusy() || dashboardLoading || dashboardStale;
-    remove.addEventListener('click', () => {
-      if (deletionBusy()||dashboardLoading||dashboardStale||!saved.some(r=>r.id===record.id&&recordSignature(r)===recordSignature(record)))return;
-      if(!pendingDeletion.size)deletionAuthorization=captureOperationAuthorization();
-      if(!deletionAuthorization?.())return;
-      pendingDeletion.toggle({id:record.id,signature:recordSignature(record),label:deletionLabel(record)});
-      render();
-    });
+    remove.disabled = deletionBusy() || exportingSideZip || dashboardLoading || dashboardStale;
+    remove.addEventListener('click', () => {void confirmRecordDeletion(record,remove);});
     actions.append(edit, download, remove);
     item.append(left, actions);
     list.append(item);
@@ -584,7 +555,7 @@ function render(): void {
     side.filter(item => item.form.kind === 'salary').length + sideProjected.filter(item => item.kind === 'salary').length);
   renderList('main', listRecords.filter(item => item.form.job === 'main'));
   renderList('side', listRecords.filter(item => item.form.job === 'side'));
-  renderPendingDeletion();
+  updateDeletionControls();
 }
 function changeMode(mode: PeriodMode): void {
   if (!dashboardHasView || periodMode === mode) return;
@@ -633,7 +604,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   if(refreshButton)refreshButton.disabled=true;
   // Keep last complete data visible while rechecking. Block cloud mutations, not local filters.
   document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{button.disabled=true;});
-  renderPendingDeletion();
+  updateDeletionControls();
   const preferred=initialYear??currentPeriodYear();
   periodLabel.setAttribute('aria-busy','true');
   updatePeriodControls();
@@ -695,10 +666,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     periodLabel.removeAttribute('aria-busy');
     dashboardLoading=false;updatePeriodControls();
     if(refreshButton)refreshButton.disabled=false;
-    document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{
-      button.disabled=dashboardStale||deletionBusy();
-    });
-    renderPendingDeletion();
+    updateDeletionControls();
     if(dashboardHasView&&!dashboardStale)
       sideZipButton.disabled=exportingSideZip||selectedPeriodRecords().every(item=>item.form.job!=='side');
   }
@@ -717,7 +685,7 @@ window.addEventListener('storage',event=>{
   const indicator=document.getElementById('payroll-data-freshness');
   if(indicator){indicator.textContent=dashboardFreshnessLabel('stale');indicator.dataset.freshness='stale';}
   document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{button.disabled=true;});
-  sideZipButton.disabled=true;renderPendingDeletion();
+  sideZipButton.disabled=true;updateDeletionControls();
  }
 });
 window.addEventListener('focus',()=>{

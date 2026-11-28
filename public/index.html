@@ -94,12 +94,10 @@
         </div>
 
         <details class="total-breakdown"><summary class="accordion-summary">支給・控除の内訳</summary>
-        <div class="total-card__details total-card__tax" aria-label="支給額の内訳">
+        <div class="total-card__details">
           <div class="metric"><span class="metric__label">課税支給額</span><strong class="metric__value" id="total-taxable">--</strong></div>
           <div class="metric"><span class="metric__label">非課税支給額</span><strong class="metric__value" id="total-non-taxable">--</strong></div>
           <div class="metric"><span class="metric__label">控除額 <span class="metric__hint">総支給額 − 手取り</span></span><strong class="metric__value" id="total-deductions">--</strong></div>
-        </div>
-        <div class="total-card__details" aria-label="控除と交通費の内訳">
           <div class="metric"><span class="metric__label">所得税（年調含む）</span><strong class="metric__value" id="total-income-tax">--</strong></div>
           <div class="metric"><span class="metric__label">住民税</span><strong class="metric__value" id="total-resident-tax">--</strong></div>
           <div class="metric"><span class="metric__label">社会保険料</span><strong class="metric__value" id="total-social-insurance">--</strong></div>
@@ -172,12 +170,6 @@
             <label><input type="radio" name="statement-kind" value="bonus" disabled><span>賞与</span></label>
           </fieldset>
         </div>
-        <details id="pending-deletion" class="pending-deletion" aria-label="削除待ちの明細" hidden>
-          <summary class="accordion-summary" id="pending-deletion-status" aria-live="polite"></summary>
-          <p>確定するまでは、明細・収入集計・PDF原本を変更しません。</p>
-          <ul id="pending-deletion-list"></ul>
-          <div class="pending-deletion-actions"><button type="button" class="btn btn--secondary" id="pending-deletion-undo">全取消</button><button type="button" class="btn btn--danger-outline" id="pending-deletion-save" disabled>削除を確定</button></div>
-        </details>
         <div class="statements-grid">
           <section class="statement-column" aria-labelledby="main-list-heading">
             <div class="statement-column__heading"><h3 id="main-list-heading">本業</h3><span class="count-badge" id="main-count">0件</span></div>

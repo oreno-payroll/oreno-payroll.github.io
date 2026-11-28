@@ -10,7 +10,7 @@ const upload=read('src/upload.ts');
 const html=read('public/upload/index.html');
 const css=read('public/styles/upload.css');
 const readme=read('README.md');
-assert.match(edit,/title="削除待ちにする（確定まではPDF原本はOneDriveに保持）"/);
+assert.match(edit,/title="明細を削除（暗号化PDF原本は保全）"/);
 assert.doesNotMatch(edit,/保存済みの明細とPDF原本を削除/);
 assert.match(editor,/暗号化PDF原本は保全します/);
 assert.match(setup,/Finance連携用の収入データ/);
@@ -37,7 +37,7 @@ assert.match(readme,/専用IndexedDB/);
 const listRender=upload.slice(upload.indexOf('function renderFileList()'),upload.indexOf('fileList.replaceChildren()',upload.indexOf('function renderFileList()')));
 assert.match(listRender,/progressWrap.hidden = !active/);
 assert.doesNotMatch(listRender,/appStatus|wasParsing/,'inline PDF progress must not overwrite operation notices');
-assert.doesNotMatch(editor,/appStatus.success\('明細を読み込みました'\)/);
+assert.match(editor,/appStatus.show\('success','明細を読み込みました',false,\{record:false\}\)/);
 assert.doesNotMatch(backup,/appStatus.success\('設定を読み込みました'\)/);
 console.log('PASS: delete tooltip, Finance real contract, upload flow, failure state, remembered-browser actions');
 

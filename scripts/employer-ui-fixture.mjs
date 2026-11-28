@@ -26,7 +26,7 @@ function updateButtons(){
 `+section('  updateEmployerButtons();\n  updateBulkControls();','  reportStatusTransition();')+`
  reportStatusTransition();
 }
-`+section('let employers:','let loadedDb = false;')+section('const appStatus=createAppStatus','\nconst sizes =')+section('// Employer names stay','// Activate navigation')+`
+`+section('let employers:','let encryptedFile = false;')+section('const appStatus=createAppStatus','\nconst sizes =')+section('// Employer names stay','// Activate navigation')+`
 window.fixture={get writes(){return writes;},get annualReads(){return annualReads;},get list(){return fixtureList;},get records(){return fixtureRecords;},get busy(){return busy;},set failRead(v){failRead=v;},set failWrite(v){failWrite=v;},set pauseWrite(v){pauseWrite=v;},release(){releaseWrite?.();},set authorized(v){authorized=v;},async load(){await loadEmployerDirectory(false);}};
 document.getElementById('settings-employers-panel').hidden=false;void loadEmployerDirectory(false);
 `,{mode:'strip'});}

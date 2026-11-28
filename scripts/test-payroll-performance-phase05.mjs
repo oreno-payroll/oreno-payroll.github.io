@@ -33,7 +33,8 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const begin=dashboard.indexOf('let dashboardValidUntil=0;');
  const finish=dashboard.indexOf('// Back/forward cache does not imply',begin);
  assert.ok(begin>=0&&finish>begin);
- const body=stripTypeScriptTypes(dashboard.slice(begin,finish),{mode:'strip'})+
+ const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("window.addEventListener('beforeunload'"));
+ const body=stripTypeScriptTypes(controls+dashboard.slice(begin,finish),{mode:'strip'})+
   '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading});';
  const indicator={textContent:'',dataset:{}};
  const button={disabled:false,dataset:{recordId:'17'}};
@@ -50,7 +51,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const ctx={noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
-  deletionBusy:()=>false,renderPendingDeletion(){},renderList(){},initialYear:2026,currentPeriodYear:()=>2026,
+  deletionBusy:()=>false,renderList(){},initialYear:2026,currentPeriodYear:()=>2026,
   saved:[],employerDirectory:[],legacyDirectory:[],legacyEmployers:()=>[],employerFilter:{disabled:true},mutatingSnapshot:null,
   document:{getElementById:()=>indicator,querySelector:()=>refresh,querySelectorAll:selector=>selector.includes("statement-kind")?radios:[button]},
   appStatus:{element:toastElement,begin(){return {generation,dismissed:false};},clear(scope){if(activeScope!==scope)return;delete toastElement.dataset.state;activeScope=undefined;notifications.push(['clear']);},dismiss(){if(activeScope)activeScope.dismissed=true;delete toastElement.dataset.state;activeScope=undefined;},show(k,m,_persistent,options){const scope=options?.scope;if(scope&&(scope.dismissed||scope.generation!==generation))return;activeScope=scope;toastElement.dataset.state=k;notifications.push([k,m]);}},

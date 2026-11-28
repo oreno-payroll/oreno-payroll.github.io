@@ -7,7 +7,7 @@ import {microsoftDiagnostic} from './cloud/msalPolicy';
 import {operationFeedback,type OperationResult} from './ui/operationOutcome';
 /** 暗号化完全バックアップの書出・PDF.jsでの復元前検査・全件置換。 */
 import type {OrphanAnnualYear,DetachedOriginalReport,DetachedOriginal} from './cloud/vault';
-import {migrateFromLegacyIndexedDb, inspectLegacyIndexedDb, verifyLegacyIndexedDbCloudBeforeDelete, deleteLegacyIndexedDb, loadRecords, loadRecordSummaries, inspectReplacementRestoreBaseline, type ReplacementRestoreBaseline, replaceAllRecords,inspectAdditiveRestore,restoreAdditiveRecords,type AdditiveRestorePreview, inspectEmployerAssignment, assignEmployers, recordSignature, type SavedPayrollSummary } from './storage/payrollStore';
+import {migrateFromLegacyIndexedDb, inspectLegacyIndexedDb, verifyLegacyIndexedDbCloudBeforeDelete, deleteLegacyIndexedDb, loadRecords, inspectReplacementRestoreBaseline, type ReplacementRestoreBaseline, replaceAllRecords,inspectAdditiveRestore,restoreAdditiveRecords,type AdditiveRestorePreview, inspectEmployerAssignment, assignEmployers, recordSignature, type SavedPayrollSummary } from './storage/payrollStore';
 import {employerDirectorySignature,upsertEmployer,type EmployerEntry} from './storage/employerDirectory';
 import {defaultEmployerForecast,validateEmployerForecast,SALARY_FORECAST_LABELS,type EmployerForecastPreferences} from './storage/employerForecast';
 import {PayrollPartialSuccessError} from './storage/operationError';
@@ -27,8 +27,6 @@ const $ = <T extends HTMLElement>(id: string): T => {
   return element as T;
 };
 const exportButton = $<HTMLButtonElement>('export-button');
-const exportSummary = $<HTMLElement>('export-summary');
-const cloudLoad=$<HTMLButtonElement>('backup-cloud-load');
 const exportPassword = $<HTMLInputElement>('export-password');
 const exportConfirm = $<HTMLInputElement>('export-confirm');
 const filePicker = $<HTMLInputElement>('restore-file');
@@ -74,7 +72,6 @@ const detachedList=$<HTMLElement>('detached-original-list');
 let detachedReport:DetachedOriginalReport|undefined;
 let detachedPage=0;
 let preview: LoadedBackup | undefined;
-let currentCount = 0;
 let initialSnapshot: ReplacementRestoreBaseline | undefined;
 let busy = false;
 let settingsNavigation:ReturnType<typeof mountSettingsNavigation>|undefined;
@@ -235,7 +232,7 @@ function renderEmployerDirectory():void{
   const number=employerNumber(employers!,entry);
   const li=document.createElement('li'),identity=document.createElement('div'),name=document.createElement('strong'),edit=document.createElement('button');
   identity.className='employer-settings__identity';name.textContent=entry.name+(number?`（${number}）`:'');
-  edit.type='button';edit.className='btn btn--secondary btn--small';edit.textContent='編集';edit.setAttribute('aria-label',`${roleLabel(entry.role)} ${name.textContent}を編集`);
+  edit.type='button';edit.className='btn btn--icon';edit.innerHTML='<svg class="icon" aria-hidden="true"><use href="#icon-edit"></use></svg>';edit.title='勤務先を編集';edit.setAttribute('aria-label',`${roleLabel(entry.role)} ${name.textContent}を編集`);
   edit.addEventListener('click',()=>openEmployerDraft(entry.id,edit));employerEditButtons.set(entry.id,edit);identity.append(name,edit);li.append(identity);
   if(showRole){const meta=document.createElement('p');meta.className='employer-settings__meta';meta.textContent=`${roleLabel(entry.role)}・現在の勤務先ではない`;li.append(meta);}
   const forecast=entry.forecast??defaultEmployerForecast(entry.role),dl=document.createElement('dl');dl.className='employer-settings__forecast';
@@ -257,7 +254,7 @@ function renderEmployerDirectory():void{
   const group=document.createElement('section'),heading=document.createElement('h4'),list=document.createElement('ul');group.className='employer-settings__group';heading.textContent='名称未登録の勤務先';list.className='employer-settings__entries';
   legacyDirectory.forEach((entry,i)=>{
    const li=document.createElement('li'),identity=document.createElement('div'),text=document.createElement('span'),edit=document.createElement('button');identity.className='employer-settings__identity';text.textContent=`未登録の勤務先 ${i+1}（${entry.roles.map(roleLabel).join('・')} / ${entry.first}〜${entry.last} / ${entry.count}件）`;
-   edit.type='button';edit.className='btn btn--secondary btn--small';edit.textContent='名称を設定';edit.addEventListener('click',()=>openEmployerDraft(entry.id,edit));employerEditButtons.set(entry.id,edit);identity.append(text,edit);li.append(identity);list.append(li);
+   edit.type='button';edit.className='btn btn--icon';edit.innerHTML='<svg class="icon" aria-hidden="true"><use href="#icon-edit"></use></svg>';edit.setAttribute('aria-label','名称を設定');edit.title='名称を設定';edit.addEventListener('click',()=>openEmployerDraft(entry.id,edit));employerEditButtons.set(entry.id,edit);identity.append(text,edit);li.append(identity);list.append(li);
   });group.append(heading,list);employerDirectoryList.append(group);
  }
  renderBulkPanel();
@@ -267,8 +264,6 @@ async function approveSettings(request:OperationDialogRequest,current:()=>boolea
  const guard=()=>authorized()&&current();
  return await confirmOperation(request,guard)&&guard();
 }
-let loadedDb = false;
-let backupViewOpen=false;
 let encryptedFile = false;
 const appStatus=createAppStatus(undefined,'settings');
 type Operation = {label:string;result:string};
@@ -300,7 +295,6 @@ const operations: Record<string,Operation>={
  'migrate-legacy-cloud':{label:'旧データを移行',result:'migrate-legacy-cloud-status'},
  'legacy-cleanup-check':{label:'旧データを検査',result:'legacy-cleanup-status'},
  'legacy-cleanup-delete':{label:'旧データを削除',result:'legacy-cleanup-status'},
- 'backup-cloud-load':{label:'OneDriveの明細を取得',result:'backup-status'},
  'ye-backup-export':{label:'従業員バックアップを保存',result:'ye-backup-status'},
  'ye-restore-verify':{label:'従業員バックアップを検証',result:'ye-backup-status'},
  'ye-restore-commit':{label:'従業員データを復元',result:'ye-backup-status'},
@@ -322,7 +316,7 @@ function settingsRetryTarget(code:string):object|string|undefined {
   case 'ye-restore-verify':return yearEndFile.files?.[0];
   case 'employer-directory-load':case 'employer-inventory-load':case 'payroll-income-publish':case 'export-button':
   case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':
-  case 'legacy-cleanup-check':case 'backup-cloud-load':case 'ye-backup-export':return 'whole-dataset';
+  case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
   // Destructive or partially completed operations need proof of the same target;
   // without it, keep the old important notice rather than clearing it incorrectly.
   default:return undefined;
@@ -399,13 +393,12 @@ function updateButtons(): void {
   orphanCheck.disabled=busy;orphanRecover.disabled=busy||!orphanYears?.length;
   detachedCheck.disabled=busy;
   detachedList.querySelectorAll<HTMLButtonElement>('button').forEach(button=>button.disabled=busy);
-  exportButton.disabled = busy || !loadedDb;
+  exportButton.disabled = busy;
   yearEndExport.disabled=busy;yearEndVerify.disabled=busy||!yearEndFile.files?.length||!yearEndRestorePassword.value;
   yearEndCommit.disabled=busy||!yearEndPreview||!yearEndPlan?.canRestore||!yearEndPlan.restorable;
   yearEndResume.disabled=busy||Boolean(yearEndResume.hidden)||!yearEndPreview;
   yearEndRecheck.disabled=busy||Boolean(yearEndRecheck.hidden)||!yearEndPreview;
   for(const item of [yearEndPassword,yearEndConfirm,yearEndFile,yearEndRestorePassword])item.disabled=busy;
-  cloudLoad.disabled=busy;
   changeButton.disabled=busy;
   browserKeyRegister.hidden=browserKeyStateValue!=='missing';
   browserKeyForget.hidden=browserKeyStateValue!=='saved';
@@ -423,7 +416,7 @@ function updateButtons(): void {
   document.querySelectorAll<HTMLElement>('[data-personal-restore-stage]').forEach(panel=>panel.hidden=!preview);
   $<HTMLElement>('ye-restore-actions').hidden=!yearEndPreview||!yearEndPlan;
   ack.disabled = busy || !preview;
-  restoreButton.disabled = busy || !preview || !ack.checked || !loadedDb;
+  restoreButton.disabled = busy || !preview || !ack.checked;
   addInspect.disabled=busy||!preview;
   addButton.disabled=busy||!preview||!addPlan||!addPlanAuthorized?.()||!(addPlan.add||addPlan.employersAdded);
 }
@@ -440,19 +433,8 @@ function resetPreview(): void {
   ack.checked = false;
   updateButtons();
 }
-async function refreshCount(): Promise<void> {
-  initialSnapshot = undefined;
-  loadedDb = false;
-  const authorized=captureOperationAuthorization();
-  const records = await loadRecordSummaries();
-  if(!authorized())throw new Error('認証状態が変更されました。再確認してください。');
-  currentCount = records.length;
-  const bytes = records.reduce((sum,record)=>sum+record.pdfSize,0);
-  loadedDb = true;
-  exportSummary.textContent = `明細 ${currentCount}件 / PDF ${sizes(bytes)}`;
-}
 exportButton.addEventListener('click', async () => {
-  if (busy || !loadedDb) return;
+  if (busy) return;
   if (exportPassword.value !== exportConfirm.value) { info('2つのパスワードが一致しません。',true,false,'input'); return; }
   if ([...exportPassword.value].length < 12) { info('パスワードは12文字以上にしてください。',true,false,'input'); return; }
   selectSettingsOperation('export-button');busy = true; updateButtons(); info('暗号化バックアップを作成しています…');
@@ -536,27 +518,28 @@ verifyButton.addEventListener('click', async () => {
 });
 ack.addEventListener('change', updateButtons);
 restoreButton.addEventListener('click', async () => {
-  if (busy || !preview || !ack.checked || !loadedDb) return;
+  if (busy || !preview || !ack.checked) return;
   const data = preview;
-  const authorized=captureOperationAuthorization();
+  let authorized:()=>boolean=()=>false;
   // The strict replacement baseline belongs to this destructive operation,
   // not the ordinary count, unrelated settings or additive restore.
   initialSnapshot=undefined;
   selectSettingsOperation('restore-button');busy=true;updateButtons();
   try {
     info('置き換え対象の明細と勤務先を確認しています…');
+    await cloudVault();
+    authorized=captureOperationAuthorization();
     const baseline=await inspectReplacementRestoreBaseline();
-    if(!authorized()||preview!==data||!ack.checked||!loadedDb)throw new Error('復元対象または認証状態が変更されました。再確認してください。');
-    initialSnapshot=baseline;currentCount=baseline.count;
-    exportSummary.textContent=`明細 ${currentCount}件 / PDF ${sizes(baseline.bytes)}`;
+    if(!authorized()||preview!==data||!ack.checked)throw new Error('復元対象または認証状態が変更されました。再確認してください。');
+    initialSnapshot=baseline;
     cancelOperation();
   } catch(error) {
     info(`置き換え対象を確認できませんでした: ${error instanceof Error?error.message:String(error)}`,true,false,noticeReason(error));
   } finally {busy=false;updateButtons();}
-  if(!initialSnapshot||!authorized()||preview!==data||!ack.checked||!loadedDb)return;
+  if(!initialSnapshot||!authorized()||preview!==data||!ack.checked)return;
   const snapshot = {...initialSnapshot};
-  const count=currentCount,sourceSnapshot=initialSnapshot;
-  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細とFinance連携を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&ack.checked&&initialSnapshot===sourceSnapshot&&currentCount===count,authorized)) return;
+  const count=snapshot.count,sourceSnapshot=initialSnapshot;
+  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細とFinance連携を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&ack.checked&&initialSnapshot===sourceSnapshot,authorized)) return;
   selectSettingsOperation('restore-button');busy = true; updateButtons(); info('全件復元中です。操作完了を確認してください…');
   try {
     await replaceAllRecords(data.records, snapshot,data.employers,authorized);finishOperation('success');
@@ -566,7 +549,6 @@ restoreButton.addEventListener('click', async () => {
     // 別タブで変更されていた場合も、古い復元確認を再利用できないようにする。
     resetPreview();
     restorePreview.textContent = '復元を中断しました。バックアップの検証からやり直してください。';
-    try { await refreshCount(); } catch { /* データの読み込み失敗は以下の詳細エラーを優先 */ }
     info(`復元が途中で停止しました。OneDriveの明細を確認してください: ${error instanceof Error ? error.message : String(error)}`,true,false,noticeReason(error));finishOperation('partial');
     busy = false; updateButtons();
   }
@@ -598,13 +580,12 @@ addButton.addEventListener('click',async()=>{
  selectSettingsOperation('restore-add-button');busy=true;updateButtons();info('追加復元の対象を再検査しています…');
  try{
   const result=await restoreAdditiveRecords(data.records,plan.signature,data.employers,authorized,stage=>info(stage));
-  await refreshCount();addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
+  addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
   addPreview.textContent=`追加復元完了：明細 ${result.add}件・勤務先 ${result.employersAdded}件。再確認する場合は対象を検査してください。`;
   status.textContent='';finishOperation('success');
  }catch(error){
   addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
   addPreview.textContent='追加復元を中断しました。既に追加された明細がある可能性があります。最新の対象を確認してください。未参照PDFやFinance未同期がある場合は設定から復旧してください。';
-  try{await refreshCount();}catch{ /* retain the original failure */ }
   info(`${addPreview.textContent} ${error instanceof Error?error.message:String(error)}`,true,false,noticeReason(error));finishOperation('partial');
  }finally{busy=false;updateButtons();}
 });
@@ -708,23 +689,7 @@ cloudLogout.addEventListener('click',()=>{void(async()=>{
   window.location.reload();
  }
 })()});
-// 旧DBが見つかればクラウド解除の自動開始を避け、ローカルの整理を優先する。
-// 明細を読み込みたい場合だけ、利用者が明示的にOneDrive読み込みを開始する。
-async function loadBackupCount(automatic=false):Promise<void>{
- if(busy||loadedDb)return;
- selectSettingsOperation('backup-cloud-load');busy=true;updateButtons();
- exportSummary.textContent='OneDriveの明細を読み込んでいます…';
- try{await refreshCount();cloudLoad.hidden=true;if(automatic)cancelOperation();else finishOperation('success');}
- catch(error){
-  cloudLoad.hidden=false;
-  exportSummary.textContent='OneDrive明細を読み込めませんでした。';
-  info(error instanceof Error?error.message:String(error),true,false,noticeReason(error));
- }finally{busy=false;updateButtons();}
-}
-cloudLoad.addEventListener('click',()=>{void loadBackupCount();});
-// Category-local startup. In particular, notifications never wait for MSAL,
-// legacy IndexedDB or the vault. The backup count retains its existing guards.
-let backupPreparation:Promise<void>|undefined;
+// Only the authentication category starts background preparation. Backup reads on explicit operations.
 let authPreparation:Promise<void>|undefined;
 function prepareAuthView():void{
  if(authPreparation)return;
@@ -735,29 +700,6 @@ function prepareAuthView():void{
  authPreparation=task;
  void task.finally(()=>{if(authPreparation===task)authPreparation=undefined;});
 }
-function prepareBackupView():void{
- if(backupPreparation||loadedDb||busy)return;
- const task=(async()=>{
-  let legacyExists=false;
-  try{legacyExists=(await inspectLegacyIndexedDb()).exists;}
-  catch{/* Unsupported legacy storage must not block OneDrive backup. */}
-  if(!backupViewOpen||loadedDb||busy)return;
-  if(legacyExists){
-   cloudLoad.hidden=false;
-   exportSummary.textContent='旧ブラウザ保存データがあります。必要に応じて移行・整理してください。';
-   updateButtons();return;
-  }
-  const connected=(await cloudConnectionState()).status==='connected';
-  if(!backupViewOpen||loadedDb||busy)return;
-  if(!connected){cloudLoad.hidden=false;exportSummary.textContent='Microsoftに接続すると明細件数を確認できます。';return;}
-  await loadBackupCount(true);
- })().catch(()=>{
-  if(backupViewOpen&&!loadedDb&&!busy){cloudLoad.hidden=false;exportSummary.textContent='保存済みデータを確認できませんでした。';updateButtons();}
- });
- backupPreparation=task;
- void task.finally(()=>{if(backupPreparation===task)backupPreparation=undefined;});
-}
-
 // Existing saved salaries can be republished without editing or duplicating their PDF records.
 orphanCheck.addEventListener('click',()=>{void(async()=>{
  if(busy)return;selectSettingsOperation('orphan-year-check');busy=true;orphanYears=undefined;orphanRecover.hidden=true;updateButtons();
@@ -782,7 +724,7 @@ orphanRecover.addEventListener('click',()=>{void(async()=>{
   const count=await vault.recoverOrphanYears(expected);
   orphanYears=undefined;orphanRecover.hidden=true;
   orphanStatus.textContent=`${count}年度を復旧しました。最新の明細一覧を確認してください。`;
-  loadedDb=false;await refreshCount();finishOperation('success');
+  finishOperation('success');
  }catch(error){finishOperation('partial',undefined,noticeReason(error));orphanYears=undefined;orphanRecover.hidden=true;orphanStatus.textContent=`復旧を完了できませんでした。年度索引が一部更新済みの可能性があります：${error instanceof Error?error.message:String(error)}`;}
  finally{busy=false;updateButtons();}
 })()});
@@ -822,7 +764,7 @@ migrateButton?.addEventListener('click',()=>{void(async()=>{
  try{
   const result=await migrateFromLegacyIndexedDb(message=>{migrateStatus.textContent=message;});
   migrateStatus.textContent=`旧データ ${result.found}件中、新規に${result.migrated}件を移行しました。旧ブラウザ保存データは保持しています。`;
-  await refreshCount();finishOperation('success');
+  finishOperation('success');
  }catch(error){finishOperation('partial',undefined,noticeReason(error));migrateStatus.textContent=`移行を中断しました：${error instanceof Error?error.message:String(error)}`;}
  finally{busy=false;updateButtons();}
  })();});
@@ -1121,9 +1063,10 @@ employerDirectoryRole.addEventListener('change',()=>{
 employerDirectoryCurrent.addEventListener('change',updateEmployerButtons);
 employerForecastSettings.addEventListener('change',updateEmployerButtons);
 function setEmployerLoadLabel(label:string):void{
- employerDirectoryLoad.textContent=label;employerDirectoryLoad.setAttribute('aria-label',label==='更新'?'勤務先一覧を更新':label);
- employerDirectoryLoad.classList.toggle('employer-refresh',label==='更新');
- employerDirectoryLoad.classList.toggle('btn--square',label==='更新');
+ employerDirectoryLoad.textContent=label;
+ const refresh=label==='最新データを確認';
+ employerDirectoryLoad.classList.toggle('btn--ghost',refresh);
+ employerDirectoryLoad.classList.toggle('btn--secondary',!refresh);
 }
 // Use the directory from the same authenticated index as the annual records.
 async function readEmployerSnapshot(vault:Awaited<ReturnType<typeof cloudVault>>,authorized:()=>boolean){
@@ -1144,7 +1087,7 @@ async function recoverEmployerDirectory(authorized:()=>boolean,detail:string):Pr
   const {list,records}=await readEmployerSnapshot(vault,authorized);
   if(!authorized())throw new Error('認証状態が変更されました。');
   employers=list;legacyDirectory=legacyEmployers(records,list);bulkRecords=records;bulkInventoryLoaded=true;bulkAuthorized=authorized;renderEmployerDirectory();
-  setEmployerLoadLabel('更新');
+  setEmployerLoadLabel('最新データを確認');
   employerDirectoryStatus.textContent=detail+' 最新の一覧を反映しました。';
  }catch{
   setEmployerLoadLabel('再読み込み');
@@ -1166,7 +1109,7 @@ async function loadEmployerDirectory(allowPrompt:boolean):Promise<void>{
   const list=await vault.readEmployerDirectory(!allowPrompt);
   if(!authorized())throw new Error('認証状態が変更されました。');
   employers=list;bulkAuthorized=authorized;renderEmployerDirectory();
-  setEmployerLoadLabel('更新');
+  setEmployerLoadLabel('最新データを確認');
   employerDirectoryStatus.textContent='';employerDirectoryStatus.hidden=true;if(!allowPrompt)operationCancelled=true;else finishOperation('success');
  }catch(error){setEmployerLoadLabel('再読み込み');employerDirectoryStatus.textContent='勤務先一覧を読み込めませんでした。通知履歴で原因を確認できます。';finishOperation('error','勤務先一覧を読み込めませんでした。詳細は通知履歴をご確認ください。',noticeReason(error));}
  finally{busy=false;updateButtons();}
@@ -1263,8 +1206,6 @@ bulkSave.addEventListener('click',async()=>{
 
 // Activate navigation only after the original settings handlers are registered.
 settingsNavigation=mountSettingsNavigation($<HTMLElement>('settings-menu').closest<HTMLElement>('.settings-page')!,()=>!busy&&!document.querySelector('dialog[open]'),view=>{
- backupViewOpen=view==='backup';
- if(backupViewOpen)prepareBackupView();
  if(view==='auth')prepareAuthView();
  if(view==='employers'&&(!employers||!bulkAuthorized?.()))void loadEmployerDirectory(false);
 });

@@ -75,11 +75,8 @@ assert.match(view,/id="legacy-cleanup-delete"[^>]*>旧データを削除<\/butto
 assert.doesNotMatch(view,/id="legacy-cleanup-delete"[^>]*(?:hidden|disabled)/);
 assert.ok(view.indexOf('id="legacy-cleanup-check"')<view.indexOf('id="migrate-legacy-cloud"') && view.indexOf('id="migrate-legacy-cloud"')<view.indexOf('id="legacy-cleanup-delete"'),'safe action order: inspect, migrate, then delete');
 assert.doesNotMatch(ui,/oldLocalCount/);
-assert.match(view,/id="backup-cloud-load"[^>]*hidden/);
-assert.match(ui,/if\(legacyExists\)/);
-const prepare=ui.slice(ui.indexOf('function prepareBackupView()'),ui.indexOf('// Existing saved salaries'));
-assert.match(prepare,/if\(legacyExists\)\{[\s\S]*?cloudLoad\.hidden=false;[\s\S]*?updateButtons\(\);return;\s*\}\s*const connected=/,'legacy data must stop automatic cloud loading and preserve explicit load');
-assert.match(ui,/cloudLoad\.addEventListener/);
+assert.doesNotMatch(view,/id="backup-cloud-load"/);
+assert.doesNotMatch(ui,/prepareBackupView|loadBackupCount/,'no automatic backup loading, including legacy DB');
 const handler=ui.slice(ui.indexOf("localDelete.addEventListener('click'"),ui.indexOf("// Year-end records belong to a separate"));
 assert.match(handler,/deleteLegacyIndexedDb\(result.count/);
 assert.match(handler,/await verifyLegacyIndexedDbCloudBeforeDelete\(result.count/, 'UI must verify cloud metadata and originals before deleting');

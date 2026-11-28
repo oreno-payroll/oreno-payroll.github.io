@@ -19,15 +19,6 @@ html[data-theme="dark"] .theme-icon--moon { display:none; }
   .theme-toggle { width:36px; height:36px; }
   .theme-toggle .icon { width:18px; height:18px; }
 }
-/* The original viewer has no site header, so use a compact reader toolbar. */
-.reader-toolbar { height:54px; display:flex; align-items:center; gap:10px; padding:0 16px;
-  background:var(--color-surface); border-bottom:1px solid var(--color-border);
-  font-size:12px; font-weight:750; color:var(--color-muted); }
-.reader-toolbar .reader-home { width:34px; height:34px; display:grid; place-items:center;
-  color:var(--color-text); border:1px solid var(--color-border-strong); border-radius:9px; }
-.reader-toolbar .reader-home:hover { background:var(--color-primary-soft); text-decoration:none; }
-.reader-toolbar .theme-toggle { margin-left:auto; }
-
 html[data-theme="dark"] {
   color-scheme:dark;
   --color-bg:#0e1624;

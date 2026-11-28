@@ -11,6 +11,7 @@
 <symbol id="icon-ledger" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18M12 8h5M12 12h5M12 16h4"/></symbol>
 <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
 <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 5-5m-5 5-5-5"/><path d="M4 17v3h16v-3"/></symbol>
+<symbol id="icon-edit" viewBox="0 0 24 24"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m15 5 4 4M10 14l9-9 2 2-9 9-4 1z"/></symbol>
 </svg>
 <div class="app-shell"><header class="site-header">
   <a class="brand" href="../index.html" aria-label="Payroll ホーム"><span class="brand__icon"><svg class="icon" aria-hidden="true"><use href="#icon-ledger"></use></svg></span><span class="brand__wordmark">Payroll<span class="brand__subname">給与明細管理</span></span></a>
@@ -31,7 +32,6 @@
     <button type="button" class="settings-menu__item" data-settings-open="maintenance" aria-controls="settings-details-panel" disabled><span><strong>メンテナンス</strong></span></button>
     <button type="button" class="settings-menu__item" data-settings-open="notifications" aria-controls="settings-notifications-panel" disabled><span><strong>通知履歴</strong></span></button>
   </nav>
-  <div class="build-info"><button type="button" id="settings-version" aria-haspopup="dialog" title="アップデート履歴を開く">Payroll <span data-build-version>バージョン確認中</span></button><span data-build-details></span></div>
   </aside>
 
   <noscript><p class="vault-alert">設定を利用するにはJavaScriptを有効にしてください。</p></noscript>
@@ -39,7 +39,7 @@
   <section class="settings-group" id="settings-employers-panel" aria-labelledby="settings-employers-title" hidden>
     <div class="sr-only"><h2 id="settings-employers-title">勤務先管理</h2></div>
     <section class="card vault-section employer-settings" aria-labelledby="employer-list-heading">
-      <div class="employer-settings__header"><h3 id="employer-list-heading">登録済みの勤務先</h3><div class="employer-settings__actions"><button type="button" class="btn btn--secondary btn--small" id="employer-directory-load">保管庫を開く</button><button type="button" class="btn btn--primary btn--small" id="employer-directory-add" hidden disabled>＋追加</button></div></div>
+      <div class="employer-settings__header"><h3 id="employer-list-heading">登録済みの勤務先</h3><div class="employer-settings__actions"><button type="button" class="btn btn--secondary btn--small" id="employer-directory-load">保管庫を開く</button><button type="button" class="btn btn--secondary btn--small" id="employer-directory-add" hidden disabled>＋追加</button></div></div>
       <p id="employer-directory-status" class="vault-info" role="status" aria-live="polite">勤務先一覧を読み込みます。</p>
       <div id="employer-directory-list" class="employer-settings__list" hidden></div>
       <div id="employer-bulk-panel" class="employer-settings__organize" hidden><div><strong id="employer-bulk-total"></strong><p id="employer-bulk-guide" class="vault-info" hidden>先に勤務先を追加してください。</p></div><button type="button" id="employer-bulk-open" class="btn btn--secondary btn--small" disabled>整理する</button></div>
@@ -108,8 +108,6 @@
         <div class="vault-section__head">
           <h3 id="backup-export-title">本人の給与明細をバックアップ</h3>
           <p class="vault-info">本人の給与・賞与明細、PDF原本、勤務先情報を保存します。復元にはこのパスワードが必要です。</p>
-          <p id="export-summary" class="vault-info backup-export-summary" aria-live="polite">データを確認中…</p>
-          <button type="button" id="backup-cloud-load" class="btn btn--secondary" hidden>OneDriveの明細を読み込む</button>
         </div>
         <div class="backup-secret-fields">
           <label for="export-password">パスワード（12文字以上）</label>
@@ -309,6 +307,7 @@
       </section>
     </div>
   </section>
+  <div class="build-info"><button type="button" id="settings-version" aria-haspopup="dialog" title="アップデート履歴を開く">Payroll <span data-build-version>バージョン確認中</span></button><span data-build-details></span></div>
 </main></div>
 <dialog id="release-history-dialog" class="operation-dialog release-history" aria-labelledby="release-history-title">
   <div class="operation-dialog__header"><h2 id="release-history-title">アップデート履歴</h2><button type="button" class="btn btn--ghost btn--small btn--square operation-dialog__close" id="release-history-close" aria-label="閉じる" autofocus>×</button></div>

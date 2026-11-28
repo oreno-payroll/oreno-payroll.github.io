@@ -7,7 +7,7 @@ const edit = source('src/edit.ts');
 const readme = source('README.md');
 const vault = source('src/cloud/vault.ts');
 
-assert.match(main,/remove\.title = '[^']*PDF原本はOneDriveに保持/);
+assert.match(main,/remove\.title = '[^']*暗号化PDF原本は保全/);
 assert.match(main,/明細情報とFinance連携用の収入情報から選択した明細を除外します/);
 assert.match(main,/暗号化PDF原本は保全します/);
 assert.doesNotMatch(main,/入力情報とPDF原本を両方削除します|明細とPDF原本を削除/);

@@ -228,7 +228,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
   const ctx={record:options.cold?undefined:before,verification:'checking',draftTouched:options.touched??true,hasUnsavedChanges:()=>options.touched??true,
    editAuthorized:()=>!ctx.revoked,authorizationFailure:e=>e.message==='auth',recordSignature:r=>JSON.stringify(r),
    employerInput:{value:'',prepend(){},selectedIndex:0},employerDirectory:[],employerRoleSelectionRequired:false,reviewApproval:null,
-   refreshEmployerSelect(){},document:{createElement:()=>({})},editor:{hidden:false},appStatus:{clear(){}},noticeReason:()=>undefined,
+   refreshEmployerSelect(){},document:{createElement:()=>({})},editor:{hidden:false},appStatus:{clear(){},loading(){},warning(){},show(){}},noticeReason:()=>undefined,
    updateUI(){},renderRecord(r){ctx.record=r;draft.net=r.form.net;},discardUnauthorizedRecord(){ctx.record=undefined;ctx.editor.hidden=true;},showError(){ctx.error=true;},
    getRecordSummary:async(_id,_hint,cb)=>{await new Promise((resolve,reject)=>{release=resolve;fail=reject;});cb([]);return fresh;}};
   runInNewContext(strip(edit.slice(start,end))+'\nglobalThis.verify=verifyRecord;',ctx);
@@ -288,7 +288,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  const source=src('src/edit.ts'),start=source.indexOf("appStatus.loading('保存済み明細を読み込んでいます…');"),tail=source.slice(start).replace('void (async () => {','globalThis.done=(async () => {');
  for(const preview of [true,false]){
   let reads=0,paints=0;
-  const ctx={appStatus:{loading(){},clear(){}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
+  const ctx={appStatus:{loading(){},clear(){},show(){}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
    beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}}),cloudVault:async()=>({}),captureOperationAuthorization:()=>()=>true,capturePdfHandoffAuthorization:()=>()=>true,
    previewRecordSummary:async()=>preview?{record:{id:7},directory:[]}:null,renderRecord(){paints++;},discardUnauthorizedRecord(){throw Error('unexpected lock');},showError(){throw Error('unexpected startup failure');},noticeReason(){},recheckButton:{addEventListener(){}},verifyRecord:async()=>{reads++;}};
   runInNewContext(strip(tail),ctx);await ctx.done;

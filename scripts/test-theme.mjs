@@ -11,11 +11,13 @@ const pages = [
 ];
 for (const page of pages) {
   const html = read(page);
-  assert.equal((html.match(/data-theme-toggle/g) ?? []).length, 1, `${page}: exactly one theme control`);
+  assert.equal((html.match(/data-theme-toggle/g) ?? []).length, page.endsWith("/view/index.html")?0:1, `${page}: expected theme control count`);
+  if(page!=='public/view/index.html'){
   assert.match(html, /class="theme-toggle"/, `${page}: icon-only theme control`);
   assert.match(html, /aria-label="ダークモードに切り替える"/, `${page}: accessible label`);
   assert.match(html, /theme-icon--moon/, `${page}: moon icon`);
   assert.match(html, /theme-icon--sun/, `${page}: sun icon`);
+  }
   assert.match(html, /<script src="(?:\.\.\/|\.\/)theme\.js"><\/script>/, `${page}: local external script`);
   assert.match(html, /<link rel="stylesheet" href="(?:\.\.\/|\.\/)styles\/theme\.css">/, `${page}: common palette`);
   const cspAt = html.indexOf('Content-Security-Policy');
@@ -25,6 +27,11 @@ for (const page of pages) {
   assert.ok(html.indexOf('theme.css') > html.indexOf('style.css'), `${page}: dark rules override base CSS`);
   assert.ok(html.indexOf('theme.css') < html.indexOf('</head>'), `${page}: palette loaded in head`);
   assert.ok(!/\bonclick\s*=/.test(html), `${page}: no inline handler`);
+  if(page==='public/view/index.html'){
+    assert.doesNotMatch(html,/<header\b|reader-toolbar|reader-home/);
+    assert.match(html,/height: 100dvh/);
+    continue;
+  }
   const header = html.match(/<header class="(?:site-header|reader-toolbar)">([\s\S]*?)<\/header>/);
   assert.ok(header, `${page}: header exists`);
   assert.ok(header[1].includes('data-theme-toggle'), `${page}: theme control in header`);
@@ -39,8 +46,6 @@ for (const page of pages) {
     assert.deepEqual(current.map(m=>m[1]), active ? [active[1]] : []);
     assert.ok(header[1].indexOf('</nav>') < header[1].indexOf('data-theme-toggle'));
     assert.doesNotMatch(header[1], /href="[^"]*upload\/|header-back/);
-  } else {
-    assert.ok(header[1].indexOf('data-theme-toggle') < header[1].indexOf('href="../index.html"'));
   }
 }
 const theme = read('src/theme.ts');

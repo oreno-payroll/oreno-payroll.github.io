@@ -38,8 +38,8 @@ test('dashboard requires a vault unlock before salary data becomes available', a
   await expect(page.locator('#forecast-panel')).not.toHaveAttribute('open','');
   await expect(page.locator('.side-zip-scope,.registration-card__note')).toHaveCount(0);
   await expect(page.locator('#download-side-zip')).toBeDisabled();
-  await expect(page.locator('#pending-deletion')).toBeHidden();
-  await expect(page.locator('#pending-deletion-save')).toBeDisabled();
+  await expect(page.locator('#pending-deletion')).toHaveCount(0);
+  await expect(page.locator('#pending-deletion-save')).toHaveCount(0);
   // On a fresh profile there is no Microsoft login or decrypted vault. A modal gate
   // intentionally blocks period controls until the user authenticates. Do not
   // click through this security boundary or fabricate a signed-in session.
@@ -239,6 +239,9 @@ test('personal PDF handoff keeps fragment ID, strips ticket and never exposes or
  await page.goto('/view/index.html#id='+id+'&handoff='+ticket);
  await expect(page.locator('#pdf-reader')).toHaveAttribute('src',/^blob:/);
  await expect(page.locator('#pdf-reader')).toHaveAttribute('title','PDF原本');
+ await expect(page.locator('header')).toHaveCount(0);
+ const frame=await page.locator('#pdf-reader').evaluate(el=>({top:el.getBoundingClientRect().top,height:el.getBoundingClientRect().height,viewport:innerHeight}));
+ expect(frame.top).toBe(0);expect(Math.abs(frame.height-frame.viewport)).toBeLessThanOrEqual(1);
  await expect(page).toHaveTitle('Payroll | PDF原本');
  await expect(page).toHaveURL(/\/view\/index\.html#id=42$/);
  expect(navigations).toEqual(['']);
@@ -733,9 +736,25 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
   expect(home.border).toBe('0px');expect(home.radioOpacity).toBe('0');expect(home.overflow).toBe(0);
   if(home.width>640)expect(Math.abs(home.listOffset)).toBeLessThan(1);
   const originalViewport=page.viewportSize();
-  for(const width of [1280,861,860,641,640,390,320]){
+  for(const width of [1280,861,860,850,851,641,640,390,320]){
    await page.setViewportSize({width,height:900});
    await fixture('index.html');
+   const metrics=await page.evaluate(theme=>{
+    document.documentElement.dataset.theme=theme;
+    const details=document.querySelector('.total-breakdown');details.open=true;
+    const grid=details.querySelector('.total-card__details'),box=grid.getBoundingClientRect();
+    const cells=[...grid.children].map(e=>{const c=getComputedStyle(e),r=e.getBoundingClientRect();return {left:r.left-box.left,right:r.right-box.left,top:r.top,bottom:r.bottom,borders:[c.borderLeftWidth,c.borderTopWidth,c.borderRightWidth,c.borderBottomWidth]};});
+    return {groups:details.querySelectorAll('.total-card__details').length,width:box.width,cells};
+   },theme);
+   expect(metrics.groups).toBe(1);expect(metrics.cells).toHaveLength(8);
+   for(const [i,cell] of metrics.cells.entries()){
+    const columns=width<=850?2:i<3?3:5,position=width<=850?i%2:i<3?i:i-3;
+    expect(cell.borders).toEqual([position?'1px':'0px',(width<=850?i>=2:i>=3)?'1px':'0px','0px','0px']);
+    expect(Math.abs(cell.left-metrics.width*position/columns)).toBeLessThan(1);
+    expect(Math.abs(cell.right-metrics.width*(position+1)/columns)).toBeLessThan(1);
+    if(position)expect(cell.top).toBe(metrics.cells[i-1].top);
+    else if(i)expect(cell.top).toBe(metrics.cells[i-1].bottom);
+   }
    const controls=await page.evaluate(theme=>{
     document.documentElement.dataset.theme=theme;
     const r=s=>document.querySelector(s).getBoundingClientRect();
@@ -823,6 +842,24 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    return {radius:getComputedStyle(a).borderRadius,menuRadius:getComputedStyle(document.querySelector('#settings-menu')).borderRadius,overflow:document.documentElement.scrollWidth-innerWidth};
   },theme);
   expect(settings.radius).toBe('9px');expect(settings.menuRadius).toBe(settings.radius);expect(settings.overflow).toBe(0);
+  const menuViewport=page.viewportSize();
+  for(const width of [320,390,760,761,1280]){
+   await page.setViewportSize({width,height:900});
+   const menu=await page.evaluate(()=>{
+    const m=document.querySelector('#settings-menu'),r=m.getBoundingClientRect(),c=getComputedStyle(m);
+    return {width:m.clientWidth,outer:[c.borderLeftWidth,c.borderTopWidth,c.borderRightWidth,c.borderBottomWidth],cells:[...m.children].map(e=>{const b=e.getBoundingClientRect(),s=getComputedStyle(e);return {left:b.left-r.left-m.clientLeft,right:b.right-r.left-m.clientLeft,top:b.top,bottom:b.bottom,borders:[s.borderLeftWidth,s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth]};})};
+   });
+   expect(menu.outer).toEqual(['1px','1px','1px','1px']);expect(menu.cells).toHaveLength(5);
+   for(const [i,cell] of menu.cells.entries()){
+    const mobile=width<=760,paired=mobile&&i<4,position=paired?i%2:0;
+    expect(cell.borders).toEqual([position?'1px':'0px',(mobile?i>=2:i>0)?'1px':'0px','0px','0px']);
+    expect(Math.abs(cell.left-menu.width*(paired?position/2:0))).toBeLessThan(1);
+    expect(Math.abs(cell.right-menu.width*(paired?(position+1)/2:1))).toBeLessThan(1);
+    if(position)expect(cell.top).toBe(menu.cells[i-1].top);
+    else if(i)expect(cell.top).toBe(menu.cells[i-1].bottom);
+   }
+  }
+  await page.setViewportSize(menuViewport);
   const employerViewport=page.viewportSize();
   for(const width of [1280,390,320]){
    await page.setViewportSize({width,height:650});
@@ -988,11 +1025,20 @@ test('shared loading notification keeps its anchor across save phases',async({pa
    await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
    for(const width of [320,390,855,1280]){
     await page.setViewportSize({width,height:900});
+    await expect(page.locator('#employer-directory-load')).toHaveText('最新データを確認');
     const refreshLayout=await page.locator('#employer-directory-load').evaluate(el=>{
-     const a=el.getBoundingClientRect(),b=document.querySelector('#employer-directory-add').getBoundingClientRect(),h=el.closest('.employer-settings__header').getBoundingClientRect();
-     return {square:Math.abs(a.width-a.height)<1,sameHeight:Math.abs(a.height-b.height)<1,inside:a.left>=h.left-1&&b.right<=h.right+1&&a.right<=b.left+1};
+     const a=el.getBoundingClientRect(),b=document.querySelector('#employer-directory-add').getBoundingClientRect(),h=el.closest('.employer-settings__header').getBoundingClientRect(),c=getComputedStyle(el);
+     return {ghost:el.classList.contains('btn--ghost')&&c.borderTopColor==='rgba(0, 0, 0, 0)',sameHeight:Math.abs(a.height-b.height)<1&&Math.abs(a.top-b.top)<1,inside:a.left>=h.left-1&&b.right<=h.right+1&&a.right<=b.left+1,compact:innerWidth>600||a.height===32};
     });
-    expect(refreshLayout).toEqual({square:true,sameHeight:true,inside:true});
+    expect(refreshLayout).toEqual({ghost:true,sameHeight:true,inside:true,compact:true});
+    const editLayout=await list.locator('button[aria-label$="を編集"]').first().evaluate(el=>{
+     const r=el.getBoundingClientRect(),i=el.querySelector('svg').getBoundingClientRect();return {size:[r.width,r.height],icon:[i.width,i.height],center:Math.abs(i.left+i.width/2-r.left-r.width/2)<1&&Math.abs(i.top+i.height/2-r.top-r.height/2)<1,ref:el.querySelector('use').getAttribute('href')};
+    });
+    expect(editLayout).toEqual({size:[34,34],icon:[16,16],center:true,ref:'#icon-edit'});
+    if(width<=760){
+     const spacing=await page.evaluate(()=>{const menu=document.querySelector('#settings-menu').getBoundingClientRect(),panel=document.querySelector('#settings-employers-panel').getBoundingClientRect(),version=document.querySelector('.build-info').getBoundingClientRect();return {gap:panel.top-menu.bottom,below:version.top>=panel.bottom};});
+     expect(spacing.gap).toBe(10);expect(spacing.below).toBe(true);
+    }
     const layout=await list.evaluate(el=>{
      const [main,side]=el.querySelectorAll(':scope > .employer-settings__group');
      const a=main.getBoundingClientRect(),b=side.getBoundingClientRect();
@@ -1144,7 +1190,7 @@ test('saved editor scrolls independently and integrates notices into the save co
    const fits=()=>{const b=bar.getBoundingClientRect();return [...bar.querySelectorAll('.btn')].every(e=>{const r=e.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1;})&&document.querySelector('.edit-scroll').scrollWidth<=document.querySelector('.edit-scroll').clientWidth&&document.documentElement.scrollWidth<=innerWidth;};
    const compact=bounds.height<=(width>680?70:110),singleRow=Math.abs(d.top-bar.querySelector('.selected-file__actions').getBoundingClientRect().top)<1,normalFits=fits();
    name.textContent='synthetic_long_filename_'.repeat(10)+'.pdf';const longFits=fits();name.textContent='synthetic-statement.pdf';
-   return {compact,singleRow,normalFits,longFits,diagnosticInToolbar:bar.contains(diagnostic),diagnosticDisabled:diagnostic.disabled,diagnosticAccessible:diagnostic.getAttribute('aria-label')==='詳細診断',diagnosticSize:d.width>=36&&d.height>=36,insideEditor:document.querySelector('.saved-editor-panel').contains(bar),sharedFile:bar.querySelector('.selected-file__icon')!==null,headingOnly:document.querySelector('.edit-page > .upload-heading').textContent.trim()==='明細を編集'};
+   return {compact,singleRow,normalFits,longFits,diagnosticInToolbar:bar.contains(diagnostic),diagnosticDisabled:diagnostic.disabled,diagnosticAccessible:diagnostic.getAttribute('aria-label')==='詳細診断',diagnosticSize:d.width>=36&&d.height>=36,insideEditor:document.querySelector('.saved-editor-panel').contains(bar),sharedFile:bar.querySelector('.selected-file__icon')!==null,headingOnly:document.querySelector('.edit-page > .upload-heading h1').textContent.trim()==='明細を編集'&&document.querySelector('.edit-home').textContent.trim()==='ホームに戻る'};
   },{width,theme});
   expect(toolbar).toEqual({compact:true,singleRow:true,normalFits:true,longFits:true,diagnosticInToolbar:true,diagnosticDisabled:true,diagnosticAccessible:true,diagnosticSize:true,insideEditor:true,sharedFile:true,headingOnly:true});
   const result=await page.evaluate(async({width,theme})=>{
@@ -1171,13 +1217,13 @@ test('saved editor scrolls independently and integrates notices into the save co
    const result={moved,docScroll:document.scrollingElement.scrollHeight-document.scrollingElement.clientHeight,scrollY:window.scrollY,footerDrift:Math.abs(initialFooter.bottom-f.bottom),inline:el.hasAttribute('data-inline')&&footer.contains(el),longScrollable,overlap,routineHidden:getComputedStyle(draft).display==='none',onlyOne:document.querySelectorAll('.app-status:not([hidden])').length===1&&document.getElementById('edit-error').hidden,buttonVisible:b.top>=0&&b.bottom<=innerHeight,fieldVisible:field.top>=r.top-1&&field.bottom<=r.bottom+1,overflow:document.documentElement.scrollWidth>innerWidth,closeVisible:el.querySelector('button').getBoundingClientRect().top>=0};
    el.querySelector('button').click();return {...result,draftRestored:getComputedStyle(draft).display!=='none'&&el.hidden};
   },{width,theme});
-  expect(result,`${width}×${height} ${theme}`).toMatchObject({moved:true,scrollY:0,inline:true,longScrollable:true,overlap:false,routineHidden:true,onlyOne:true,buttonVisible:true,fieldVisible:true,overflow:false,closeVisible:true,draftRestored:true});
+  expect(result,`${width}×${height} ${theme}`).toMatchObject({moved:true,scrollY:0,inline:false,longScrollable:true,overlap:false,routineHidden:false,onlyOne:true,buttonVisible:true,fieldVisible:true,overflow:false,closeVisible:true,draftRestored:true});
   expect(result.docScroll).toBeLessThanOrEqual(1);expect(result.footerDrift).toBeLessThanOrEqual(1);
  }
  for(const [width,height] of [[390,430],[740,320],[320,250]])for(const theme of ['light','dark']){
   await page.setViewportSize({width,height});
   const short=await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;const button=document.getElementById('edit-save'),notice=window.editorNotice;button.scrollIntoView({block:'end'});notice.error('合成の長文エラー'.repeat(80));button.scrollIntoView({block:'end'});const a=notice.element.getBoundingClientRect(),b=button.getBoundingClientRect();const result={natural:document.scrollingElement.scrollHeight>innerHeight,inline:notice.element.hasAttribute('data-inline'),button:b.top>=0&&b.bottom<=innerHeight+1,overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,overflow:document.documentElement.scrollWidth>innerWidth};notice.clear();return result;},theme);
-  expect(short).toEqual({natural:true,inline:true,button:true,overlap:false,overflow:false});
+  expect(short).toMatchObject({natural:true,button:true,overlap:false,overflow:false});
  }
  // Initial loading or failed authorization must not be clipped by the editor layout.
  await page.evaluate(()=>{document.getElementById('editor').hidden=true;const error=document.getElementById('edit-error');error.hidden=false;error.textContent='合成の読み込みエラー';});

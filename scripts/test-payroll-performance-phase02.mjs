@@ -126,7 +126,7 @@ assert.equal(count(calls.body,'/years/'),1,'new ETag must fetch full encrypted a
 
 // The mutation path must *not* use read-only cached context. It still freshly
 // verifies active status and year-file mapping, ETag writes and read-back.
-reset();const savedMemo=await repo.saveYearMemo(id,2026,'保存済みの年度メモ');
+reset();const savedMemo=await repo.saveYearMemo(id,2026,'保存済みの年度メモ','更新済み');
 assert.equal(savedMemo.memo,'保存済みの年度メモ');
 assert.equal(savedMemo.memo,JSON.parse(store.get(join(annualPath,yearId+'.enc')).text).memo,'returned data matches persisted annual data');
 assert.equal(count(calls.body,'/index.enc'),1,'one fresh active index plus a final ETag check');
@@ -145,7 +145,7 @@ hookMetadata=async key=>{
  const changedIndex=idx();changedIndex.persons[0].state='deleting';
  put(parent,'index.enc',changedIndex);hookMetadata=null;
 };
-reset();await assert.rejects(repo.saveYearMemo(id,2026,'変更してはいけない'),/未登録または削除処理中/);
+reset();await assert.rejects(repo.saveYearMemo(id,2026,'変更してはいけない','保存済みの年度メモ'),/未登録または削除処理中/);
 assert.equal(count(calls.writes,'/years/'),0,'deleting employee must not be written');
 hookMetadata=null;put(parent,'index.enc',idx());
 
@@ -157,7 +157,7 @@ hookWrite=async key=>{
   const row=store.get(key);put(annualPath,yearId+'.enc',{...JSON.parse(row.text),memo:'別端末のメモ'});
  }
 };
-reset();await assert.rejects(repo.saveYearMemo(id,2026,'競合しているメモ'),/ETag collision/);
+reset();await assert.rejects(repo.saveYearMemo(id,2026,'競合しているメモ','保存済みの年度メモ'),/ETag collision/);
 assert.equal((await repo.year(id,2026)).memo,'別端末のメモ');
 hookWrite=null;
 

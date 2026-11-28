@@ -113,3 +113,35 @@ const make=()=>{
  console.log('PASS: even a failed short-write path invalidates a pending read');
 }
 console.log('PASS: delayed HTTP graph upload epoch regression');
+
+// The active owner may verify independent originals in parallel, but a write
+// to the same path, a non-original mutation or an actual ETag race must fail.
+for(const mutation of ['independent','same','annual','remote-change','owner-change']){
+ const start=deferred(),resume=deferred();let etag='original-e',text='synthetic ciphertext';
+ const path=['payroll','originals','2026','11'],a='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.enc',b='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.enc';
+ const graph=new PayrollGraph('mock-token',async(raw,init={})=>{
+  const url=new URL(raw),method=init.method??'GET';
+  if(url.hostname==='storage.example.test'){
+   const observed=text;start.resolve();await resume.promise;return new Response(observed);
+  }
+  if(method==='GET')return Response.json({id:'first-id',eTag:etag,size:encoder.encode(text).length,'@microsoft.graph.downloadUrl':'https://storage.example.test/first'});
+  if(method==='PUT'){
+   if(url.pathname.includes(a))return new Response(null,{status:409});
+   const name=url.pathname.includes(b)?b:'2026.enc';
+   return Response.json({id:'second-id',name,eTag:'second-e',size:init.body.length,parentReference:{id:'parent'}},{status:201});
+  }
+  throw Error('unexpected synthetic operation');
+ },()=>{},undefined,undefined,false);
+ graph.folder=async()=> 'parent';graph.writeOwner={id:'lock',etag:'owner-etag',text:'owner'};
+ graph.verifyWriteOwner=async()=>{};
+ const reading=graph.read(path,a,1000);await start.promise;
+ if(mutation==='remote-change')etag='changed-e';
+ else if(mutation==='owner-change')graph.writeOwner=null;
+ else if(mutation==='same')await assert.rejects(graph.write(path,a,'replacement',null,1000),/409/);
+ else await graph.write(mutation==='annual'?['payroll','statements']:path,mutation==='annual'?'2026.enc':b,'second ciphertext',null,1000);
+ resume.resolve();
+ if(mutation==='independent')assert.equal((await reading).text,text);
+ else await assert.rejects(reading,/変更されました|保存操作/);
+ assert.equal(graph.originalReadGuards.size,0,'read guards are removed even after failure');
+}
+console.log('PASS PRA-01: independent owned originals overlap; same target, global write, remote ETag and owner changes fail closed');

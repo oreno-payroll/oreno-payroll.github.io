@@ -19,7 +19,7 @@ const html=read('public/year-end-assist/index.html');
 for(const id of ['yea-year-memo','yea-save-memo','yea-memo-state'])assert.match(html,new RegExp(`id="${id}"`));
 const ui=read('src/year-end-assist.ts');
 assert.match(ui,/memoDirty/);assert.match(ui,/await checkDetailExit\(guard\)/);
-assert.match(ui,/await repo\.saveYearMemo\(id,year,text\)/);
+assert.match(ui,/await repo\.saveYearMemo\(id,year,text,expectedMemo\)/);
 assert.doesNotMatch(html,/id="yea-copy(?:-raw)?"/);
 assert.doesNotMatch(ui,/navigator\.clipboard\.writeText/);
 const redact=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(read('src/pdf/redactDiagnostic.ts'),{mode:'strip'})).toString('base64'));

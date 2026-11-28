@@ -290,6 +290,7 @@ const operations: Record<string,Operation>={
  'cloud-cleanup-delete':{label:'旧暗号データを整理',result:'cloud-cleanup-status'},
  'orphan-year-check':{label:'年度データを検査',result:'orphan-year-status'},
  'orphan-year-recover':{label:'年度データを復旧',result:'orphan-year-status'},
+ 'write-lock-check':{label:'保存状態を確認・復旧',result:'write-lock-status'},
  'detached-original-check':{label:'未参照PDFを検査',result:'detached-original-status'},
  'payroll-income-publish':{label:'Finance連携を更新',result:'payroll-income-publish-status'},
  'migrate-legacy-cloud':{label:'旧データを移行',result:'migrate-legacy-cloud-status'},
@@ -316,7 +317,7 @@ function settingsRetryTarget(code:string):object|string|undefined {
   case 'ye-restore-verify':return yearEndFile.files?.[0];
   case 'employer-directory-load':case 'employer-inventory-load':case 'payroll-income-publish':case 'export-button':
   case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':
-  case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
+  case 'write-lock-check':case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
   // Destructive or partially completed operations need proof of the same target;
   // without it, keep the old important notice rather than clearing it incorrectly.
   default:return undefined;
@@ -398,6 +399,7 @@ function updateButtons(): void {
   reportStatusTransition();
   orphanCheck.disabled=busy;orphanRecover.disabled=busy||!orphanYears?.length;
   detachedCheck.disabled=busy;
+  $<HTMLButtonElement>('write-lock-check').disabled=busy;
   detachedList.querySelectorAll<HTMLButtonElement>('button').forEach(button=>button.disabled=busy);
   exportButton.disabled = busy;
   yearEndExport.disabled=busy;yearEndVerify.disabled=busy||!yearEndFile.files?.length||!yearEndRestorePassword.value;
@@ -706,6 +708,26 @@ function prepareAuthView():void{
  authPreparation=task;
  void task.finally(()=>{if(authPreparation===task)authPreparation=undefined;});
 }
+$<HTMLButtonElement>('write-lock-check').addEventListener('click',()=>{void(async()=>{
+ if(busy)return;
+ selectSettingsOperation('write-lock-check');busy=true;updateButtons();
+ const label=$<HTMLElement>('write-lock-status');
+ label.textContent='保存ロックの状態を確認しています…';
+ try{
+  const vault=await cloudVault();
+  const authorized=captureOperationAuthorization();
+  const result=await vault.graph.recoverWriteLock();
+  if(!authorized())throw new Error('認証状態が変更されました。');
+  if(result==='unconfirmed'){
+   label.textContent='保存中、または保存結果を確認できないロックが残っています。解除せず、保存が終了してから再確認してください。';
+   finishOperation('error');
+  }else{
+   label.textContent=result==='released'?'安全性を確認し、保存ロックを解除しました。最新の明細と保存結果を確認してください。':'現在、書き込みロックは見つかりません。保存結果が不明な場合は最新の明細を確認してください。';
+   finishOperation('success');
+  }
+ }catch(error){label.textContent='保存状態を確認できませんでした。通信・認証状態を確認して再試行してください。';finishOperation('error',undefined,noticeReason(error));}
+ finally{busy=false;updateButtons();}
+})()});
 // Existing saved salaries can be republished without editing or duplicating their PDF records.
 orphanCheck.addEventListener('click',()=>{void(async()=>{
  if(busy)return;selectSettingsOperation('orphan-year-check');busy=true;orphanYears=undefined;orphanRecover.hidden=true;updateButtons();

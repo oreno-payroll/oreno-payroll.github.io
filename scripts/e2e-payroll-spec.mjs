@@ -977,6 +977,8 @@ test('shared loading notification keeps its anchor across save phases',async({pa
     const observer=new MutationObserver(()=>{});observer.observe(el,{attributes:true,attributeFilter:['hidden']});
     show('Finance連携中…');
     const after=el.getBoundingClientRect(),hiddenChanges=observer.takeRecords().length;observer.disconnect();
+    const message=el.querySelector('.app-status__message').getBoundingClientRect(),close=dismiss.getBoundingClientRect();
+    const centerDrift=Math.abs((message.top+message.bottom-close.top-close.bottom)/2);
     const b=surface.getBoundingClientRect();
     const overlap=after.top<b.bottom&&after.bottom>b.top&&after.left<b.right&&after.right>b.left;
     surface.style.bottom='500px';window.dispatchEvent(new Event('scroll'));
@@ -984,10 +986,11 @@ test('shared loading notification keeps its anchor across save phases',async({pa
     const reset=el.style.getPropertyValue('--status-bottom');
     status.show('success','保存完了',false,{scope});
     const outcome=el.dataset.state;status.clear();
-    return {anchor,dismissBorder,drift:Math.abs(before.bottom-after.bottom),hiddenChanges,overlap,reset,outcome,hidden:el.hidden};
+    return {anchor,dismissBorder,centerDrift,drift:Math.abs(before.bottom-after.bottom),hiddenChanges,overlap,reset,outcome,hidden:el.hidden};
    },{theme,cls});
    expect(result.anchor,`${width} ${theme} ${cls}`).not.toBe('');
    expect(result.dismissBorder).toBe('0px');
+   expect(result.centerDrift).toBeLessThanOrEqual(1);
    expect(result.drift).toBeLessThanOrEqual(1);expect(result.hiddenChanges).toBe(0);expect(result.overlap).toBe(false);
    expect(Number.parseFloat(result.reset)).toBeLessThanOrEqual(14);expect(result.outcome).toBe('success');expect(result.hidden).toBe(true);
   }
@@ -1522,16 +1525,16 @@ function editSaveFixtureScript(stripTypeScriptTypes){
  const appStatus=createAppStatus(undefined,'edit');activateNotificationHistory(()=>true);
  const gross=form.querySelector('[name=gross]');gross.value='100';
  const record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
- let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',employerDirectory=[];
+ let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',saveNeedsReload=false,employerDirectory=[];
  const editAuthorized=()=>true,canUseRecord=()=>true,captureOperationAuthorization=()=>()=>true,authEpoch=()=>1;
- const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:[],warnings:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>true,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
+ const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:Number(gross.value)<0?['総支給額に正しい金額を入力してください。']:[],warnings:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>true,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
  const beginPerfOperation=()=>({mark(){},finish(){}}),storedPdfName=(...args)=>args[3],reconcilePayrollZeroResolution=()=>undefined,editedReviewRecord=()=>({}),needsEditConflictReview=()=>false,recordSignature=()=>'',employerDirectorySignature=()=>'',authorizationFailure=()=>false;
  class PayrollEditConflictError extends Error{};class PayrollPartialSuccessError extends Error{};
  let operation=null,writes=0;
- const updateRecordMetadata=(record,conflicts,signature,progress)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成編集障害'));}};});};
- `+section('function updateUI():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
- editor.hidden=false;form.addEventListener('input',updateUI);updateUI();
- window.editFixture={get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(){const op=operation;operation=null;op.fail();}};
+ const updateRecordMetadata=(record,conflicts,signature,progress,directory,state)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(uncertain){if(uncertain){state.attempted=true;state.uncertain=true;state.lock='held';}reject(Error('合成編集障害'));}};});};
+ `+section('function clearRetryableSaveFailure():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
+ editor.hidden=false;form.addEventListener('input',()=>{clearRetryableSaveFailure();updateUI();});updateUI();
+ window.editFixture={get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
  `,{mode:'strip'});
 }
 
@@ -1544,7 +1547,11 @@ test('actual editor save updates one notification then keeps failure beside the 
  await page.evaluate(()=>window.editFixture.progress('解析済み給与データを保存中'));await expect(toast).toContainText('解析済み給与データ');
  await toast.getByRole('button',{name:'通知を閉じる'}).click();await page.evaluate(()=>window.editFixture.progress('Finance連携用のデータを保存中'));await expect(toast).toBeHidden();
  await page.evaluate(()=>window.editFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成編集障害');await expect(toast).toBeHidden();await expect(gross).toHaveValue('200');await expect(save).toBeEnabled();
- expect(await page.evaluate(()=>window.editFixture.writes)).toBe(1);
+ await expect(status).toContainText('再試行');
+ await gross.fill('-1000');await expect(status).toContainText('総支給額に正しい金額');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeDisabled();
+ await gross.fill('300');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);
+ await page.evaluate(()=>window.editFixture.fail(true));await expect(status).toContainText('再読込');await expect(save).toBeDisabled();await gross.fill('400');await expect(status).toContainText('再読込');await expect(save).toBeDisabled();
+ expect(await page.evaluate(()=>window.editFixture.writes)).toBe(2);
 });
 
 // Cross-page geometry: original page markup/CSS + real common controller.

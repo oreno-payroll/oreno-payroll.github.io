@@ -118,3 +118,22 @@ await assert.rejects(repo.recoverDocumentsBatch(id,2027,lost,[retryFile]),/保�
 files.delete(orphanKey);await assert.rejects(repo.recoverDocumentsBatch(id,2026,lost,[retryFile]),/原本が欠落/);files.set(orphanKey,validOriginal);
 lost.uncertain=true;await assert.rejects(repo.recoverDocumentsBatch(id,2026,lost,[retryFile]),/unknown write/);
 console.log('PASS: verified original reuse, corrupt orphan refusal, release recovery, exact vault identity and unknown-write guard');
+
+// Three independent 9 MB originals: input expansion and upload groups cannot
+// retain all three input byte arrays concurrently. Small batches still parallelize.
+{
+ let active=0,peak=0;const reads=new Map();
+ const large=[0,1,2].map(i=>{
+  const file=Object.assign(new Blob([`%PDF-1.7 synthetic ${i}\n`,new Uint8Array(9_000_000)],{type:'application/pdf'}),{name:`large-${i}.pdf`});
+  const native=file.arrayBuffer.bind(file);
+  file.arrayBuffer=async()=>{active+=file.size;peak=Math.max(peak,active);reads.set(i,(reads.get(i)??0)+1);try{await new Promise(r=>setTimeout(r,3));return await native();}finally{active-=file.size;}};
+  return {file,draft:draft('bonus',`2026-0${i+1}-20`,1000+i)};
+ });
+ const before=originalWrites,annual=annualWrites;
+ const saved=await repo.saveDocumentsBatch(id,2026,[],large);
+ assert.equal(originalWrites,before+3);assert.equal(annualWrites,annual+1);
+ assert.equal(saved.data.documents.filter(r=>r.pdfSize>9_000_000).length,3);
+ assert.ok(peak<=25_000_000&&peak>=18_000_000,'bounded groups retain small-batch parallelism');
+ assert.deepEqual([...reads.values()],[2,2,2],'read again only for bounded encryption, no all-file buffer cache');
+}
+console.log('PASS PRA-03: 27 MB synthetic input in bounded groups, one annual commit, two reads per immutable Blob');

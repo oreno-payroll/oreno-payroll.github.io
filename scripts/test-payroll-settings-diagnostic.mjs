@@ -65,7 +65,7 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
    inspectReplacementRestoreBaseline:forbidden,yearEndRepo:{exportBackupSnapshot:forbidden},
    refreshCloudSettings:async()=>{connectionReads++;return true;},refreshBrowserKeyState:async()=>{keyReads++;},
    mountSettingsNavigation(_root,_guard,fn){open=fn;fn(initial);return {setBusy(){}};},
-   $:()=>({closest:()=>({})}),document:{querySelector:()=>null},loadEmployerDirectory(){employerReads++;}};
+   $:()=>({closest:()=>({}),addEventListener(){}}),document:{querySelector:()=>null},loadEmployerDirectory(){employerReads++;}};
   runInNewContext(source,ctx);await new Promise(setImmediate);
   assert.equal(employerReads,initial==='employers'?1:0);
   assert.equal(connectionReads,initial==='auth'?1:0);assert.equal(keyReads,initial==='auth'?1:0);

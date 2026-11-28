@@ -9,7 +9,7 @@ import {beginPerfOperation} from '../cloud/perf';
 import type {CloudRecord,DetachedOriginalReport} from '../cloud/vault';
 import type {PayrollWriteState} from '../cloud/graph';
 import type {PayrollSaveProgress} from '../ui/operationFeedback';
-import {inspectUploadRecovery,requireSafeUploadRecovery,uploadRecoveryAttempt,pdfSha256,resolveLegacyOriginalHashes,type UploadRecoveryEvidence} from './uploadRecovery';
+import {inspectUploadRecovery,requireSafeUploadRecovery,uploadRecoveryAttempt,pdfSha256,verifyUploadPdfHash,resolveLegacyOriginalHashes,type UploadRecoveryEvidence} from './uploadRecovery';
 import {fiscalYearOfTargetMonth} from '../forecast/payrollCalendar';
 import {MAX_RECORDS,MAX_PDF_SIZE,MAX_TOTAL_PDF_BYTES} from './storageLimits';
 
@@ -238,7 +238,7 @@ export async function saveRecordsSkippingDuplicates(records:SavedPayrollRecordIn
  // Validate the immutable local inputs before the remote lock or inventory.
  for(const record of records){
   assertValid(record);
-  if(!record.fileHash||!/^[a-f0-9]{64}$/.test(record.fileHash)||await pdfSha256(record.pdf)!==record.fileHash)throw new Error('PDFのSHA-256が一致しません。');
+  await verifyUploadPdfHash(record.pdf,record.fileHash);
  }
  report('OneDriveへの接続を確認中…');
  const vault=await cloudVault();
@@ -327,7 +327,7 @@ export function needsEditConflictReview(prior:SavedPayrollSummary,next:SavedPayr
  return prior.fileHash!==next.fileHash||payrollPeriodKey(prior.form,prior.employerId)!==payrollPeriodKey(next.form,next.employerId);
 }
 /** Edit an existing cloud record without requiring or uploading its original PDF. */
-export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:ReplacementConflict[]=[],expectedSignature?:string,onProgress?:(stage:string)=>void,expectedDirectory?:string):Promise<void> {
+export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:ReplacementConflict[]=[],expectedSignature?:string,onProgress?:(stage:string)=>void,expectedDirectory?:string,state?:PayrollWriteState):Promise<void> {
  assertValidMetadata(record);
  const vault=await cloudVault();
  const allowed=new Map(approvals.map(a=>[a.id,a]));
@@ -342,7 +342,7 @@ export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:
    const conflicting=current.filter(r=>r.id!==record.id&&conflicts(r,record).length);
    if(conflicting.length!==allowed.size||conflicting.some(r=>allowed.get(r.id)?.signature!==recordSignature(r)))
     throw new PayrollEditConflictError();
-  },approvals.map(approval=>({id:approval.id,matches:remote=>recordSignature(remote)===approval.signature})));
+  },approvals.map(approval=>({id:approval.id,matches:remote=>recordSignature(remote)===approval.signature})),state);
 }
 /** All selected revisions are checked before the first annual mutation. */
 export async function deleteRecords(targets:readonly {id:number;signature:string}[]):Promise<void> {

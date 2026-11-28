@@ -1,6 +1,7 @@
 import {createSalt,deriveKey,encryptBytes,decryptBytes,encryptJson,decryptJson,envelopeSalt,parseEnvelope} from './crypto';
 import {PayrollGraph,GraphWriteRejectedError,isCollision,type RemoteFile,type VerifiedFileVersion,type CloudFolderItem,type PayrollWriteState} from './graph';
 import type {SavedPayrollRecord,SavedPayrollSummary} from '../storage/payrollStore';
+import {hasVerifiedUploadPdfHash} from '../storage/uploadRecovery';
 import {fiscalYearOfTargetMonth} from '../forecast/payrollCalendar';
 import {payrollPeriodsConflict} from '../storage/payrollValidation';
 import {isValidPayrollSemantics} from '../storage/payrollSemantics';
@@ -181,6 +182,8 @@ export class PayrollVault {
  private shardGeneration:string|undefined;
  // One-use evidence of authenticated, byte-identical selected Blob; no retained ciphertext.
  private detachedProofs=new WeakMap<DetachedUploadMatch,{key:CryptoKey;salt:string;generation:string;indexEtag:string;original:DetachedOriginal;hash:string;selected:Blob}>();
+ // Digest-only legacy evidence, revalidated against live original metadata.
+ private legacyDigests=new Map<string,{key:CryptoKey;salt:string;generation:string;file:VerifiedFileVersion;pdfSize:number;digest:string}>();
  private pdfDrafts=new WeakMap<Blob,{id:string;month:string;encrypted:string}>();
  // The verified index from unlock may be consumed once by an initial display read.
  // Mutations and later refreshes always revalidate the remote index.
@@ -211,7 +214,7 @@ export class PayrollVault {
     docs.set(row[0],validateDoc(row[1],row[0]));
    }
    if(docs.size!==index.years.length)return false;
-   this.verifiedIndex=null;this.key=key;this.salt=salt;this.index=index;this.shards=docs;
+   this.legacyDigests.clear();this.verifiedIndex=null;this.key=key;this.salt=salt;this.index=index;this.shards=docs;
    // Authenticated navigation data is only a candidate: readIndex must still
    // compare a fresh remote ID, ETag and size before accepting the same index.
    const proof=(value as {indexVersion?:unknown}).indexVersion;
@@ -254,7 +257,7 @@ export class PayrollVault {
  private ensureRotationAllowed(index:Index):void{if(index.rotation?.id && index.rotation.id!==this.rotationId)throw new InterruptedRotationError();}
  constructor(readonly graph:PayrollGraph){}
  isUnlocked():boolean{return this.key!==null;}
- lock():void{this.detachedProofs=new WeakMap();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;this.reusedSnapshot=false;this.snapshotDeadline=0;clearNavigationSnapshot();}
+ lock():void{this.legacyDigests.clear();this.detachedProofs=new WeakMap();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;this.reusedSnapshot=false;this.snapshotDeadline=0;clearNavigationSnapshot();}
  private unlocked():CryptoKey{if(!this.key)throw new Error('OneDriveの給与保管庫を解除してください。');return this.key;}
  async unlock(passphrase:string, createIfMissing=false):Promise<boolean> {
   const initialEpoch=this.snapshotScope?mutationEpoch():'';
@@ -273,7 +276,7 @@ export class PayrollVault {
    if(!verify)throw new Error('暗号化索引を読み戻せません。');
    const decoded=validateIndex(await decryptJson<Index>('index',verify.text,key));
    this.shards.clear();this.shardVersions.clear();this.shardKey=null;
-   this.key=key;this.salt=salt;this.index=decoded;this.verifiedIndex={key,salt,file:verify,index:copy(decoded)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;return true;
+   this.legacyDigests.clear();this.key=key;this.salt=salt;this.index=decoded;this.verifiedIndex={key,salt,file:verify,index:copy(decoded)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;return true;
    });
   }
   if (file.size === 0 && file.text.length === 0) throw new EmptyPayrollIndexError();
@@ -287,7 +290,7 @@ export class PayrollVault {
   const index=validateIndex(await decryptJson<Index>('index',file.text,key));
   this.ensureRotationAllowed(index);
   this.shards.clear();this.shardVersions.clear();this.shardKey=null;
-  this.key=key;this.salt=salt;this.index=index;this.verifiedIndex={key,salt,file,index:copy(index)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;
+  this.legacyDigests.clear();this.key=key;this.salt=salt;this.index=index;this.verifiedIndex={key,salt,file,index:copy(index)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;
   // 起動時は索引の検証だけにする。全年度の取得と収入ファイル再保存は画面表示/更新時のみ。
   return true;
  }
@@ -313,7 +316,7 @@ export class PayrollVault {
   const index=validateIndex(decoded);
   this.ensureRotationAllowed(index);
   this.shards.clear();this.shardVersions.clear();this.shardKey=null;
-  this.key=key;this.salt=salt;this.index=index;this.verifiedIndex={key,salt,file,index:copy(index)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;
+  this.legacyDigests.clear();this.key=key;this.salt=salt;this.index=index;this.verifiedIndex={key,salt,file,index:copy(index)};this.firstReadEpoch=initialEpoch;this.firstDashboardIndexUntil=Date.now()+15_000;
  }
  /** パスフレーズの代わりに安全なメモリ連携へ渡す。鍵はextractable:false。 */
  sessionKey():{key:CryptoKey;salt:string} {
@@ -635,7 +638,16 @@ export class PayrollVault {
       const file=await this.graph.read(this.pathFor(index,'originals',year,month),`${item.uuid}.enc`,Number.isSafeInteger(item.size)&&item.size>0?Math.min(item.size,MAX_ORIGINAL):MAX_ORIGINAL,true);
       if(!file||file.id!==item.id||file.etag!==item.etag||file.size!==item.size)throw new Error('未参照PDF原本が検査中に変更されました。');
       assertScope();
-      const bytes=await decryptBytes('original',file.text,key);
+      let bytes:Uint8Array;
+      try{bytes=await decryptBytes('original',file.text,key);}
+      catch(error){
+        // Only an authenticated current vault, exact detached file version and
+        // ordinary scoped new upload may isolate a local GCM authentication failure.
+        // Strict recovery/restore, malformed metadata and all transport failures stop.
+        assertScope();
+        if(selected?.size&&error instanceof Error&&error.cause instanceof DOMException&&error.cause.name==='OperationError')return null;
+        throw error;
+      }
       const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes)))].map(b=>b.toString(16).padStart(2,'0')).join('');
       assertScope();
       if(attempt.some(p=>p.fileHash===hash)){
@@ -1083,9 +1095,11 @@ export class PayrollVault {
   const key=this.unlocked();
   progress?.('原本PDFを暗号化しています…');
   const bytes=new Uint8Array(await record.pdf.arrayBuffer());
-  const digest=await crypto.subtle.digest('SHA-256',bytes);
-  if([...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('')!==record.fileHash)
-   throw new Error('保存するPDF原本のSHA-256が一致しません。');
+  if(!allowReceipt||!hasVerifiedUploadPdfHash(record.pdf,record.fileHash)){
+   const digest=await crypto.subtle.digest('SHA-256',bytes);
+   if([...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('')!==record.fileHash)
+    throw new Error('保存するPDF原本のSHA-256が一致しません。');
+  }
   const encrypted=await encryptBytes('original',bytes,key);
   const [year,mm]=month.split('-');
   progress?.('暗号化PDFをOneDriveへ送信しています…');
@@ -1419,7 +1433,7 @@ export class PayrollVault {
    await this.graph.write(['payroll'],'index.enc',newIndexText,currentRoot,MAX_INDEX);
    const verified=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
    if(!verified||!same(await decryptJson<Index>('index',verified.text,newKey),nextIndex))throw new Error('新しい索引の読み戻し確認に失敗しました。');
-   this.verifiedIndex=null;this.key=newKey;this.salt=newSalt;this.index=nextIndex;this.firstDashboardIndexUntil=0;completed=true;
+   this.legacyDigests.clear();this.verifiedIndex=null;this.key=newKey;this.salt=newSalt;this.index=nextIndex;this.firstDashboardIndexUntil=0;completed=true;
    onProgress?.('パスフレーズ変更を完了しました。');
    return {key:newKey,salt:newSalt,generation:gen};
   } catch(error) {
@@ -1432,7 +1446,7 @@ export class PayrollVault {
       if(envelopeSalt(current.text)===newSalt){
        const index=validateIndex(await decryptJson<Index>('index',current.text,newKey));
        if(index.generation===gen&&!index.rotation){
-        this.verifiedIndex=null;this.key=newKey;this.salt=newSalt;this.index=index;this.firstDashboardIndexUntil=0;completed=true;
+        this.legacyDigests.clear();this.verifiedIndex=null;this.key=newKey;this.salt=newSalt;this.index=index;this.firstDashboardIndexUntil=0;completed=true;
         onProgress?.('通信が中断しましたが、新しい暗号索引の保存を確認できました。');
         return {key:newKey,salt:newSalt,generation:gen};
        }
@@ -1645,14 +1659,28 @@ export class PayrollVault {
  /** Duplicate detection only, not a verified original or a cloud migration. */
  async legacyOriginalDigest(record:CloudRecord):Promise<string> {
   if(record.fileHash)throw new Error('既存ハッシュを省略できません。');
-  const {bytes}=await this.readOriginalBytes(record);
+  const key=this.unlocked(),salt=this.salt,generation=this.index.generation??'';
+  const [year,month]=record.originalMonth.split('-'),path=this.storagePath('originals',year,month),name=`${record.originalId}.enc`;
+  const cacheKey=JSON.stringify([...path,name]);
+  const assertScope=()=>{if(this.unlocked()!==key||this.salt!==salt||(this.index.generation??'')!==generation)throw new Error('旧PDF原本の確認中に認証状態が変更されました。');};
+  const cached=this.legacyDigests.get(cacheKey);
+  if(cached&&cached.key===key&&cached.salt===salt&&cached.generation===generation&&cached.pdfSize===record.pdfSize&&typeof this.graph.metadata==='function'){
+   const live=await this.graph.metadata(path,name,true);assertScope();
+   if(live&&live.id===cached.file.id&&live.etag===cached.file.etag&&live.size===cached.file.size)return cached.digest;
+  }
+  this.legacyDigests.delete(cacheKey);
+  const {bytes,file}=await this.readOriginalBytes(record);assertScope();
   if(!(new TextDecoder().decode(bytes.subarray(0,1024))).includes('%PDF-'))throw new Error('旧PDF原本の形式が不正です。');
-  const digest=await crypto.subtle.digest('SHA-256',new Uint8Array(bytes));
-  return [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  assertScope();
+  if(file.id&&file.etag&&Number.isSafeInteger(file.size)&&file.size!>0){
+   if(this.legacyDigests.size>=256)this.legacyDigests.delete(this.legacyDigests.keys().next().value!);
+   this.legacyDigests.set(cacheKey,{key,salt,generation,file:{id:file.id,etag:file.etag,size:file.size},pdfSize:record.pdfSize,digest});
+  }
+  return digest;
  }
  async original(record:CloudRecord):Promise<Blob> {return (await this.readVerifiedOriginal(record)).data;}
- async save(record:SavedPayrollRecord|SavedPayrollSummary,progress?:(stage:string)=>void,expectedMatch?:(current:CloudRecord)=>boolean,checkConflicts?:(records:readonly CloudRecord[],year:string)=>void,expectedDirectory?:string,editPreflight?:(current:readonly CloudRecord[])=>void,approvedDeletions:readonly ApprovedDeletion[]=[]):Promise<void> {
-  const state:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
+ async save(record:SavedPayrollRecord|SavedPayrollSummary,progress?:(stage:string)=>void,expectedMatch?:(current:CloudRecord)=>boolean,checkConflicts?:(records:readonly CloudRecord[],year:string)=>void,expectedDirectory?:string,editPreflight?:(current:readonly CloudRecord[])=>void,approvedDeletions:readonly ApprovedDeletion[]=[],state:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'}):Promise<void> {
   return this.graph.withWriteLock(async()=>{
   this.unlocked();
   const year=shardYear(record);

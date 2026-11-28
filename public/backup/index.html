@@ -263,8 +263,10 @@
       </section>
       <section class="settings-details-column settings-write-lock-recovery" aria-labelledby="write-lock-recovery-title">
         <h3 id="write-lock-recovery-title">保存できないとき</h3>
+        <div class="settings-action-row"><button type="button" id="write-lock-check" data-status-actions class="btn btn--secondary">保存状態を確認・復旧</button></div>
+        <p id="write-lock-status" class="vault-status" role="status" aria-live="polite"></p>
         <details class="settings-recovery-details"><summary>保存が中断された場合の復旧手順</summary>
-        <p class="settings-note">通常は保存完了時に解除します。書き込み前や保存結果の確認済みの段階で中断したロックは、安全を確認できる場合に限り、同じブラウザで次に保存するときに自動復旧します。他の端末が保存中の場合や、処理結果が不明な場合は解除しません。</p>
+        <p class="settings-note">通常は保存完了時に解除します。書き込み前や保存結果の確認済みの段階で中断したロックは、安全を確認できる場合に限り、同じブラウザで次に保存するときに自動復旧します。同じ画面では、最終書き込みの結果を照合できた場合も自動復旧します。他の端末が保存中の場合や、安全性を確認できない場合は解除しません。</p>
         <p class="settings-note">自動復旧できない場合は、すべての端末・タブで保存を終了し、保留中のアップロードも終了または失効したことを確認してください。不明な場合は解除せず調査してください。</p>
         <p class="settings-note">確認済みの場合のみ、OneDriveのアプリ専用フォルダー直下（payrollフォルダーの隣）の <code>payroll-write-lock-v1.bin</code> を個別に削除してください。索引・年度・PDF原本は削除しないでください。</p>
         <p class="settings-note">最新版を読み直し、明細・原本・Finance連携・鍵変更の状態を確認してから作業を再開してください。</p>

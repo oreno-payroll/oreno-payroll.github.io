@@ -133,6 +133,7 @@ function uploadIcon(name:'file'|'close'):SVGSVGElement{
  use.setAttribute('href',`#icon-${name}`);svg.append(use);return svg;
 }
 let memoKey='';
+let memoBaseline='';
 let memoDirty=false;
 const memoInput=$<HTMLTextAreaElement>('yea-year-memo');
 const memoButton=$<HTMLButtonElement>('yea-save-memo');
@@ -346,7 +347,7 @@ async function checkDetailExit(guard:()=>boolean):Promise<boolean>{
  return guard()&&(unsaved.length===0||await approveYearEnd({title:'未保存の変更を破棄',subject:`対象：${unsaved.join('・')}`,details:['未保存の変更を破棄して移動します。'],tone:'warning',acceptLabel:'破棄して移動'},guard));
 }
 const displayPerson=(p:PersonProfile):string=>p.alias?`${p.displayName}（${p.alias}）`:p.displayName;
-function clearMemo(){memoKey='';memoDirty=false;memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
+function clearMemo(){memoKey='';memoBaseline='';memoDirty=false;memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
 function resetSelection(){clearMemo();selected=null;data=null;otherYearNames=[];loadOtherYearNames=undefined;yearContent.hidden=true;yearContent.dataset.empty="false";yearContent.dataset.loading='false';directory.hidden=false;backDirectory.hidden=true;clearDrafts();resetForecastForm();resetBonusForm();}
 function renderPeople(){
  directoryObservedEpoch=sharedNavigationEpoch();
@@ -494,8 +495,8 @@ function renderYear(){
  if(data.documents.length===0)uploadAccordion.open=true;
  const totals=calculateYear(data);
  const nextMemoKey=`${selected}/${activeYear}`;
- if(memoKey!==nextMemoKey){memoKey=nextMemoKey;memoDirty=false;memoInput.value=data.memo??'';}
- else if(!memoDirty){memoInput.value=data.memo??'';}
+ if(memoKey!==nextMemoKey){memoKey=nextMemoKey;memoDirty=false;}
+ if(!memoDirty){memoBaseline=data.memo??'';memoInput.value=memoBaseline;}
  memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;
  memoState.textContent=memoDirty?'未保存の変更があります。':'';
  $('yea-salary').textContent=yen(totals.salary);$('yea-bonus').textContent=yen(totals.bonus);
@@ -1083,12 +1084,12 @@ function bind(){
  yearSelect.addEventListener('change',async()=>{const y=Number(yearSelect.value);if(busy||!selected||!validYear(y)){yearSelect.value=String(activeYear);return;}const current=captureDetailConsent();const guard=()=>current()&&yearSelect.value===String(y);if(!await checkDetailExit(guard)||!guard()){yearSelect.value=String(activeYear);return;}resetSaveRecovery();activeYear=y;clearMemo();data=null;clearDrafts();resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
  yearRetry.addEventListener('click',()=>{if(!busy&&selected&&!data)void action('暦年データの再読み込み',loadYear,false);});
- memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=memoInput.value!==(data?.memo??'');memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;memoState.textContent=memoDirty?'未保存の変更があります。':'';});
- memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired)return;const id=selected,year=activeYear,text=memoInput.value,authorized=captureOperationAuthorization();
+ memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=memoInput.value!==memoBaseline;memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;memoState.textContent=memoDirty?'未保存の変更があります。':'';});
+ memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired)return;const id=selected,year=activeYear,text=memoInput.value,expectedMemo=memoBaseline,authorized=captureOperationAuthorization();
   void action('年別メモの暗号化保存',async()=>{
    const draft=forecastDirty?captureForecastInput():null;
    const bonusDraft=bonusDirty?{month:bonusMonthInput.value,amount:bonusValueInput.value}:null;
-   const saved=await repo.saveYearMemo(id,year,text);
+   const saved=await repo.saveYearMemo(id,year,text,expectedMemo);
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('認証状態または表示年度が変更されました。');
    data=saved;memoDirty=false;renderYear();
    if(draft)restoreForecastInput(draft);

@@ -80,7 +80,7 @@ export async function decryptBytes(kind: EnvelopeKind, text: string, key: Crypto
   try {
     const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv:unbase64(env.iv,32),additionalData:encoder.encode(DOMAINS[kind])},key,unbase64(env.data));
     return new Uint8Array(clear);
-  } catch { throw new Error('パスフレーズが違うか、OneDrive上の暗号ファイルが破損しています。'); }
+  } catch (cause) { throw new Error('パスフレーズが違うか、OneDrive上の暗号ファイルが破損しています。',{cause}); }
 }
 export async function encryptJson(kind: Exclude<EnvelopeKind,'original'>, data: unknown, key: CryptoKey, salt?: string): Promise<string> {
   return encryptBytes(kind,encoder.encode(JSON.stringify(data)),key,salt);

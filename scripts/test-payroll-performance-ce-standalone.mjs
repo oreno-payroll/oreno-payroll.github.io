@@ -295,7 +295,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
   assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);
  }
  assert.match(source,/updateRecordMetadata\(updated, conflicts, recordSignature\(record\),stage=>/);
- assert.match(source,/employerDirectorySignature\(employerDirectory\)\);/);
+ assert.match(source,/employerDirectorySignature\(employerDirectory\),writeState\);/);
  assert.match(source,/deleteRecords\(\[\{id:target.id,signature\}\]\)/);
  assert.match(source,/getOriginalForVerifiedEdit\(target.id,recordSignature\(target\)\)/);
  console.log('PASS: warm editor does not start inventory, cold editor verifies; actions retain signed live preflights');

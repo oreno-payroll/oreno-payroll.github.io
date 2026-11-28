@@ -14,6 +14,15 @@ import {
  type PersonProfile,type YearData,type DocumentRecord,type DraftDocument,type ForecastPreview,type EstimateMethod,type Estimate,
 } from './model';
 
+/** The conflicting plaintext is available only to the current editor, never in an error message. */
+export class YearMemoConflictError extends Error {
+ readonly #latestMemo:string;
+ constructor(latestMemo:string){
+  super('別の端末で年別メモが更新されました。入力内容は保持しています。最新のメモを確認してください。');
+  this.name='YearMemoConflictError';this.#latestMemo=latestMemo;
+ }
+ get latestMemo():string{return this.#latestMemo;}
+}
 const MAX_INDEX=1_500_000, MAX_PROFILE=200_000,MAX_YEAR=8_000_000,MAX_PDF=70_000_000,MAX_UPLOAD=25_000_000;
 const kinds={index:'assist-index',profile:'assist-profile',year:'assist-year',original:'assist-original'} as const;
 type Kind=keyof typeof kinds;
@@ -914,11 +923,12 @@ export class YearEndRepository {
   try{
    let context=await this.yearContext(a,id,year,false);
    if((context.data.memo??'')===memo){success=true;return context.data;}
-   if((context.data.memo??'')!==expectedMemo)throw new Error('別の端末で年別メモが更新されました。入力内容は保持しています。最新のメモを確認してください。');
+   if((context.data.memo??'')!==expectedMemo)throw new YearMemoConflictError(context.data.memo??'');
    const existing=Boolean(context.file&&context.yearFile);
    if(!existing){
     context=await this.yearContext(a,id,year,true);
-    if((context.data.memo??'')!==expectedMemo)throw new Error('年別メモが更新されました。入力内容は保持しています。最新のメモを確認してください。');
+    if((context.data.memo??'')===memo){success=true;return context.data;}
+    if((context.data.memo??'')!==expectedMemo)throw new YearMemoConflictError(context.data.memo??'');
    }
    const next:YearData={...context.data,memo};
    const saved=await this.saveYear(a,id,year,context.file,next,context.yearFile,context,existing);

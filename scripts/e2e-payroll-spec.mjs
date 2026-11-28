@@ -1583,3 +1583,50 @@ test('shared long notices remain readable and dismissible on real page layouts',
   }
  }
 });
+
+// Exercise the real year-end editor and event bindings in the original HTML.
+// A synthetic repository represents a second device without network or credentials.
+test('year-end forecast baseline survives memo save and memo conflict is reviewable',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=readFileSync(new URL('../src/year-end-assist.ts',import.meta.url),'utf8');
+ const section=(s,a,b)=>{const start=s.indexOf(a),end=s.indexOf(b,start+1);if(start<0||end<=start)throw Error('year-end fixture boundary changed: '+a);return s.slice(start,end);};
+ const read=p=>readFileSync(new URL('../src/'+p,import.meta.url),'utf8');
+ const shared=['ui/notificationHistory.ts','ui/appStatus.ts','yearEnd/model.ts'].map(p=>read(p).replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ const conflictClass=section(read('yearEnd/repository.ts'),'export class YearMemoConflictError','const MAX_INDEX=').replace(/^export /m,'');
+ const ui=(a,b)=>section(source,a,b);
+ const fixture=stripTypeScriptTypes(shared+'\n'+conflictClass+`
+ const $=id=>document.getElementById(id);
+ const yearContent=$('yea-content'),yearSelect=$('yea-calendar-year'),backDirectory=$('yea-back-directory'),yearRetry=$('yea-year-retry'),uiPdf=$('yea-pdfs'),directory=$('yea-directory'),uploadAccordion=$('yea-upload-accordion'),methodChoices=$('yea-method');
+ const estimateMonths=$('yea-estimate-months'),bonusMonthInput=$('yea-bonus-month'),bonusValueInput=$('yea-bonus-value'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
+ const activeYear=2026,selected='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',at='2026-11-01T00:00:00Z';
+ const row=(month,amount)=>({month,amount,method:'manual',references:[],updatedAt:at});
+ let remote={...emptyYear(selected,activeYear),estimates:[row('2026-11',250000),row('2026-12',250000)],bonusEstimates:[row('2026-12',100000)],memo:'original synthetic memo'};
+ let data=structuredClone(remote),busy=false,saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,forecastBaseline=null,bonusClearedMonth='',bonusLastMonth='',uploadContext='',writes=0;
+ const pendingDeletions=new Map(),selectedMethod=()=>methodChoices.querySelector('input:checked').value,displayDate=v=>v;
+ const captureOperationAuthorization=()=>()=>true,updateDrafts=()=>{},updateDirectoryControls=()=>{};
+ const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
+ const repo={async saveYearMemo(id,year,memo,expected){if(remote.memo!==memo){if(remote.memo!==expected)throw new YearMemoConflictError(remote.memo);remote={...remote,memo};writes++;}return structuredClone(remote);},
+ async replaceIncomeForecasts(id,year,method,months,overrides,estimates,noPay,refs,bonuses,bonusDraft,salaryUpdate){
+  if(JSON.stringify([estimates,noPay,bonuses])!==JSON.stringify([remote.estimates,remote.noPaymentMonths,remote.bonusEstimates]))throw Error('別の画面で見込みが変更されました。再読み込みしてから保存してください。');
+  throw Error('fixture must not accept a stale forecast');
+ }};
+ `+ui("let memoKey=''",'const totalDetails=')+`
+ const totalDetails=$('yea-taxable-breakdown'),zipDownload=$('yea-download-pdfs');
+ `+ui('function showBusy(','function el<')+ui('function el<','function clearDrafts()')+ui('function updateYearControls()','const reviewForm=')+ui('async function action(','/** One decision for all draft categories')+ui('function renderYear()','function openBlobPdf(')+ui(" memoInput.addEventListener('input'"," window.addEventListener('beforeunload'")+`
+ commit.addEventListener('click',saveForecast);directory.hidden=true;yearContent.hidden=false;$('yea-forecast-accordion').open=true;renderYear();updateYearControls();
+ window.conflictFixture={changeForecast(){remote={...remote,estimates:[row('2026-11',280000),row('2026-12',250000)]};},changeMemo(value){remote={...remote,memo:value};},get remote(){return remote;},get writes(){return writes;}};
+ `,{mode:'strip'});
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ await page.goto('/year-end-assist/index.html');
+ const nov=page.locator('input[data-override="2026-11"]'),dec=page.locator('input[data-override="2026-12"]'),memo=page.locator('#yea-year-memo'),save=page.locator('#yea-save-memo'),latest=page.locator('#yea-memo-latest'),review=page.locator('#yea-memo-review'),panel=page.locator('#yea-memo-conflict'),toast=page.locator('#yea-status');
+ await expect(panel).toBeHidden();await expect(nov).toHaveValue('250000');await dec.fill('260000');
+ await page.evaluate(()=>window.conflictFixture.changeForecast());await memo.fill('edited synthetic memo');await save.click();await expect(save).toBeDisabled();
+ await expect(nov).toHaveValue('250000');await expect(dec).toHaveValue('260000');
+ await page.locator('#yea-commit').click();await expect(toast).toContainText('別の画面で見込みが変更');await expect(dec).toHaveValue('260000');
+ expect(await page.evaluate(()=>window.conflictFixture.remote.estimates.map(e=>e.amount))).toEqual([280000,250000]);expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(1);
+ await page.evaluate(()=>window.conflictFixture.changeMemo('second device <b>literal</b>'));await memo.fill('unsaved synthetic draft');await save.click();
+ await expect(panel).toBeVisible();await expect(latest).toHaveValue('second device <b>literal</b>');await expect(latest).toHaveAttribute('readonly','');await expect(memo).toHaveValue('unsaved synthetic draft');await expect(save).toBeDisabled();await expect(review).toBeEnabled();
+ await review.scrollIntoViewIfNeeded();await expect(review).toBeInViewport();await review.click();await expect(panel).toBeHidden();await expect(memo).toHaveValue('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(1);
+ await page.evaluate(()=>window.conflictFixture.changeMemo('third device synthetic memo'));await save.click();await expect(panel).toBeVisible();await expect(latest).toHaveValue('third device synthetic memo');
+ await review.click();await save.click();await expect(panel).toBeHidden();await expect(latest).toHaveValue('');await expect(save).toBeDisabled();expect(await page.evaluate(()=>window.conflictFixture.remote.memo)).toBe('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(2);
+});

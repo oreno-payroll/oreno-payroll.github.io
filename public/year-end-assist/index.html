@@ -167,6 +167,11 @@
      <h2 id="yea-memo-heading">年別メモ</h2>
      <label class="sr-only" for="yea-year-memo">年別メモ</label>
      <textarea id="yea-year-memo" disabled class="yea-memo-textarea" maxlength="16000" rows="7" placeholder="メモを入力"></textarea>
+     <section id="yea-memo-conflict" aria-labelledby="yea-memo-conflict-heading" hidden>
+      <h3 id="yea-memo-conflict-heading">現在保存されているメモ</h3>
+      <textarea id="yea-memo-latest" class="yea-memo-textarea" aria-labelledby="yea-memo-conflict-heading" rows="5" readonly></textarea>
+      <div class="yea-memo-actions"><span>確認後も入力中のメモは保持します。再度保存すると入力欄の内容を保存します。</span><button class="btn btn--ghost" id="yea-memo-review" data-status-actions type="button" disabled>確認して編集を続ける</button></div>
+     </section>
      <div class="yea-memo-actions"><span id="yea-memo-state" role="status" aria-live="polite"></span><button class="btn btn--primary" id="yea-save-memo" data-status-actions type="button" disabled>メモを保存</button></div>
     </section>
    </div>

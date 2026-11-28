@@ -64,6 +64,8 @@
 .yea-memo-textarea:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
 .yea-memo-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .yea-memo-actions span{font-size:11px;color:var(--color-muted)}
+#yea-memo-conflict:not([hidden]){display:grid;gap:10px;padding-top:10px;border-top:1px solid var(--color-border-strong)}
+#yea-memo-conflict h3{font-size:13px;margin:0}
 @media(max-width:680px){.yea-page{padding:19px 0 16px}.yea-directory-card,.yea-panel{padding:18px}.yea-context{padding:12px 14px}.yea-context h2{font-size:15px}.yea-context-tools{margin-left:auto}.yea-context-tools .select{min-width:104px;max-width:140px}.yea-stats{gap:9px}.yea-stat{padding:16px 14px}.yea-month-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.yea-fields{grid-template-columns:1fr}.yea-memo-actions{align-items:stretch;flex-direction:column}.yea-memo-actions .btn{width:100%}.yea-create-form .btn{width:100%}}
 @media(max-width:400px){.yea-month-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.yea-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.yea-stat--total{grid-column:1/-1}.yea-context{gap:8px;flex-wrap:nowrap}.yea-context h2{flex:1;font-size:14px}.yea-context-tools{flex:none;margin-left:auto;gap:6px}.yea-context-tools .select{min-width:90px;width:90px;max-width:100px;font-size:12px;padding:8px 27px 8px 9px}.yea-context-tools .btn{min-height:36px;padding:8px 10px;white-space:nowrap;font-size:11px}}
 

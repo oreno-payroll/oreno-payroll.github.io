@@ -6,7 +6,7 @@ import type {PayrollWriteState} from './cloud/graph';
 import {NAVIGATION_MUTATION_KEY,sharedNavigationEpoch} from './cloud/snapshot';
 import { createAppStatus, type AppStatusKind } from './ui/appStatus';
 /** UI entry for isolated year-end support. No imports from the personal payrollStore. */
-import {YearEndRepository} from './yearEnd/repository';
+import {YearEndRepository,YearMemoConflictError} from './yearEnd/repository';
 import {parseAssistedPdf} from './yearEnd/pdf';
 import {openYearEndPdf} from './pdf/yearEndHandoff';
 import {asVerifiedPdfBlob} from './pdf/safePdf';
@@ -43,6 +43,8 @@ let otherYearNames:string[]=[];
 let loadOtherYearNames:(()=>Promise<string[]>)|undefined;
 let forecastDirty=false;
 let bonusDirty=false;
+/** Keep the same comparison base as the unsaved editor, even when another save reloads data. */
+let forecastBaseline:YearData|null=null;
 /** Only remembers a saved bonus month explicitly cleared in the editor. */
 let bonusClearedMonth='';
 let bonusLastMonth='';
@@ -81,7 +83,7 @@ function updateDirectoryControls():void{
  for(const control of Array.from($('yea-create-dialog').querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input')))control.disabled=busy||(peopleStale&&control.id!=='yea-create-close');
 }
 function updateYearControls():void{
- memoInput.disabled=busy||!data;memoButton.disabled=busy||Boolean(saveRecoveryRequired)||!data||!memoDirty;
+ updateMemoControls();
  uiPdf.disabled=busy||!data;
  $<HTMLButtonElement>('yea-mobile-file-picker').disabled=uiPdf.disabled;
  const drop=$('yea-pdf-dropzone');drop.setAttribute('aria-disabled',String(uiPdf.disabled));drop.tabIndex=uiPdf.disabled?-1:0;
@@ -138,6 +140,29 @@ let memoDirty=false;
 const memoInput=$<HTMLTextAreaElement>('yea-year-memo');
 const memoButton=$<HTMLButtonElement>('yea-save-memo');
 const memoState=$<HTMLElement>('yea-memo-state');
+const memoConflictPanel=$<HTMLElement>('yea-memo-conflict');
+const memoLatest=$<HTMLTextAreaElement>('yea-memo-latest');
+const memoReview=$<HTMLButtonElement>('yea-memo-review');
+let memoConflict:{latest:string;authorized:()=>boolean}|null=null;
+function clearMemoConflict(){memoConflict=null;memoConflictPanel.hidden=true;memoLatest.value='';memoReview.disabled=true;}
+function updateMemoControls(){
+ if(memoConflict&&!memoConflict.authorized())clearMemoConflict();
+ memoInput.disabled=busy||!data;
+ memoButton.disabled=busy||Boolean(saveRecoveryRequired)||!data||!memoDirty||Boolean(memoConflict);
+ memoReview.disabled=busy||Boolean(saveRecoveryRequired)||!data||!memoConflict;
+ memoState.textContent=memoConflict?'最新のメモを確認してください。':memoDirty?'未保存の変更があります。':'';
+}
+function showMemoConflict(latest:string,authorized:()=>boolean){
+ if(!authorized())return;
+ memoConflict={latest,authorized};memoDirty=true;
+ memoLatest.value=latest;memoConflictPanel.hidden=false;updateMemoControls();
+}
+function reviewMemoConflict(){
+ if(busy||saveRecoveryRequired||!selected||!data||!memoConflict||!memoConflict.authorized())return;
+ // Reviewing does not write. The next explicit Save still checks the reviewed value remotely.
+ memoBaseline=memoConflict.latest;clearMemoConflict();
+ memoDirty=memoInput.value!==memoBaseline;updateMemoControls();
+}
 const yen=(amount:number)=>`${Math.round(amount).toLocaleString('ja-JP')}円`;
 const totalDetails=$<HTMLElement>('yea-taxable-breakdown');
 const zipDownload=$<HTMLButtonElement>('yea-download-pdfs');
@@ -275,7 +300,7 @@ function requestedBonusChange():BonusForecastChange|undefined{
  return {month,amount};
 }
 function resetForecastForm(){
- forecastDirty=false;setLocalError(forecastError);
+ forecastDirty=false;forecastBaseline=null;setLocalError(forecastError);
  const first=methodChoices.querySelector<HTMLInputElement>('input[type=radio]');if(first)first.checked=true;
  updateForecastSaveState();
 }
@@ -347,7 +372,7 @@ async function checkDetailExit(guard:()=>boolean):Promise<boolean>{
  return guard()&&(unsaved.length===0||await approveYearEnd({title:'未保存の変更を破棄',subject:`対象：${unsaved.join('・')}`,details:['未保存の変更を破棄して移動します。'],tone:'warning',acceptLabel:'破棄して移動'},guard));
 }
 const displayPerson=(p:PersonProfile):string=>p.alias?`${p.displayName}（${p.alias}）`:p.displayName;
-function clearMemo(){memoKey='';memoBaseline='';memoDirty=false;memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
+function clearMemo(){memoKey='';memoBaseline='';memoDirty=false;clearMemoConflict();memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
 function resetSelection(){clearMemo();selected=null;data=null;otherYearNames=[];loadOtherYearNames=undefined;yearContent.hidden=true;yearContent.dataset.empty="false";yearContent.dataset.loading='false';directory.hidden=false;backDirectory.hidden=true;clearDrafts();resetForecastForm();resetBonusForm();}
 function renderPeople(){
  directoryObservedEpoch=sharedNavigationEpoch();
@@ -495,10 +520,9 @@ function renderYear(){
  if(data.documents.length===0)uploadAccordion.open=true;
  const totals=calculateYear(data);
  const nextMemoKey=`${selected}/${activeYear}`;
- if(memoKey!==nextMemoKey){memoKey=nextMemoKey;memoDirty=false;}
+ if(memoKey!==nextMemoKey){memoKey=nextMemoKey;memoDirty=false;clearMemoConflict();}
  if(!memoDirty){memoBaseline=data.memo??'';memoInput.value=memoBaseline;}
- memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;
- memoState.textContent=memoDirty?'未保存の変更があります。':'';
+ updateMemoControls();
  $('yea-salary').textContent=yen(totals.salary);$('yea-bonus').textContent=yen(totals.bonus);
  $('yea-forecast').textContent=yen(totals.forecast);$('yea-total').textContent=yen(totals.total);
  zipDownload.disabled=data.documents.length===0||pendingDeletions.size>0;renderTaxableBreakdown();
@@ -513,6 +537,7 @@ function renderYear(){
  const bonusRows=data.bonusEstimates.map(x=>`${displayDate(x.month)}: ${yen(x.amount)}`).join(' / ');
  const bonusHeadline=$<HTMLElement>('yea-bonus-result');
  bonusHeadline.hidden=!bonusRows;bonusHeadline.textContent=bonusRows?`保存済みの賞与見込み：${bonusRows}`:'';
+ if(!forecastDirty&&!bonusDirty)forecastBaseline=data;
  forecastDirty=false;renderEstimateMonths();updateForecastSaveState();
  updateBonusSaveState();updateDrafts();
 }
@@ -624,12 +649,13 @@ function saveForecast(){
    const {months,overrides}=salaryUpdate?forecastSelection():{months:[] as string[],overrides:{} as Record<string,number>};
    const method=selectedMethod();
   const bonusChange=bonusDirty?requestedBonusChange():undefined;
+  if(!forecastBaseline)throw new Error('見込みの編集開始時点を確認できません。再読み込みしてください。');
   const clean={...data,noPaymentMonths:[]};
-   const snapshot=salaryUpdate&&months.length?forecastPreview(clean,method,months,overrides):null;
+   const snapshot=salaryUpdate&&months.length?forecastPreview({...forecastBaseline,noPaymentMonths:[]},method,months,overrides):null;
   if(bonusChange&&'amount' in bonusChange)bonusEstimatePreview(clean,bonusChange.month,bonusChange.amount);
   const id=selected,year=activeYear,authorized=captureOperationAuthorization();
   setLocalError(forecastError);setLocalError(bonusError);
-  const oldEstimates=data.estimates,oldNoPay=data.noPaymentMonths,oldBonus=data.bonusEstimates;
+  const oldEstimates=forecastBaseline.estimates,oldNoPay=forecastBaseline.noPaymentMonths,oldBonus=forecastBaseline.bonusEstimates;
   const previousInput=captureForecastInput();
   void action('給与・賞与の見込みを保存中',async()=>{
     const saved=await repo.replaceIncomeForecasts(id,year,method,months,overrides,oldEstimates,oldNoPay,snapshot?.references??[],oldBonus,
@@ -1084,16 +1110,24 @@ function bind(){
  yearSelect.addEventListener('change',async()=>{const y=Number(yearSelect.value);if(busy||!selected||!validYear(y)){yearSelect.value=String(activeYear);return;}const current=captureDetailConsent();const guard=()=>current()&&yearSelect.value===String(y);if(!await checkDetailExit(guard)||!guard()){yearSelect.value=String(activeYear);return;}resetSaveRecovery();activeYear=y;clearMemo();data=null;clearDrafts();resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
  yearRetry.addEventListener('click',()=>{if(!busy&&selected&&!data)void action('暦年データの再読み込み',loadYear,false);});
- memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=memoInput.value!==memoBaseline;memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;memoState.textContent=memoDirty?'未保存の変更があります。':'';});
- memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired)return;const id=selected,year=activeYear,text=memoInput.value,expectedMemo=memoBaseline,authorized=captureOperationAuthorization();
+ memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=Boolean(memoConflict)||memoInput.value!==memoBaseline;updateMemoControls();});
+ memoReview.addEventListener('click',reviewMemoConflict);
+ window.addEventListener('pagehide',()=>{clearMemoConflict();updateMemoControls();});
+ window.addEventListener('pageshow',updateMemoControls);
+ memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired||memoConflict)return;const id=selected,year=activeYear,text=memoInput.value,expectedMemo=memoBaseline,authorized=captureOperationAuthorization();
   void action('年別メモの暗号化保存',async()=>{
    const draft=forecastDirty?captureForecastInput():null;
-   const bonusDraft=bonusDirty?{month:bonusMonthInput.value,amount:bonusValueInput.value}:null;
-   const saved=await repo.saveYearMemo(id,year,text,expectedMemo);
+   const bonusDraft=bonusDirty?captureBonusInput():null;
+   let saved:YearData;
+   try{saved=await repo.saveYearMemo(id,year,text,expectedMemo);}
+   catch(error){
+    if(error instanceof YearMemoConflictError&&authorized()&&selected===id&&activeYear===year)showMemoConflict(error.latestMemo,authorized);
+    throw error;
+   }
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('認証状態または表示年度が変更されました。');
-   data=saved;memoDirty=false;renderYear();
+   data=saved;memoDirty=false;clearMemoConflict();renderYear();
    if(draft)restoreForecastInput(draft);
-   if(bonusDraft){bonusMonthInput.value=bonusDraft.month;bonusValueInput.value=bonusDraft.amount;bonusDirty=true;updateBonusSaveState();}
+   if(bonusDraft)restoreBonusInput(bonusDraft);
   },true,'ye-memo-save');
  });
  window.addEventListener('beforeunload',event=>{if(memoDirty||pendingEdits()||forecastDirty||bonusDirty){event.preventDefault();event.returnValue='';}});

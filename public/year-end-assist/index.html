@@ -31,7 +31,7 @@
 
   <section id="yea-directory" class="yea-directory" aria-labelledby="yea-people-heading">
    <section class="card yea-directory-card">
-    <div class="yea-directory-heading"><h2 id="yea-people-heading">従業員一覧</h2><div class="yea-directory-actions"><button type="button" class="btn btn--ghost btn--small" id="yea-people-refresh">最新データを確認</button><button type="button" class="btn btn--secondary btn--small" id="yea-create-open">従業員を追加</button></div></div>
+    <div class="yea-directory-heading"><h2 id="yea-people-heading">従業員一覧</h2><div class="yea-directory-actions" data-status-actions><button type="button" class="btn btn--ghost btn--small" id="yea-people-refresh">最新データを確認</button><button type="button" class="btn btn--secondary btn--small" id="yea-create-open">従業員を追加</button></div></div>
     <p class="read-result read-result--warning" id="yea-people-freshness" role="status" hidden></p>
     <div id="yea-person-list" class="yea-person-list"></div>
     <p id="yea-person-empty" class="yea-empty">読み込み中…</p>
@@ -48,7 +48,7 @@
     </div>
    </section>
     <div id="yea-year-error" class="read-result read-result--warning" role="alert" hidden>暦年データを取得できませんでした。</div>
-    <button type="button" class="btn btn--secondary btn--small" id="yea-year-retry" hidden>再読み込み</button>
+    <button type="button" class="btn btn--secondary btn--small" id="yea-year-retry" data-status-actions hidden>再読み込み</button>
     <p class="read-result read-result--warning" id="yea-name-warning" role="status" hidden></p>
     <section class="yea-stats" aria-label="課税支給額の集計">
      <div class="card yea-stat yea-stat--total"><span>年間課税支給額</span><strong id="yea-total" title="この金額を選択してコピーできます">0円</strong><p id="yea-draft-annual" class="yea-draft-preview" role="status" aria-live="polite" hidden></p><p id="yea-total-missing" class="yea-total-missing" role="status" aria-live="polite" hidden></p><p id="yea-total-missing-note" class="yea-total-missing-note" hidden></p></div>
@@ -74,7 +74,7 @@
               <input id="yea-pdfs" type="file" accept=".pdf,application/pdf" multiple hidden>
             </section>
             <section class="card file-panel" aria-labelledby="yea-files-heading">
-              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools"><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて外す</button></div></div>
+              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools" data-status-actions><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて外す</button></div></div>
               <div class="file-list-empty" id="yea-files-empty"><span class="file-list-empty__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/></svg></span><strong>明細はまだありません</strong><p>PDFを追加してください。</p></div>
               <ul class="file-list" id="yea-drafts" aria-label="保存済み・追加予定の明細一覧" hidden></ul>
               <div class="file-panel__foot"><span class="status-dot"></span><span id="yea-parse-state" role="status" aria-live="polite">PDF追加待ち</span></div>
@@ -126,12 +126,13 @@
             </div>
           </section>
         </div>
-        <div class="yea-upload-savebar"><div data-status-inline><span id="yea-upload-progress" role="status" aria-live="polite"></span></div><button type="button" class="btn btn--primary" id="yea-save-all" disabled>すべて保存</button></div>
-        <section id="yea-save-result" class="yea-save-result" role="status" aria-live="polite" hidden></section>
+        <div class="yea-upload-savebar"><div class="yea-upload-status"><span id="yea-upload-progress" role="status" aria-live="polite"></span></div><button type="button" class="btn btn--primary" id="yea-save-all" data-status-actions disabled>すべて保存</button>
         <section id="yea-save-recovery" class="yea-save-recovery" hidden>
           <p id="yea-save-recovery-status" role="status" aria-live="polite"></p>
-          <div class="yea-save-recovery__actions"><button type="button" class="btn btn--secondary" id="yea-save-recheck">保存結果を確認</button></div>
-        </section>
+          <div class="yea-save-recovery__actions" data-status-actions><button type="button" class="btn btn--secondary" id="yea-save-recheck">保存結果を確認</button></div>
+        </section></div>
+        <section id="yea-save-result" class="yea-save-result" role="status" aria-live="polite" hidden></section>
+
       </div>
     </details>
     <details class="card yea-taxable-audit yea-accordion">
@@ -156,9 +157,9 @@
             <div class="yea-bonus-fields"><label for="yea-bonus-month">支給予定月<input class="input" id="yea-bonus-month" type="month"></label><label for="yea-bonus-value">課税支給見込み<span class="unit-field"><input class="input" id="yea-bonus-value" type="number" inputmode="numeric" min="0" max="999999999" step="1"><span>円</span></span></label></div>
             <p class="yea-saved-note" id="yea-bonus-result" hidden></p>
           </div>
-          <p class="validation-message" id="yea-forecast-error" role="alert" hidden></p>
-          <p class="validation-message" id="yea-bonus-error" role="alert" hidden></p>
-          <div class="yea-forecast-actions"><span class="yea-save-hint" id="yea-forecast-state" role="status" aria-live="polite"></span><button type="button" class="btn btn--primary" id="yea-commit" disabled>見込みをまとめて保存</button></div>
+          <p class="validation-message is-error" id="yea-forecast-error" hidden></p>
+          <p class="validation-message is-error" id="yea-bonus-error" hidden></p>
+          <div class="yea-forecast-actions"><span class="yea-save-hint" id="yea-forecast-state" role="status" aria-live="polite"></span><button type="button" class="btn btn--primary" id="yea-commit" data-status-actions disabled>見込みをまとめて保存</button></div>
         </div>
       </div>
     </details>
@@ -166,7 +167,7 @@
      <h2 id="yea-memo-heading">年別メモ</h2>
      <label class="sr-only" for="yea-year-memo">年別メモ</label>
      <textarea id="yea-year-memo" disabled class="yea-memo-textarea" maxlength="16000" rows="7" placeholder="メモを入力"></textarea>
-     <div class="yea-memo-actions"><span id="yea-memo-state" role="status" aria-live="polite"></span><button class="btn btn--primary" id="yea-save-memo" type="button" disabled>メモを保存</button></div>
+     <div class="yea-memo-actions"><span id="yea-memo-state" role="status" aria-live="polite"></span><button class="btn btn--primary" id="yea-save-memo" data-status-actions type="button" disabled>メモを保存</button></div>
     </section>
    </div>
   </div>
@@ -177,6 +178,7 @@
      <div class="operation-dialog__body yea-create-fields">
      <label for="yea-new-name">表示名</label>
      <input class="input" id="yea-new-name" maxlength="80" required autocomplete="off" placeholder="スタッフA">
+     <p class="operation-dialog__status" id="yea-create-status"></p>
      </div><div class="operation-dialog__actions"><button type="submit" class="btn btn--primary">登録する</button></div>
     </form>
  </dialog>

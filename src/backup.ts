@@ -131,7 +131,7 @@ function closeEmployerDraft(restoreFocus=true):void{
 }
 function closeBulkDialog(restoreFocus=true):void{
  if(bulkDialog.open)bulkDialog.close();
- bulkSelected.clear();bulkTarget.value='';bulkStatus.textContent='';renderBulkList();
+ bulkSelected.clear();bulkTarget.value='';bulkStatus.textContent='';bulkStatus.setAttribute('role','status');renderBulkList();
  if(restoreFocus&&!bulkPanel.hidden)bulkOpen.focus();
 }
 const bulkTarget=$<HTMLSelectElement>('employer-bulk-target');
@@ -183,7 +183,7 @@ function renderBulkPanel():void{
  bulkSelected.clear();bulkTarget.replaceChildren();
  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='勤務先を選択';bulkTarget.append(placeholder);
  for(const entry of employers??[]){const option=document.createElement('option');option.value=entry.id;option.textContent=`${employerDisplayName(employers??[],entry.id)}（${roleLabel(entry.role)}）`;bulkTarget.append(option);}
- bulkStatus.textContent='';renderBulkList();
+ bulkStatus.textContent='';bulkStatus.setAttribute('role','status');renderBulkList();
 }
 const roleLabel=(role:string)=>role==='main'?'本業':'副業';
 function updateEmployerButtons():void{
@@ -326,7 +326,9 @@ function reportStatusTransition(){
  if(busy&&!wasBusy){
   const code=noticeCode(Object.keys(operations).find(key=>operations[key]===currentOperation)??'settings');
   notificationScope=appStatus.begin(code,settingsRetryTarget(code));
-  appStatus.show('loading',`${currentOperation?.label??'設定を処理'}しています…`,false,{scope:notificationScope});
+  // Modal actions already display their progress inside the native top layer.
+  if((code==='employer-directory-save'&&employerDirectoryDialog.open)||(code==='employer-bulk-save'&&bulkDialog.open))appStatus.clear();
+  else appStatus.show('loading',`${currentOperation?.label??'設定を処理'}しています…`,false,{scope:notificationScope});
  }
  if(!busy&&wasBusy){
   const operation=currentOperation;
@@ -334,7 +336,11 @@ function reportStatusTransition(){
   if(operationCancelled||!operation)appStatus.clear(notificationScope);
   else {
    const notification=operationFeedback(operation.label,operationResult);
-   appStatus.show(notification.kind,notification.message,false,{scope:notificationScope,reason:operationReason});
+   const modalFailure=notification.kind!=='success'&&((notificationScope?.code==='employer-directory-save'&&employerDirectoryDialog.open)||(notificationScope?.code==='employer-bulk-save'&&bulkDialog.open));
+   if(modalFailure){
+    if(notificationScope)recordNotification(notificationScope.code,notification.kind,operationReason);
+    appStatus.clear();
+   }else appStatus.show(notification.kind,notification.message,false,{scope:notificationScope,reason:operationReason});
   }
   currentOperation=null;operationResult=null;operationReason=undefined;operationCancelled=false;notificationScope=undefined;
  }
@@ -1170,12 +1176,12 @@ async function openBulkInventory():Promise<void>{
   }finally{busy=false;updateButtons();}
  }
  if(!authorized()||!employers?.length||bulkPanel.hidden)return;
- bulkSelected.clear();bulkTarget.value='';bulkStatus.textContent='';bulkDialog.showModal();renderBulkList();bulkTarget.focus();
+ bulkSelected.clear();bulkTarget.value='';bulkStatus.textContent='';bulkStatus.setAttribute('role','status');bulkDialog.showModal();renderBulkList();bulkTarget.focus();
 }
 bulkOpen.addEventListener('click',()=>{void openBulkInventory();});
 for(const button of [bulkClose,bulkCancel])button.addEventListener('click',()=>{if(!busy)closeBulkDialog();});
 bulkDialog.addEventListener('cancel',event=>{event.preventDefault();if(!busy)closeBulkDialog();});
-bulkTarget.addEventListener('change',()=>{bulkSelected.clear();bulkStatus.textContent='';renderBulkList();});
+bulkTarget.addEventListener('change',()=>{bulkSelected.clear();bulkStatus.textContent='';bulkStatus.setAttribute('role','status');renderBulkList();});
 bulkAll.addEventListener('click',()=>{if(busy||!bulkAuthorized?.())return;for(const r of bulkCandidates())bulkSelected.add(r.id);renderBulkList();});
 bulkNone.addEventListener('click',()=>{if(busy)return;bulkSelected.clear();renderBulkList();});
 bulkSave.addEventListener('click',async()=>{
@@ -1185,11 +1191,11 @@ bulkSave.addEventListener('click',async()=>{
  const directory=employerDirectorySignature([entry]),targets=bulkCandidates().filter(r=>bulkSelected.has(r.id)).map(r=>({id:r.id,signature:recordSignature(r)}));
  const selectedSignature=JSON.stringify(targets),guard=()=>authorized()&&busy&&bulkTarget.value===entry.id&&!!employers&&employerDirectorySignature(employers.filter(e=>e.id===entry.id))===directory&&JSON.stringify(bulkCandidates().filter(r=>bulkSelected.has(r.id)).map(r=>({id:r.id,signature:recordSignature(r)})))===selectedSignature;
  selectSettingsOperation('employer-bulk-save');
- busy=true;bulkStatus.textContent='選択した明細を確認しています…';updateButtons();let writing=false;
+ busy=true;bulkStatus.setAttribute('role','status');bulkStatus.textContent='選択した明細を確認しています…';updateButtons();let writing=false;
  try{
   const plan=await inspectEmployerAssignment(targets,entry.id,directory,guard);
   bulkDialog.close();
-  if(!await approveSettings({title:'明細の勤務先を一括設定',subject:`未設定の明細 ${plan.count}件 → ${employerDisplayName(employers,entry.id)}`,details:['選択した明細の勤務先だけを変更します。金額・PDF原本・確認履歴は維持します。','同じ期間の重複や他端末での変更を検査してから保存します。'],acceptLabel:'勤務先を設定'},guard,authorized)){if(authorized()){bulkDialog.showModal();bulkStatus.textContent='';}else {bulkRestoreFocus=true;await recoverEmployerDirectory(authorized,'認証状態が変更されました。');}cancelOperation();return;}
+  if(!await approveSettings({title:'明細の勤務先を一括設定',subject:`未設定の明細 ${plan.count}件 → ${employerDisplayName(employers,entry.id)}`,details:['選択した明細の勤務先だけを変更します。金額・PDF原本・確認履歴は維持します。','同じ期間の重複や他端末での変更を検査してから保存します。'],acceptLabel:'勤務先を設定'},guard,authorized)){if(authorized()){bulkDialog.showModal();bulkStatus.textContent='';bulkStatus.setAttribute('role','status');}else {bulkRestoreFocus=true;await recoverEmployerDirectory(authorized,'認証状態が変更されました。');}cancelOperation();return;}
   bulkDialog.showModal();bulkStatus.textContent='勤務先を設定しています…';writing=true;
   const records=await assignEmployers(targets,entry.id,directory,plan.signature,guard);
   if(!guard())throw new Error('認証状態または対象が変更されました。保存結果を確認してください。');
@@ -1199,7 +1205,7 @@ bulkSave.addEventListener('click',async()=>{
  }catch(error){
   const detail=authorized()&&error instanceof Error?`${error.message}${error instanceof PayrollPartialSuccessError&&error.cause instanceof Error?` 原因: ${error.cause.message}`:''}`:'認証状態または通信状態を確認してください。';
   if(writing||!authorized()){bulkRestoreFocus=true;await recoverEmployerDirectory(authorized,detail);}
-  else {if(!bulkDialog.open)bulkDialog.showModal();bulkStatus.textContent=detail;}
+  else {if(!bulkDialog.open)bulkDialog.showModal();bulkStatus.textContent=detail;bulkStatus.setAttribute('role','alert');}
   finishOperation(error instanceof PayrollPartialSuccessError?'partial':'error',undefined,noticeReason(error));
  }finally{busy=false;updateButtons();}
 });

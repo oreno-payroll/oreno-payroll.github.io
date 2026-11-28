@@ -60,6 +60,7 @@ document.querySelectorAll<HTMLAnchorElement>('a[href="../index.html"]').forEach(
   link.setAttribute('href', homeHref);
 });
 let record: SavedPayrollSummary | undefined;
+let saveFailure="";
 let verification:'checking'|'preview'|'ready'|'failed'|'conflict'='checking';
 let draftTouched=false;
 let editAuthorized:()=>boolean=()=>false;
@@ -69,7 +70,7 @@ const downloadLink=$<HTMLAnchorElement>('download-pdf');
 // A preview permits initiating an operation, not bypassing its live verification.
 function canUseRecord():boolean{return (verification==='ready'||verification==='preview')&&editAuthorized();}
 function discardUnauthorizedRecord():void{
- record=undefined;editor.hidden=true;recheckButton.hidden=true;form.reset();
+ record=undefined;saveFailure="";editor.hidden=true;recheckButton.hidden=true;form.reset();
  $('record-name').textContent='';$('record-details').textContent='';
  historyReview.querySelector('ul')!.replaceChildren();historyReview.hidden=true;
  employerDirectory=[];employerInput.replaceChildren();appStatus.clear();
@@ -200,6 +201,7 @@ function updateUI(): void {
   }
   reviewConfirmation.querySelector('h3')!.textContent=changed?'原本との照合が必要です':'現在の検算警告';
   confirmDiff.closest('label')!.hidden=!changed;
+  status.setAttribute('role','status');
   status.toggleAttribute('data-routine',!errors.length&&!(changed&&warnings.length&&!hasApproval()));
   status.textContent = errors[0] ?? (changed&&warnings.length&&!hasApproval() ? '確認事項を原本と照合してください。' : changed
     ? '未保存の変更があります。'
@@ -221,6 +223,9 @@ function updateUI(): void {
   else {originalLink.removeAttribute('href');downloadLink.removeAttribute('href');saveButton.disabled=true;deleteButton.disabled=true;diagnosticButton.disabled=true;
    status.removeAttribute('data-routine');
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';
+  }
+  if(ready&&!saving&&!deletionNeedsReload&&saveFailure){
+    status.removeAttribute('data-routine');status.setAttribute('role','alert');status.textContent=saveFailure;
   }
   recheckButton.hidden=verification!=='failed'&&verification!=='preview';
   recheckButton.disabled=saving||pdfDownloading||deletionConfirming||employerRefreshing;
@@ -278,8 +283,8 @@ saveButton.addEventListener('click', async () => {
   const perf=beginPerfOperation('payroll-edit');
   let completed=false;
   perf.mark('save-prepare');
-  saving = true;
-  appStatus.loading('明細の変更を保存しています…');
+  saving = true;saveFailure="";
+  appStatus.loading('保存中…');
   updateUI();
   try {
     const updated: SavedPayrollSummary = {
@@ -306,6 +311,7 @@ saveButton.addEventListener('click', async () => {
       }
       if (conflicts.length) {
         const lines = conflicts.map(c => `・${employerDisplayName(employerDirectory,c.employerId,c.period.split('|')[0])} / ${c.fileName}（${c.period.split('|').slice(0,3).join(' / ')}）`).join('\n');
+        appStatus.clear();
         if(!await confirmOperation({title:'重複する明細を整理',subject:`残す明細：${employerDisplayName(employerDirectory,updated.employerId,updated.form.job)} / ${updated.fileName}`,tone:'danger',acceptLabel:'保存して重複明細を除外',details:[
           `一覧・収入情報から除外する明細：${conflicts.length}件\n${lines}`,
           '明細とFinance連携を更新します。除外対象の暗号化PDF原本は保全し、設定から別途整理できます。',
@@ -318,6 +324,7 @@ saveButton.addEventListener('click', async () => {
       if(employerRoleSelectionRequired||JSON.stringify(applicablePayrollForm(effectiveValues()))!==JSON.stringify(formValues)||(employerInput.value.trim()||undefined)!==employerId||(checked.warnings.length&&!hasApproval())){
         saving=false;appStatus.warning('入力内容が変わりました。もう一度確認してください。');updateUI();return;
       }
+      appStatus.loading('保存中…');
       perf.mark('save-records');
       try{
         await updateRecordMetadata(updated, conflicts, recordSignature(record),stage=>{
@@ -351,13 +358,15 @@ saveButton.addEventListener('click', async () => {
           ? '編集内容は移動先年度に保存済みですが、移動元年度の明細整理が未完了の可能性があります。'
           : '編集内容は保存済みですが、Finance連携用の収入同期が未完了です。';
       recordNotification(error.stage==='duplicate-cleanup'?'edit-cleanup-partial':error.stage==='year-move'?'edit-year-partial':'edit-income-partial','partial',noticeReason(error));
-      saving=true;updateUI();
+      appStatus.clear();saving=true;updateUI();
       await showOperationMessage({title:'明細編集・一部完了',details:[heading,detail],tone:'warning',acceptLabel:'閉じる'},authorized);
       if(!authorized()){saving=false;updateUI();return;}
       if(operationEpoch===authEpoch())rememberNavigationNotice({operation:error.stage==='duplicate-cleanup'?'edit-cleanup-partial':error.stage==='year-move'?'edit-year-partial':'edit-income-partial'},operationEpoch,true);
       leavingAfterSave=true;window.location.assign(homeHref);return;
     }
-    showError(`保存処理を完了できませんでした。入力内容は保持しています。再読込して最新の状態を確認してください。\n${detail}`,noticeReason(error));
+    appStatus.clear();
+    saveFailure=`保存処理を完了できませんでした。入力内容は保持しています。再読込して最新の状態を確認してください。\n${detail}`;
+    recordNotification('edit','error',noticeReason(error));
     updateUI();
   }finally{perf.finish(completed);}
 });

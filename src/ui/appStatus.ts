@@ -15,64 +15,64 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  const messageNode=document.createElement('span');messageNode.className='app-status__message';
  const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='app-status__dismiss';dismiss.textContent='×';dismiss.setAttribute('aria-label','通知を閉じる');
  element.replaceChildren(messageNode,dismiss);
- // Keep bottom-right placement unless a visible save surface would be covered.
- // No layout observers are installed in non-browser test environments.
+ // Keep one fixed card in its original DOM location. Protect common action
+ // regions and the focused control, without changing the document's layout.
  const doc=element.ownerDocument,win=doc?.defaultView;
- const surfaces=doc?Array.from(doc.querySelectorAll<HTMLElement>('.save-bar,.vault-bottom,.yea-upload-savebar')):[];
- const home=element.parentElement;
- const floating=()=>{
-  if(!element.hasAttribute?.('data-inline'))return;
-  element.removeAttribute('data-inline');messageNode.removeAttribute('tabindex');home?.append(element);
- };
- const inline=(surface:HTMLElement)=>{
-  const host=surface.querySelector<HTMLElement>('[data-status-inline]');
-  if(!host)return false;
-  element.style.removeProperty('--status-bottom');element.style.removeProperty('--status-max-height');
-  element.setAttribute('data-inline','');messageNode.setAttribute('tabindex','0');
-  if(element.parentElement!==host)host.append(element);
-  return true;
- };
+ const actions=doc?Array.from(doc.querySelectorAll<HTMLElement>('[data-status-actions]')):[];
+ let anchor:number|undefined;
+ let scheduled=false,keepAnchor=true;
  const position=(preserve=false)=>{
-  if(!win||!surfaces.length||element.hidden)return;
+  if(!win||!doc||element.hidden)return;
   const viewport=win.visualViewport;
-  const visibleTop=viewport?.offsetTop??0;
-  const height=Math.min(win.innerHeight,visibleTop+(viewport?.height??win.innerHeight));
-  const visible=(surface:HTMLElement)=>{const r=surface.getBoundingClientRect();return r.height>0&&r.width>0&&r.bottom>visibleTop&&r.top<height;};
-  // A visible editor uses its existing save status region. Once placed inline,
-  // keep it there for this operation to avoid resize/scroll feedback loops.
-  if(element.hasAttribute('data-inline')){if(element.parentElement?.getClientRects().length)return;floating();}
-  const always=surfaces.find(node=>visible(node)&&node.querySelector('[data-status-inline="always"]'));
-  if(always&&inline(always))return;
-  const overlaps=(toast:DOMRect)=>surfaces.map(node=>node.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0&&r.bottom>visibleTop&&r.top<height&&r.left<toast.right&&r.right>toast.left&&r.top<toast.bottom&&r.bottom>toast.top);
-  if(preserve){
-   const live=element.getBoundingClientRect();
-   if(live.top>=visibleTop&&live.bottom<=height&&!overlaps(live).length)return;
-  }
-  element.style.removeProperty('--status-bottom');element.style.removeProperty('--status-max-height');
-  // The visual viewport may be shorter than the layout viewport (keyboard).
-  // innerHeight is integer CSS pixels; visualViewport can be fractional.
-  if(win.innerHeight-height>1){
-   element.style.setProperty('--status-bottom',`${Math.ceil(win.innerHeight-height+14)}px`);
-   element.style.setProperty('--status-max-height',`${Math.max(0,Math.min(240,Math.floor(height-visibleTop-28)))}px`);
-  }
-  const toast=element.getBoundingClientRect();
-  const blockers=overlaps(toast);
-  if(!blockers.length)return;
-  const top=Math.min(...blockers.map(r=>r.top)),bottom=Math.max(...blockers.map(r=>r.bottom));
-  const above=Math.max(0,top-visibleTop-26),below=Math.max(0,height-bottom-26);
-  const useAbove=above>=below;
-  const room=useAbove?above:below;
-  if(room<44){
-   const host=surfaces.find(node=>visible(node)&&node.querySelector('[data-status-inline]'));
-   if(host)inline(host);
-   return;
-  }
-  if(useAbove)element.style.setProperty('--status-bottom',`${Math.ceil(win.innerHeight-top+12)}px`);
-  element.style.setProperty('--status-max-height',`${Math.min(240,Math.floor(room))}px`);
+  const margin=win.innerWidth<=680?12:14;
+  const top=(viewport?.offsetTop??0)+margin;
+  const bottom=Math.min(win.innerHeight,(viewport?.offsetTop??0)+(viewport?.height??win.innerHeight))-margin;
+  const right=Math.min(win.innerWidth,(viewport?.offsetLeft??0)+(viewport?.width??win.innerWidth));
+  const width=Math.max(1,right-(viewport?.offsetLeft??0)-2*margin);
+  const height=Math.max(1,bottom-top);
+  element.style.setProperty('--status-right',`${Math.max(0,win.innerWidth-right)+margin}px`);
+  element.style.setProperty('--status-width',`${Math.min(380,width)}px`);
+  const limit=Math.min(240,height);
+  // Measure the content without expanding a previously clipped message.
+  const rect=element.getBoundingClientRect();
+  const padding=rect.height-messageNode.clientHeight;
+  const desired=Math.min(limit,Math.max(rect.height,messageNode.scrollHeight+Math.max(0,padding)));
+  const left=right-margin-rect.width;
+  const focus=doc.activeElement;
+  const protectedNodes:Element[]=[...actions];
+  if(focus&&focus!==doc.body&&focus!==doc.documentElement&&!element.contains(focus))protectedNodes.push(focus);
+  const blocks=protectedNodes.map(node=>node.getBoundingClientRect())
+   .filter(r=>r.width>0&&r.height>0&&r.left<right-margin&&r.right>left&&r.top<bottom&&r.bottom>top)
+   .map(r=>({top:Math.max(top,r.top-8),bottom:Math.min(bottom,r.bottom+8)})).sort((a,b)=>a.top-b.top);
+  const gaps:{top:number;bottom:number}[]=[];
+  let cursor=top;
+  for(const block of blocks){if(block.top>cursor)gaps.push({top:cursor,bottom:block.top});cursor=Math.max(cursor,block.bottom);}
+  if(cursor<bottom)gaps.push({top:cursor,bottom});
+  const minRoom=Math.min(58,height);
+  const suitable=gaps.filter(g=>g.bottom-g.top>=minRoom);
+  const preferred=preserve&&anchor!==undefined?suitable.find(g=>anchor!>=g.top+minRoom&&anchor!<=g.bottom):undefined;
+  const gap=preferred??[...suitable].reverse().find(g=>g.bottom-g.top>=desired)??suitable.reduce<{top:number;bottom:number}|undefined>((best,g)=>!best||g.bottom-g.top>=best.bottom-best.top?g:best,undefined);
+  // With no physical gap, remain dismissible and allow pointer events through
+  // the card's noninteractive area rather than moving it into a scroll panel.
+  anchor=preferred?anchor:gap?.bottom??bottom;
+  const room=gap?anchor!-gap.top:height;
+  element.style.setProperty('--status-bottom',`${Math.max(0,win.innerHeight-anchor!)}px`);
+  element.style.setProperty('--status-max-height',`${Math.max(1,Math.min(limit,room))}px`);
+  const scrollable=messageNode.scrollHeight>messageNode.clientHeight+1;
+  messageNode.toggleAttribute('data-scrollable',scrollable);
+  if(scrollable)messageNode.setAttribute('tabindex','0');else messageNode.removeAttribute('tabindex');
  };
- if(win&&surfaces.length){
-  win.addEventListener('scroll',()=>position(),{capture:true,passive:true});win.addEventListener('resize',()=>position());win.visualViewport?.addEventListener('resize',()=>position());win.visualViewport?.addEventListener('scroll',()=>position());
-  if(typeof ResizeObserver!=='undefined'){const observer=new ResizeObserver(()=>position(shown?.kind==='loading'));for(const surface of surfaces)observer.observe(surface);}
+ const schedule=(preserve=false)=>{
+  if(!win||element.hidden)return;
+  keepAnchor=keepAnchor&&preserve;
+  if(scheduled)return;
+  scheduled=true;win.requestAnimationFrame(()=>{scheduled=false;const keep=keepAnchor;keepAnchor=true;position(keep);});
+ };
+ if(win){
+  win.addEventListener('scroll',event=>{if(!(event.target instanceof Node)||!element.contains(event.target))schedule();},{capture:true,passive:true});win.addEventListener('resize',()=>schedule());
+  win.visualViewport?.addEventListener('resize',()=>schedule());win.visualViewport?.addEventListener('scroll',()=>schedule());
+  doc?.addEventListener('focusin',()=>schedule(true));doc?.addEventListener('focusout',()=>schedule(true));doc?.addEventListener('toggle',()=>schedule(),true);
+  if(typeof ResizeObserver!=='undefined'){const observer=new ResizeObserver(()=>schedule(true));for(const action of actions)observer.observe(action);}
  }
  let timer: ReturnType<typeof setTimeout>|undefined;
  let version=0,loadingDismissed=false,loadingActive=false;
@@ -80,7 +80,7 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  type Toast={kind:AppStatusKind;message:string;sticky:boolean;scope?:Scope};
  let shown:Toast|undefined;
  let latestScope:Scope|undefined;
- const hide=()=>{version++;if(timer!==undefined)clearTimeout(timer);timer=undefined;shown=undefined;element.hidden=true;floating();messageNode.textContent='';dismiss.hidden=true;element.removeAttribute('data-state');};
+ const hide=()=>{version++;if(timer!==undefined)clearTimeout(timer);timer=undefined;shown=undefined;element.hidden=true;anchor=undefined;messageNode.textContent='';dismiss.hidden=true;element.removeAttribute('data-state');};
  function paint(item:Toast){
   // Progress is one visible notification, not a sequence of replacements.
   // Keep the anchor while it remains safe; genuine collisions can reposition it.

@@ -9,12 +9,12 @@ const source=read('src/year-end-assist.ts');
 const block=source.slice(source.indexOf('function updateSaveState(){'),source.indexOf('function renderSelectedReview(){'));
 assert.ok(block.startsWith('function updateSaveState(){'),'source policy must remain testable');
 function testQueue(statuses,{blocked=false,unapproved=false}={}){
- const progress={textContent:''},saveAll={disabled:null,textContent:''},saveRecheck={disabled:null},saveReload={disabled:null};
+ const progress={textContent:'',setAttribute(k,v){this[k]=v;}},saveAll={disabled:null,textContent:'',setAttribute(k,v){this[k]=v;}},saveRecheck={disabled:null},saveReload={disabled:null};
  const state={fileQueue:statuses.map(status=>({status,draft:status==='ready'?{}:null})),data:{documents:[]},savedEdits:new Map(),pendingDeletions:new Map(),
-  busy:false,saveRecoveryRequired:blocked?{}:null,selected:'synthetic-uuid',savingDocuments:false,
+  busy:false,saveRecoveryRequired:blocked?{}:null,selected:'synthetic-uuid',savingDocuments:false,documentSaveError:'',
   saveAll,saveRecheck,saveReload,validateQueueItem:()=>null,isChanged:()=>false,validateSavedEdit:()=>null,requiresAmountApproval:()=>unapproved,renderAmountReview:()=>{},$:()=>progress};
  runInNewContext(stripTypeScriptTypes(block,{mode:'strip'})+'\nupdateSaveState()',state);
- return {disabled:saveAll.disabled,text:progress.textContent};
+ return {disabled:saveAll.disabled,hidden:saveAll.hidden,text:progress.textContent,progressHidden:progress.hidden};
 }
 const normal=testQueue([...Array(9).fill('ready'),'duplicate']);
 assert.equal(normal.disabled,false,'one duplicate must not block nine valid PDFs');
@@ -23,7 +23,7 @@ const onlyDuplicate=testQueue(['duplicate']);
 assert.equal(onlyDuplicate.disabled,true);assert.match(onlyDuplicate.text,/重複1件/);
 assert.equal(testQueue(['ready','error']).disabled,true,'an unreadable PDF still blocks the batch');
 assert.equal(testQueue(['ready','reading']).disabled,true,'never save before parsing completes');
-assert.equal(testQueue(['ready'],{blocked:true}).disabled,true,'ambiguous cloud save must stay blocked until reinspection');
+const blockedSave=testQueue(['ready'],{blocked:true});assert.equal(blockedSave.disabled,true,'ambiguous cloud save must stay blocked until reinspection');assert.equal(blockedSave.hidden,true);assert.equal(blockedSave.progressHidden,true);assert.equal(blockedSave.text,'');
 assert.equal(testQueue(['ready'],{unapproved:true}).disabled,true,'unapproved warning must block batch');
 assert.match(source,/showSkippedResult\(additions\.length,updates\.length,excluded\)/);
 assert.match(source,/item\.status='duplicate';item\.error=/);
@@ -102,11 +102,11 @@ const workspace=(remote,authorization=true)=>{
  const queue=items.map(q=>({...q})),draftEdits=new Map(edits),draftDeletes=new Map(deletions),writeState={lock:'unknown'};
  const ctx={noticeReason,busy:false,selected:'synthetic',activeYear:2026,data:before,saveRecoveryRequired:writeState,captureOperationAuthorization:()=>()=>authorization,
   fileQueue:queue,savedEdits:draftEdits,pendingDeletions:draftDeletes,activeDraft:1,activeSavedId:'delete',memoDirty:true,forecastDirty:true,bonusDirty:true,
-  people:[{id:'synthetic',yearFiles:{}}],saveRecoveryStatus:{},uploadAccordion:{},planDocumentRecovery:plan,
+  people:[{id:'synthetic',yearFiles:{}}],saveRecoveryStatus:{setAttribute(k,v){this[k]=v;}},uploadAccordion:{},planDocumentRecovery:plan,
   repo:{async recoverDocumentsBatch(id,year,state,files){assert.equal(id,'synthetic');assert.equal(year,2026);assert.equal(state,writeState);assert.deepEqual([...files],[file,pendingFile]);return {data:remote,confirmed:verified,yearFiles:{2026:'synthetic-year'}};}},
   captureForecastInput:()=>({value:'unsaved forecast'}),captureBonusInput:()=>({value:'unsaved bonus'}),
   restoreForecastInput(v){ctx.forecastRestored=v.value;},restoreBonusInput(v){ctx.bonusRestored=v.value;},
-  recoveryNoticeTarget:{},appStatus:{begin:()=>({}),show(){}},renderYear(){ctx.rendered=true;},resetSaveRecoveryStateAfterSuccess(){ctx.saveRecoveryRequired=null;},say(){},updateYearControls(){},updateSaveState(){},updateDrafts(){},updateForecastSaveState(){},updateBonusSaveState(){}};
+  recoveryNoticeTarget:{},appStatus:{begin:()=>({}),show(){},clear(){}},recordNotification(){},renderYear(){ctx.rendered=true;},resetSaveRecoveryStateAfterSuccess(){ctx.saveRecoveryRequired=null;},say(){},updateYearControls(){},updateSaveState(){},updateDrafts(){},updateForecastSaveState(){},updateBonusSaveState(){}};
  return {ctx,run:runInNewContext(stripTypeScriptTypes(recoverSource,{mode:'strip'})+'\nrecoverDocuments',ctx)};
 };
 const good=workspace(latest);await good.run();assert.equal(good.ctx.busy,false);assert.equal(good.ctx.saveRecoveryRequired,null);assert.equal(good.ctx.data,latest);

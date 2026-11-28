@@ -169,7 +169,7 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 }
 
 /* 共通フォーム・サブボタン：アップロード画面以外でも再利用できる部品 */
-.btn--ghost { background: transparent; border-color: transparent; color: var(--color-muted); }
+.btn--ghost { background: transparent; border-color: transparent; color: var(--color-muted); transition-property: background, transform; }
 .btn--ghost:hover { background: #eef2f8; color: var(--color-primary); }
 .btn--soft { background: var(--color-primary-soft); color: var(--color-primary); }
 .btn--soft:hover { background: #e2ebff; }
@@ -236,18 +236,18 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 .build-info { padding: 12px 20px 16px; text-align: center; color: var(--color-faint); font-size: 10px; letter-spacing: .01em; }
 
 /* Shared operation status, identical on Home / Upload / View / Edit / Settings / Year-end. */
-.app-status{position:fixed;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));z-index:150;display:flex;align-items:center;gap:11px;box-sizing:border-box;min-width:0;width:max-content;max-width:min(380px,calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));max-height:calc(100vh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));max-height:min(240px,calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));padding:14px 17px;border:1px solid var(--color-border);border-radius:15px;background:#fff;color:var(--color-text);box-shadow:0 12px 36px rgba(26,42,78,.18),0 2px 6px rgba(26,42,78,.07);font-size:13px;font-weight:750;line-height:1.5;white-space:normal;overflow-wrap:anywhere;word-break:break-word;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;pointer-events:none}
+.app-status{position:fixed;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));z-index:150;display:flex;align-items:flex-start;gap:11px;box-sizing:border-box;min-width:0;width:max-content;max-width:min(380px,calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));max-height:calc(100vh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));max-height:min(240px,calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));padding:14px 17px;border:1px solid var(--color-border);border-radius:15px;background:#fff;color:var(--color-text);box-shadow:0 12px 36px rgba(26,42,78,.18),0 2px 6px rgba(26,42,78,.07);font-size:13px;font-weight:750;line-height:1.5;white-space:normal;overflow-wrap:anywhere;word-break:break-word;overflow:hidden;pointer-events:none}
 .app-status[hidden]{display:none!important}
 .app-status::before{content:'✓';display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;font-size:12px;background:#e6f6f0;color:var(--color-success)}
 .app-status[data-state="loading"]::before{content:'';width:16px;height:16px;border:2px solid #c4d5f5;border-top-color:var(--color-primary);border-radius:50%;background:transparent;animation:app-status-spin .85s linear infinite}
-.app-status[data-state="error"]{color:var(--color-danger);pointer-events:auto}
+.app-status[data-state="error"]{color:var(--color-danger)}
 .app-status[data-state="error"]::before{content:'!';color:var(--color-danger);background:#fff0f2;font-weight:850}
 @keyframes app-status-spin{to{transform:rotate(360deg)}}
 @media (max-width:680px){.app-status{right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));max-width:min(380px,calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));padding:12px 14px}}
 @media (prefers-reduced-motion:reduce){.app-status[data-state="loading"]::before{animation:none}}
 
 /* Explicit operation outcomes; text remains the primary status cue. */
-.app-status[data-state="warning"],.app-status[data-state="partial"]{color:var(--state-warning-text);pointer-events:auto}
+.app-status[data-state="warning"],.app-status[data-state="partial"]{color:var(--state-warning-text)}
 .app-status[data-state="warning"]::before,.app-status[data-state="partial"]::before{content:"!";color:var(--state-warning-text);background:var(--state-warning-bg);font-weight:850}
 .app-status[data-state="info"]::before{content:"i";color:var(--color-primary);background:var(--color-primary-soft);font-weight:850}
 
@@ -271,6 +271,7 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 .operation-dialog__actions .btn{white-space:normal;overflow-wrap:anywhere;}
 .operation-dialog__status{flex:1 1 100%;min-width:0;color:var(--color-muted);font-size:13px;line-height:1.6;margin:0;overflow-wrap:anywhere;}
 .operation-dialog__status:empty{display:none;}
+.operation-dialog__status[data-state="error"],.operation-dialog__body [role="alert"]{color:var(--color-danger);}
 /* One scroll owner: diagnostic text grows with the shared modal body. */
 .operation-dialog__data{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;padding:12px;margin:10px 0 0;border:1px solid var(--color-border);border-radius:var(--radius-sm);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.6;user-select:text;}
 .operation-dialog__data:focus-visible{outline:2px solid var(--color-primary);outline-offset:1px;}
@@ -317,10 +318,11 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
   .save-bar, .vault-bottom { gap: 10px; padding: 10px 12px; }
 }
 
-/* The controller moves notices above a visible save surface when needed. */
-.app-status{bottom:var(--status-bottom,max(14px,env(safe-area-inset-bottom)));max-height:var(--status-max-height,min(240px,calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom))))}
-.app-status__message{max-height:inherit;overflow-y:auto;overscroll-behavior:contain}
-@media(max-width:680px){.app-status{bottom:var(--status-bottom,max(12px,env(safe-area-inset-bottom)))}}
+/* Position changes never affect document flow; only the message scrolls. */
+.app-status{right:max(var(--status-right,14px),env(safe-area-inset-right));bottom:max(var(--status-bottom,14px),env(safe-area-inset-bottom));max-width:min(var(--status-width,380px),calc(100vw - 28px - env(safe-area-inset-left) - env(safe-area-inset-right)));max-height:var(--status-max-height,min(240px,calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom))));--status-pad-y:min(14px,3dvh,max(0px,calc((var(--status-max-height,240px) - 30px) / 2)));padding:var(--status-pad-y) 17px}
+.app-status__message{max-height:calc(var(--status-max-height,min(240px,100dvh - 28px)) - 2 * var(--status-pad-y) - 2px);overflow-y:auto;overscroll-behavior:contain;white-space:pre-line}
+.app-status__message[data-scrollable]{pointer-events:auto;scrollbar-width:thin}
+@media(max-width:680px){.app-status{right:max(var(--status-right,12px),env(safe-area-inset-right));bottom:max(var(--status-bottom,12px),env(safe-area-inset-bottom));max-width:min(var(--status-width,380px),calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));--status-pad-y:min(12px,3dvh,max(0px,calc((var(--status-max-height,240px) - 30px) / 2)));padding:var(--status-pad-y) 14px}.app-status__message{max-height:calc(var(--status-max-height,min(240px,100dvh - 24px)) - 2 * var(--status-pad-y) - 2px)}}
 
 /* Native disclosure controls share one marker, hit area and keyboard focus. */
 .accordion-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; list-style:none; cursor:pointer; }
@@ -330,10 +332,3 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 details[open] > .accordion-summary::after { transform:rotate(45deg); }
 .accordion-summary:focus-visible { outline:2px solid var(--color-primary); outline-offset:-3px; }
 @media(prefers-reduced-motion:reduce){.accordion-summary::after{transition:none}}
-
-/* The same live notification can use the existing save area when a floating
- * card would cover controls. No extra card, history entry or duplicate text. */
-.app-status[data-inline]{position:static;right:auto;bottom:auto;z-index:auto;width:100%;max-width:100%;max-height:none;min-height:0;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;align-items:flex-start;gap:7px;font-size:12px;pointer-events:auto}
-html[data-theme="dark"] .app-status[data-inline]{background:transparent;box-shadow:none;border:0}
-.app-status[data-inline] .app-status__message{max-height:min(5.5rem,22dvh);overflow-y:auto;white-space:pre-line;scrollbar-width:thin}
-.app-status[data-inline] .app-status__dismiss{min-height:28px;min-width:28px}

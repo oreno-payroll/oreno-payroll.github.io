@@ -424,8 +424,7 @@
   .edit-page .edit-save-actions .btn { flex:1 1 auto; width:auto; min-width:0; white-space:normal; min-height:42px; padding:8px 10px; }
 }
 
-.edit-page .vault-bottom__status:has(> p:empty):not(:has(> .app-status:not([hidden]), > button:not([hidden]))){display:none}
-.edit-page .vault-bottom__status:has(> .app-status:not([hidden])) > p[data-routine]{display:none}
+.edit-page .vault-bottom__status:has(> p:empty):not(:has(> button:not([hidden]))){display:none}
 @media(max-height:539px){.edit-page .vault-bottom{position:static}.edit-page .edit-save-actions{flex-wrap:wrap}.edit-page .edit-save-actions .btn{white-space:normal}}
 .settings-recovery-details{min-width:0;font-size:13px}
 .settings-recovery-details summary{cursor:pointer;color:var(--color-primary);line-height:1.6}
@@ -433,3 +432,5 @@
 
 .edit-save-actions .zero-approval__choice[hidden]{display:none}
 .edit-save-actions .zero-approval__choice{font-size:13px}
+
+#edit-status[role="alert"]{color:var(--color-danger);overflow-wrap:anywhere}

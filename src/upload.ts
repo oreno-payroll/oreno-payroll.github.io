@@ -161,6 +161,7 @@ function zeroCandidatesFingerprint(items: readonly Entry[]): string {
     FIELDS.map(field=>entry.form[field]),entry.employerId??null,entry.parsed?.missingFields??[]]));
 }
 zeroCheckbox.addEventListener('change',()=>{
+  resetRetryFeedback();
   zeroConsentFingerprint=zeroCheckbox.checked?zeroCandidatesFingerprint(candidates()):null;
   updateSaveState();
 });
@@ -220,6 +221,8 @@ function beginSaveFeedback():void {
  stopSaveClock();savePerf=beginPerfOperation('payroll-upload');savePerf.mark('save-prepare');updateSaveClock();saveTick=setInterval(updateSaveClock,1000);
 }
 function showSaveProgress(view:PayrollSaveFeedback):void {
+ // A late callback from an earlier phase must not change the current bar.
+ if(view.phase<savePhase)return;
  const preflight:Record<string,SavePerfPhase>={
   'OneDriveへの接続を確認中…':'save-connection','保存ロックを確認中…':'save-lock',
   '保存前のPDFを検証しています…':'save-prepare','保存済みデータを確認中…':'save-records',
@@ -544,10 +547,15 @@ function render(): void {
   renderReview();
   updateSaveState();
 }
+function resetRetryFeedback(): void {
+  if(saving||uploadSaveRecoveryRequired||uploadSaveRecoveryChecking)return;
+  if(!saveFeedback.classList.contains('is-failed'))return;
+  saveFeedback.hidden=true;saveFeedback.classList.remove('is-failed');clearInlineError(saveStatus);
+}
 function removeFile(id: number): void {
   if (saving || uploadSaveRecoveryChecking) return;
   const entry = entries.find(item => item.id === id);
-  if (entry) abortEntry(entry);
+  if (entry) {resetRetryFeedback();abortEntry(entry);}
   if (entry?.previewUrl) URL.revokeObjectURL(entry.previewUrl);
   entries = entries.filter(item => item.id !== id);
   if (selectedId === id) selectedId = entries[0]?.id ?? null;
@@ -557,7 +565,6 @@ function removeFile(id: number): void {
 function addFiles(files: File[]): void {
   if (saving || uploadSaveRecoveryChecking) { notice("info","保存処理中はPDFを追加できません。"); return; }
   if (!files.length) return;
-  saveFeedback.hidden=true;
   let rejected = 0;
   let added = 0;
   for (const file of files) {
@@ -569,6 +576,7 @@ function addFiles(files: File[]): void {
     if (selectedId === null) selectedId = entry.id;
     added++;
   }
+  if(added)resetRetryFeedback();
   render();
   if (rejected) notice("warning",`${rejected}件を追加できませんでした。PDF形式・25MB以下・最大30件をご確認ください。`);
   if (added) void drainQueue();
@@ -754,6 +762,7 @@ clearButton.addEventListener("click", () => {
     abortEntry(entry);
     if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
   }
+  resetRetryFeedback();
   entries = [];
   selectedId = null;
   render();
@@ -765,7 +774,7 @@ employerInput.addEventListener('change',()=>{
  if(next&&!employerDirectory.some(x=>x.id===next&&x.role===entry.form.job))return;
  entry.employerChosen=true;
  if(entry.employerId===next)return;
- entry.employerId=next;setReviewed(entry,false);renderFileList();updateSaveState();
+ resetRetryFeedback();entry.employerId=next;setReviewed(entry,false);renderFileList();updateSaveState();
 });
 $<HTMLAnchorElement>('employer-manage').addEventListener('click',event=>{if(saving||uploadSaveRecoveryChecking){event.preventDefault();return;}employerManageOpened=true;employerRefreshRequested=true;updateSaveState();});
 employerLoad.addEventListener('click',()=>{if(!saving&&!employerLoading&&!uploadSaveRecoveryChecking)void refreshEmployerChoices(true,employerManageOpened);});
@@ -784,6 +793,7 @@ reviewForm.addEventListener("input", event => {
   if (!entry || !(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
   const key = target.name as FieldKey;
   if (!FIELDS.includes(key) || entry.form[key] === target.value) return;
+  resetRetryFeedback();
   entry.form[key] = target.value;
   if(key==="job"){entry.employerChosen=false;entry.employerId=undefined;defaultEmployer(entry);renderEmployerSelect(employerInput,employerDirectory??[],entry.form.job,entry.employerId);}
   entry.autoFields?.delete(key);
@@ -802,6 +812,7 @@ reviewForm.addEventListener("change", event => {
   const rounded = ceilWorkDays(input.value);
   input.value = rounded;
   if (entry.form.workDays !== rounded) {
+    resetRetryFeedback();
     entry.form.workDays = rounded;
     entry.autoFields?.delete("workDays");
     setReviewed(entry, false);
@@ -829,7 +840,7 @@ reviewConfirm.addEventListener("change", () => {
   const entry=selectedEntry();
   if(!entry||reviewConfirm.disabled||duplicated().has(entry.id))return;
   const approved=reviewConfirm.checked&&hasReviewIssue(entry)&&reviewForm.reportValidity()&&validEmployerId(entry.employerId)&&!formError(entry)&&entry.status!=="error";
-  setReviewed(entry,approved);
+  resetRetryFeedback();setReviewed(entry,approved);
   renderFileList();updateSaveState();
 });
 /** 検算差異もチェック対象。破損PDFは確認に関係なく保存不可。 */
@@ -897,17 +908,19 @@ function updateSaveState(): void {
   const zeroContradictions=zeroCheckbox.checked?uploadable.filter(entry=>zeroIntroducedWarnings(entry).length>0):[];
   zeroCount.textContent=`${zeroCounts.length}件・${blankCount}項目（未選択時は空欄）`;
   saveButton.disabled = saving || uploadSaveRecoveryRequired || uploadSaveRecoveryChecking || employerLoading || entries.length === 0 || pending || Boolean(badPdf) || Boolean(invalidEntry) || unreviewed.length > 0 || zeroContradictions.length > 0;
-  saveButtonLabel.textContent = saving ? "保存中…" : "すべて保存";
+  saveButtonLabel.textContent = "すべて保存";
+  saveButton.setAttribute('aria-busy',String(saving));
   const isEmpty=entries.length===0;
   workspace.classList.toggle('is-empty',isEmpty);
   saveBar.classList.toggle('is-empty',isEmpty&&!saving&&!uploadSaveRecoveryRequired);
-  saveStatus.hidden=isEmpty||saving;
+  saveStatus.hidden=isEmpty||saving||uploadSaveRecoveryRequired;
+  if(!uploadSaveRecoveryRequired&&!saveFeedback.classList.contains('is-failed'))saveStatus.setAttribute('role','status');
   saveBar.classList.toggle('is-recovering',uploadSaveRecoveryRequired);
   if (saving) {
     saveStatus.textContent = "";
   } else if (!entries.length) {
     saveStatus.textContent = "";
-  } else if (uploadSaveRecoveryRequired||(!saveFeedback.hidden&&saveFeedback.classList.contains('is-failed'))) {
+  } else if (uploadSaveRecoveryRequired||saveFeedback.classList.contains('is-failed')) {
     // Preserve the error detail while recovery runs; the recovery panel owns its status.
   } else if (uploadSaveRecoveryChecking) {
     saveStatus.textContent = "前回の保存状態を確認しています…";
@@ -932,6 +945,7 @@ uploadRecoveryRecheck.addEventListener('click',()=>{void(async()=>{
   if(saving||uploadSaveRecoveryChecking||!uploadSaveRecoveryRequired)return;
   const authorized=captureOperationAuthorization(),attempt=uploadSaveAttempt;
   uploadSaveRecoveryChecking=true;updateSaveState();
+  uploadRecoveryStatus.setAttribute('role','status');
   uploadRecoveryStatus.textContent='OneDriveの保存結果を確認中…';
   try{
     const vault=await cloudVault();
@@ -953,11 +967,11 @@ uploadRecoveryRecheck.addEventListener('click',()=>{void(async()=>{
     // Keep the in-memory drafts. The next save repeats its live duplicate and
     // integrity checks; already saved entries are skipped, not overwritten.
     recoverAcrossMonths=true;
-    uploadSaveRecoveryRequired=false;uploadSaveAttempt=[];uploadRecovery.hidden=true;saveFeedback.hidden=true;clearInlineError(saveStatus);
+    uploadSaveRecoveryRequired=false;uploadSaveAttempt=[];uploadRecovery.hidden=true;saveFeedback.hidden=true;saveFeedback.classList.remove('is-failed');clearInlineError(uploadRecoveryStatus);clearInlineError(saveStatus);
     recordNotification('upload-recovery','success');
     notice('info',uploadRecoveryMessage(report)+(report.attempted>0&&report.saved===report.attempted?' すべての明細は保存済みです。再登録は不要です。':' 入力内容を保持しています。必要な明細だけ再保存できます。'));
   }catch(error){
-    uploadRecoveryStatus.textContent=`再保存できません：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`;
+    showInlineError(uploadRecoveryStatus,`再保存できません：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`);
     if(authorized())recordNotification('upload-recovery','error',noticeReason(error));
   }finally{uploadSaveRecoveryChecking=false;updateSaveState();}
  })()});
@@ -1096,22 +1110,26 @@ saveButton.addEventListener("click", async () => {
     // lock-file acquisition alone cannot change a payroll PDF or statement.
     uploadSaveRecoveryRequired=writeState.attempted||writeState.uncertain||writeState.completed;
     if(writeState.lock==='held'||writeState.lock==='unknown')uploadLockState=writeState;
+    const detail=error instanceof Error?error.message:String(error);
+    updateSaveClock();stopSaveClock(false);
+    // A failed operation no longer has progress. Keep the failure marker only
+    // for the retry/reset state, not as a second visible panel.
+    saveFeedback.hidden=true;saveFeedback.classList.add('is-failed');
+    saveProgress.classList.remove('is-indeterminate');saveProgressFill.style.width='0%';
+    saveProgress.removeAttribute('aria-valuenow');
     if(uploadSaveRecoveryRequired){
       uploadSaveAttempt=attempt;
       uploadRecovery.hidden=false;
-      uploadRecoveryStatus.textContent=writeState.completed?'データの保存・照合は完了しましたが、終了処理を確認できません。':writeState.payrollSaved?'給与明細は保存済みです。Finance連携の結果を確認してください。':writeState.uncertain?'書き込み結果が不明です。OneDriveの状態を確認してください。':'書き込み開始後に中断しました。OneDriveの状態を確認してください。';
-    }else{uploadSaveAttempt=[];uploadRecovery.hidden=true;}
-    updateSaveClock();stopSaveClock(false);saveFeedback.classList.add('is-failed');
-    saveStage.textContent=writeState.payrollSaved?'給与明細は保存済み':'保存を完了できませんでした';
-    saveProgress.classList.remove('is-indeterminate');saveProgressFill.style.width='0%';
-    saveProgress.removeAttribute('aria-valuenow');
-    saveGuidance.textContent=uploadSaveRecoveryRequired?'選択したPDFと入力内容は保持しています。':uploadLockState?'明細・PDFの書き込みは開始していません。次回の保存時にロックを再確認します。':'明細・PDFの書き込みは開始していません。そのまま再試行できます。';
+      const result=writeState.completed?'データの保存・照合は完了しましたが、終了処理を確認できません。':writeState.payrollSaved?'給与明細は保存済みです。Finance連携の結果を確認してください。':writeState.uncertain?'書き込み結果が不明です。OneDriveの状態を確認してください。':'書き込み開始後に中断しました。OneDriveの状態を確認してください。';
+      clearInlineError(saveStatus);
+      showInlineError(uploadRecoveryStatus,`${result} ${detail} 選択したPDFと入力内容は保持しています。`);
+    }else{
+      uploadSaveAttempt=[];uploadRecovery.hidden=true;
+      const next=uploadLockState?'明細・PDFの書き込みは開始していません。次回の保存時にロックを再確認します。':'明細・PDFの書き込みは開始していません。そのまま再試行できます。';
+      showInlineError(saveStatus,`保存に失敗しました：${detail} ${next} 選択したPDFと入力内容は保持しています。`);
+    }
     saving = false;
     updateSaveState();
-    // One visible error surface. Never log exception causes or raw Graph data.
-    saveStatus.hidden=false;
-    if(writeState.payrollSaved)showInlineError(saveStatus, error instanceof Error ? error.message : '給与明細は保存済みです。Finance連携を確認してください。');
-    else showInlineError(saveStatus, `保存に失敗しました: ${error instanceof Error ? error.message : String(error)}`);
     if(authorized())recordNotification('upload-saved',writeState.payrollSaved||writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.payrollSaved&&!writeState.completed?'finance':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
     appStatus.clear();
   }

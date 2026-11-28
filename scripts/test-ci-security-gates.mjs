@@ -82,7 +82,7 @@ esac
    writeFileSync(calls,'');
    const head=git('rev-parse','HEAD');
    const ref='refs/heads/feature/payroll-fixture';
-   const result=spawnSync('bash',[hook],{cwd:repo,env:{...env,PAYROLL_PRIVATE_TERMS_B64:dictionary,...overrides},encoding:'utf8',input:deletion?`(delete) ${'0'.repeat(40)} ${ref} ${head}\n`:`${ref} ${head} ${remote} ${head}\n`});
+   const result=spawnSync('bash',[hook],{cwd:repo,env:{...env,PAYROLL_PRIVATE_TERMS_B64:dictionary,...overrides},encoding:'utf8',input:deletion?`(delete) ${'0'.repeat(40)} ${remote} ${head}\n`:`${ref} ${head} ${remote} ${head}\n`});
    assert.ok(!result.error);assert.ok(!(result.stdout+result.stderr).includes(marker),'private marker is never emitted');
    const events=readFileSync(calls,'utf8').trim().split('\n').filter(Boolean);
    return {status:result.status,scans:events.filter(x=>x==='scan').length,source:events.filter(x=>x!=='scan')};
@@ -97,5 +97,9 @@ esac
  writeFileSync(path.join(repo,'ordinary.txt'),'ordinary content');commit('remove synthetic content');
  assert.deepEqual(push(),{status:1,scans:1,source:['audit-publish.mjs']},'removed private data in earlier commit still blocks push');
  assert.deepEqual(push({},true),{status:0,scans:0,source:[]},'safe ref deletion sends no source');
+ for(const ref of ['fix/payroll-fixture','security/payroll-fixture'])
+   assert.deepEqual(push({},true,'refs/heads/'+ref),{status:0,scans:0,source:[]},'Payroll branch deletion sends no source');
+ for(const ref of ['refs/heads/main','refs/heads/fix/unrelated','refs/heads/security/payroll-','refs/heads/fix/payroll-../bad','refs/tags/payroll-fixture'])
+   assert.deepEqual(push({},true,ref),{status:1,scans:0,source:[]},'protected, unrelated or invalid deletion rejected');
  console.log('PASS: source/history gate, no npm or dist checks at push, direct main and failed audits rejected, safe deletion unchanged');
 }finally{rmSync(fixture,{recursive:true,force:true});}

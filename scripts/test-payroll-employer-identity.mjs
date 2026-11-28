@@ -33,6 +33,12 @@ for(const ym of ['2026-01','2026-12','2027-03'])assert.equal(monthStringFromInde
 const head='a'.repeat(40),old='b'.repeat(40),zero='0'.repeat(40);
 const testRef=(lines)=>spawnSync('bash',['scripts/verify-push-ref-policy.sh',head],{input:lines.join('\n')+'\n',encoding:'utf8'});
 assert.equal(testRef([`(delete) ${zero} refs/heads/feature/payroll-r4c ${old}`]).status,10);
+for(const prefix of ['fix','security']){
+ assert.equal(testRef([`(delete) ${zero} refs/heads/${prefix}/payroll-r4c ${old}`]).status,10);
+ assert.equal(testRef([`(delete) ${zero} refs/heads/${prefix}/payroll-r4c ${old}`,`refs/heads/feature/payroll-r4c ${head} refs/heads/feature/payroll-r4c ${old}`]).status,0,'mixed push requires full audit');
+}
+assert.equal(testRef([`(delete) ${zero} refs/heads/fix/payroll-r4c ${zero}`]).status,1);
+assert.equal(testRef([`(delete) ${zero} refs/heads/fix/unrelated ${old}`]).status,1);
 assert.equal(testRef([`refs/heads/feature/payroll-r4c ${head} refs/heads/feature/payroll-r4c ${old}`]).status,0);
 assert.equal(testRef([`(delete) ${zero} refs/heads/main ${old}`]).status,1);
 assert.equal(testRef([`refs/heads/feature/payroll-r4c ${old} refs/heads/feature/payroll-r4c ${old}`]).status,1);

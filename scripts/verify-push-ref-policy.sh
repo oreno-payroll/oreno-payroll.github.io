@@ -10,7 +10,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
  [[ -n "${local_ref:-}" ]] || continue
  saw_any=1
  if [[ "$local_ref" == '(delete)' && "$local_sha" =~ ^0{40}$ &&
-       "$remote_ref" == refs/heads/feature/payroll-* && "$remote_sha" =~ ^[0-9a-f]{40}$ ]]; then
+       "$remote_ref" =~ ^refs/heads/(feature|fix|security)/payroll-.+$ &&
+       "$remote_sha" =~ ^[0-9a-f]{40}$ && ! "$remote_sha" =~ ^0{40}$ ]] &&
+       git check-ref-format "$remote_ref"; then
    saw_delete=1
    continue
  fi

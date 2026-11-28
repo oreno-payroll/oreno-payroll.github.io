@@ -9,7 +9,7 @@ for(const page of ['public/upload/index.html','public/edit/index.html']){
   assert.match(read(page),/<nav class="site-nav"[\s\S]*?<a class="site-nav__link" href="\.\.\/index\.html">ホーム<\/a>/);
 }
 assert.match(edit,/saveButton\.disabled = saving \|\| deletionConfirming \|\| employerRefreshing \|\| !changed \|\| errors\.length/);
-assert.match(edit,/if \(!record \|\| saving \|\| deletionConfirming \|\| employerRefreshing \|\| deletionNeedsReload \|\| !hasUnsavedChanges\(\)\) return/);
+assert.match(edit,/if \(!record \|\| saving \|\| deletionConfirming \|\| employerRefreshing \|\| deletionNeedsReload \|\| saveNeedsReload \|\| !hasUnsavedChanges\(\)\) return/);
 assert.match(edit,/subject:`残す明細：\$\{employerDisplayName\(employerDirectory,updated\.employerId,updated\.form\.job\)\}/);
 assert.match(edit,/一覧・収入情報から除外する明細：\$\{conflicts\.length\}件/);
 assert.match(edit,/employerDisplayName\(employerDirectory,c\.employerId,c\.period\.split/);

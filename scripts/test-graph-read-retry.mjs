@@ -300,7 +300,7 @@ console.log('PASS: read-only Graph 401 token refresh and 429 bounded retry conti
 // Static confidentiality and mutation invariants deliberately cover non-Graph paths.
 const {readFileSync}=await import('node:fs');
 const src=readFileSync(new URL('../src/cloud/graph.ts',import.meta.url),'utf8');
-assert.match(src,/if\(!readonly&&!lockControl\)\{this\.requireWriteOwner\(\);this\.clearEncryptedReadCache\(\);this\.onMutation\(\);\}/);
+assert.match(src,/if\(!readonly&&!lockControl\)\{this\.requireWriteOwner\(\);this\.clearEncryptedReadCache\(originalScope\);this\.onMutation\(\);\}/);
 assert.match(src,/if\(!readonly&&!lockControl\)\{await this\.clearCheckpointBeforeWrite\(\);await this\.verifyWriteOwner\(\);if\(this\.writeOwner\)\{this\.writeAttempted=true;this\.writeSerial\+\+;\}\}/);
 assert.match(src,/if\(name!==PAYROLL_WRITE_LOCK_NAME&&!parts\.includes\('originals'\)\)this\.rememberEncryptedRead\(/);
 // Unsolicited 304 rejection is exercised above, including the fallback GET.
@@ -543,3 +543,16 @@ console.log('PASS: PDF original bypass, write invalidation, If-Match and no-bear
  await assert.rejects(graph.listFolder(['payroll','originals'],false,'display'),/直接参照先/);
  console.log('PASS: warm path-addressed inventory, reserved generation anchor, incomplete page and unavailable path fall back safely');
 }
+
+// One budget across malformed JSON and temporary HTTP failures, not three
+// independent transport retry loops. No auth renewal required in this case.
+{
+ let calls=0;const graph=new PayrollGraph('fixture',async()=>{
+  calls++;
+  if(calls===1||calls===3)return new Response(null,{status:503,headers:{'Retry-After':'0'}});
+  return new Response('{broken json',{status:200,headers:{'Content-Type':'application/json'}});
+ },undefined,undefined,undefined,false);
+ await assert.rejects(graph.root(),/503/);
+ assert.equal(calls,3);
+}
+console.log('PASS PRA-07: mixed transport/JSON failure shares one metadata retry budget');

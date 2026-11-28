@@ -33,6 +33,16 @@ export async function resolveLegacyOriginalHashes<T extends UploadRecoveryRecord
  }
  return hashes;
 }
+// Digest-only evidence for the same immutable Blob, never a cache of PDF bytes.
+// Only a completed, fresh storage-boundary hash comparison can create it.
+const verifiedUploadHashes=new WeakMap<Blob,string>();
+export async function verifyUploadPdfHash(blob:Blob,expected:string|undefined):Promise<void>{
+ if(!expected||!/^[a-f0-9]{64}$/.test(expected)||await pdfSha256(blob)!==expected)throw new Error('PDFのSHA-256が一致しません。');
+ verifiedUploadHashes.set(blob,expected);
+}
+export function hasVerifiedUploadPdfHash(blob:Blob,expected:string|undefined):boolean{
+ return expected!==undefined&&verifiedUploadHashes.get(blob)===expected;
+}
 export async function inspectUploadRecovery<T extends UploadRecoveryRecord>(
  vault:UploadRecoveryVault<T>,attempt:readonly UploadRecoveryAttempt[],signature:(item:T)=>string,progress?:(stage:string)=>void,
  baseline?:readonly T[],evidence?:(value:UploadRecoveryEvidence)=>void,checkIncome=true,scope?:readonly string[],deferMatchedInventoryToSaveBatch=false,initialInventory?:DetachedOriginalReport,selected?:ReadonlyMap<string,Blob>,

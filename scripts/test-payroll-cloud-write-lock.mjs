@@ -440,22 +440,104 @@ console.log('PASS: authentication stage and token refresh, verified folder IDs a
  const {encryptBytes,decryptBytes}=await import('../src/cloud/crypto.ts');
  const vaultSource=readFileSync(new URL('../src/cloud/vault.ts',import.meta.url),'utf8');
  const code=stripTypeScriptTypes(vaultSource.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,''),{mode:'transform'});
- const {PayrollVault}=runInNewContext(code+'\n({PayrollVault})',{crypto:webcrypto,structuredClone,Blob,TextDecoder,TextEncoder,Uint8Array,decryptBytes,encryptBytes});
+ const {PayrollVault}=runInNewContext(code+'\n({PayrollVault})',{crypto:webcrypto,structuredClone,Blob,TextDecoder,TextEncoder,Uint8Array,Error,DOMException,decryptBytes,encryptBytes});
  const key=await webcrypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
  const bytes=new TextEncoder().encode('%PDF-1.7\nSynthetic original');
  const ciphertext=await encryptBytes('original',bytes,key),hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',bytes)).toString('hex');
- let reads=0;
- const v=new PayrollVault({read:async()=>{reads++;return {text:ciphertext,id:'original',etag:'e',size:ciphertext.length};}});
+ let reads=0,etag='e';
+ const v=new PayrollVault({read:async()=>{reads++;return {text:ciphertext,id:'original',etag,size:ciphertext.length};},metadata:async()=>({id:'original',etag,size:ciphertext.length})});
  v.key=key;v.salt='synthetic-salt';
  const record={originalMonth:'2026-04',originalId:'fixture-original',pdfSize:bytes.length,pdfType:'application/pdf'};
  await assert.rejects(v.original(record),/SHA-256/);assert.equal(reads,0);
  await assert.rejects(v.original({...record,fileHash:'invalid'}),/SHA-256/);assert.equal(reads,0);
  assert.equal(await v.legacyOriginalDigest(record),hash);assert.equal(reads,1);
+ assert.equal(await v.legacyOriginalDigest(record),hash);assert.equal(reads,1,'unchanged live metadata reuses digest only');
+ etag='changed';assert.equal(await v.legacyOriginalDigest(record),hash);assert.equal(reads,2,'changed version must re-download and re-hash');
  await assert.rejects(v.legacyOriginalDigest({...record,fileHash:'invalid'}),/ハッシュ/);
  assert.equal((await v.original({...record,fileHash:hash})).size,bytes.length);
  await assert.rejects(v.original({...record,fileHash:'0'.repeat(64)}),/SHA-256/);
  console.log('PASS: real encrypted original hash required, legacy digest restricted to duplicate detection');
+ // A stable but cryptographically damaged detached original is isolated only
+ // during ordinary selected-Blob inspection. Strict recovery still rejects it.
+ const envelope=JSON.parse(ciphertext);envelope.data=(envelope.data[0]==='A'?'B':'A')+envelope.data.slice(1);
+ const corrupt=JSON.stringify(envelope),item={id:'original',etag:'damaged-e',size:corrupt.length,month:'2026-04',uuid:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'};
+ const report={generation:'',indexEtag:'index-e',years:[],originals:[item]},attempt=[{targetMonth:item.month,fileHash:hash}];
+ v.readIndex=async()=>({index:v.index,file:{etag:'index-e'}});
+ v.graph.read=async()=>({id:item.id,etag:item.etag,size:item.size,text:corrupt});
+ await assert.rejects(v.inspectDetachedUploadMatches(report,attempt),/破損/);
+ const selected=new Map([[hash,new Blob([bytes],{type:'application/pdf'})]]);
+ assert.equal((await v.inspectDetachedUploadMatches(report,attempt,selected)).length,0);
+ v.graph.read=async()=>({id:item.id,etag:'different',size:item.size,text:corrupt});
+ await assert.rejects(v.inspectDetachedUploadMatches(report,attempt,selected),/変更されました/);
+ v.graph.read=async()=>{throw Error('synthetic unavailable');};
+ await assert.rejects(v.inspectDetachedUploadMatches(report,attempt,selected),/synthetic unavailable/);
+ console.log('PASS PRA-05: exact damaged detached ciphertext isolated only in ordinary preflight; strict recovery and version/transport failures remain blocked');
 }
+
+// Single final updates never bypass the lock, generation protection, ETag or
+// readback. A completed write can release even when readback fails. Unknown
+// final writes require exact positive proof; other devices cannot steal them.
+{
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph();
+ f.state.content={text:'old ciphertext',etag:'before'};
+ await assert.rejects(a.withWriteLock(async()=>{
+  await a.write([],'data.enc','new ciphertext',{id:'data',etag:'before'},1000,undefined,true,true);
+  throw Error('readback unavailable');
+ }),/readback unavailable/);
+ assert.equal(f.state.lock,null);assert.equal(f.state.writes,1);
+ assert.equal(receipts.size,0);assert.equal(checkpoints.size,0);
+}
+for(const mode of ['lost','lost-different','lost-missing']){
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph(),b=f.graph();
+ f.state.content={text:'old ciphertext',etag:'before'};
+ f.state.contentMode=mode;f.state.contentReadBlocked=true;
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ await assert.rejects(a.withWriteLock(()=>a.write([],'data.enc','new ciphertext',{id:'data',etag:'before'},1000,undefined,true,true),state));
+ assert.equal(state.uncertain,true);assert.ok(f.state.lock);
+ f.state.contentReadBlocked=false;
+ await assert.rejects(b.withWriteLock(()=>f.write(b)),/他の端末/);
+ assert.equal(f.state.writes,1);
+ if(mode==='lost'){
+  await a.withWriteLock(()=>f.write(a));
+  assert.equal(state.uncertain,false);assert.equal(state.lock,'released');assert.equal(f.state.lock,null);assert.equal(f.state.writes,2);
+ }else{
+  await assert.rejects(a.withWriteLock(()=>f.write(a)),/他の端末/);
+  assert.equal(state.uncertain,true);assert.ok(f.state.lock);assert.equal(f.state.writes,1);
+ }
+}
+{
+ // A previous business write disqualifies the narrower single-file boundary.
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph();
+ await assert.rejects(a.withWriteLock(async()=>{
+  await f.write(a);
+  await a.write([],'data.enc','new ciphertext',{id:'data',etag:'before'},1000,undefined,true,true);
+  throw Error('partial multi-file update');
+ }),/ロックが残っている可能性/);
+ assert.ok(f.state.lock);assert.equal(f.state.writes,2);
+}
+{
+ // Lost acquisition with delayed arrival: only this session has the random
+ // exact ownership evidence; no business write is replayed.
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph(),b=f.graph();
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ f.state.delayedCreate=true;
+ await assert.rejects(a.withWriteLock(()=>f.write(a),state),/取得を確認できません/);
+ f.state.lock=f.state.delayed;f.state.delayedCreate=false;
+ await assert.rejects(b.withWriteLock(()=>f.write(b)),/他の端末/);assert.equal(f.state.writes,0);
+ await a.withWriteLock(()=>f.write(a));assert.equal(f.state.writes,1);assert.equal(f.state.lock,null);assert.equal(state.lock,'released');
+}
+{
+ // Browser storage denied: safe in-memory release proof still permits retry.
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph();
+ const original=localStorage.setItem;localStorage.setItem=()=>{throw Error('storage denied');};
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ try{
+  f.state.blockedRelease=true;await assert.rejects(a.withWriteLock(()=>f.write(a),state));
+  f.state.blockedRelease=false;await a.withWriteLock(()=>f.write(a));
+  assert.equal(state.lock,'released');assert.equal(f.state.lock,null);assert.equal(f.state.writes,2);
+ }finally{localStorage.setItem=original;}
+}
+console.log('PASS PR01/03: settled single update, exact delayed proof, unrelated owner/missing/mismatch refusal, multi-file guard, acquisition/release recovery');
 
 // P03: receipt is available only for a complete 201 creation response, for both
 // a single PUT and a completed upload session. Other callers keep old fallback.
@@ -476,3 +558,19 @@ for(const large of [false,true])for(const variant of ['valid','no-etag','bad-id'
  else assert.equal(receipt,undefined,variant);
 }
 console.log('PASS P03: verified creation receipt for single PUT and upload session; incomplete/mismatched/non-creation responses retain readback');
+
+// Explicit Settings recovery must not create a new lock or replay a business write.
+{
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph(),b=f.graph();
+ assert.equal(await a.recoverWriteLock(),'clear');
+ f.state.blockedRelease=true;
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ await assert.rejects(a.withWriteLock(()=>f.write(a),state));assert.equal(f.state.writes,1);
+ f.state.blockedRelease=false;
+ assert.equal(await a.recoverWriteLock(),'released');assert.equal(state.lock,'released');assert.equal(f.state.writes,1);assert.equal(f.state.lock,null);
+ let entered,release;const started=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+ const active=a.withWriteLock(async()=>{entered();await gate;});await started;
+ assert.equal(await a.recoverWriteLock(),'unconfirmed');assert.equal(await b.recoverWriteLock(),'unconfirmed');assert.ok(f.state.lock);
+ release();await active;assert.equal(f.state.lock,null);
+}
+console.log('PASS PRA-02: explicit safe recovery, no replay, no new lock, active owner refusal');

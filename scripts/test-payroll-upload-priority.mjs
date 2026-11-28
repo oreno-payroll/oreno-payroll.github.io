@@ -21,7 +21,7 @@ function fixture(mode,count=1){
  const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;}};};
  const entries=Array.from({length:count},(_,i)=>({id:String(i),file:new Blob(['%PDF-1.7 synthetic']),hash:'a'.repeat(64),status:'ready',employerId:'fixture',form:{job:'fixture',kind:'salary',paymentDate:'2026-11-25',workDays:1},pages:1}));
  const forms=entries.map(e=>e.form);
- const ctx={noticeReason,Error,Date,Uint8Array,Blob,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,
+ const ctx={noticeReason,Error,Date,Uint8Array,Blob,MAX_FILE_BYTES:25*1024*1024,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,
   saveButton:node(),zeroCheckbox:node(),zeroConsentFingerprint:'fingerprint',saveStatus:node(),saveFeedback:node(),saveStage:node(),saveProgress:node(),saveProgressFill:node(),saveGuidance:node(),saveButtonLabel:node(),uploadRecovery:node(),uploadRecoveryStatus:node(),uploadRecoveryRecheck:node(),saveDuplicates:node(),
   candidates:()=>entries,zeroCandidatesFingerprint:()=> 'fingerprint',captureOperationAuthorization:()=>()=>true,authEpoch:()=>1,
   clearInlineError,showInlineError,beginSaveFeedback:()=>events.push('feedback'),updateSaveState:()=>{ctx.saveButton.disabled=ctx.saving||ctx.uploadSaveRecoveryRequired;},showSaveProgress:s=>events.push(s),
@@ -70,3 +70,18 @@ for(const mode of ['prewrite','uncertain']){
  else{assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.saveFeedback.hidden,true);}
 }
 console.log('PASS: actual PDF addition clears pre-write failure attributes but retains uncertain-write recovery');
+
+{
+ const {pdfSha256,verifyUploadPdfHash,hasVerifiedUploadPdfHash}=await import('../src/storage/uploadRecovery.ts');
+ const blob=new Blob(['%PDF-1.7 synthetic']),other=new Blob(['%PDF-1.7 synthetic']);
+ const hash=await pdfSha256(blob);
+ assert.equal(hasVerifiedUploadPdfHash(blob,hash),false);
+ await assert.rejects(verifyUploadPdfHash(blob,'0'.repeat(64)),/SHA-256/);
+ assert.equal(hasVerifiedUploadPdfHash(blob,hash),false);
+ await verifyUploadPdfHash(blob,hash);
+ assert.equal(hasVerifiedUploadPdfHash(blob,hash),true);
+ assert.equal(hasVerifiedUploadPdfHash(other,hash),false);
+ assert.equal(hasVerifiedUploadPdfHash(blob,'0'.repeat(64)),false);
+ assert.equal(hasVerifiedUploadPdfHash(blob,undefined),false);
+ console.log('PASS PR04: exact immutable Blob and verified digest only; no reuse across Blob or hash');
+}

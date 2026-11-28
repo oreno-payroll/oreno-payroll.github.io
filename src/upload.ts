@@ -1016,9 +1016,10 @@ saveButton.addEventListener("click", async () => {
     if(uploadable.some(entry=>hasReviewIssue(entry)&&!isReviewed(entry)))
       throw new Error('未確認の明細を選び、原本と照合してください。');
     showSaveProgress({phase:0,title:'保存前のPDFを検証しています…',count:'',percent:null});
-    // 保存前に形式とSHA-256を再確認する。ハッシュがないまま重複検査を素通りさせない。
+    // ヘッダーと容量だけをここで確認。SHA-256はStorageの保存境界で照合する。
     for (const entry of uploadable) {
-      verifyPdfBytes(new Uint8Array(await entry.file.arrayBuffer()));
+      if(entry.file.size===0||entry.file.size>MAX_FILE_BYTES)throw new Error("PDFは1件25MB以内で指定してください。");
+      verifyPdfBytes(new Uint8Array(await entry.file.slice(0,1024).arrayBuffer()));
       if (!entry.hash) throw new Error("PDFのSHA-256を確認できません。localhost/HTTPSで開いて再読み込みしてください。");
     }
     // OneDriveの複数ファイル書込みは一括トランザクションではない。

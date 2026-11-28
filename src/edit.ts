@@ -15,7 +15,7 @@ import {emptyOptionalAmounts,reconcilePayrollZeroResolution} from './storage/pay
 import {validEmployerId} from './storage/employerIdentity';
 import {employerDirectorySignature,type EmployerEntry} from './storage/employerDirectory';
 import {beginPerfOperation,observePdfSender} from './cloud/perf';
-import {GraphError} from './cloud/graph';
+import {GraphError,type PayrollWriteState} from './cloud/graph';
 import {MicrosoftSignInRequiredError} from './cloud/msalPolicy';
 import {InterruptedRotationError} from './cloud/vault';
 import {renderEmployerSelect,employerAssignmentAllowed,employerDisplayName} from './ui/employerSelection';
@@ -61,6 +61,7 @@ document.querySelectorAll<HTMLAnchorElement>('a[href="../index.html"]').forEach(
 });
 let record: SavedPayrollSummary | undefined;
 let saveFailure="";
+let saveNeedsReload=false;
 let verification:'checking'|'preview'|'ready'|'failed'|'conflict'='checking';
 let draftTouched=false;
 let editAuthorized:()=>boolean=()=>false;
@@ -70,7 +71,7 @@ const downloadLink=$<HTMLAnchorElement>('download-pdf');
 // A preview permits initiating an operation, not bypassing its live verification.
 function canUseRecord():boolean{return (verification==='ready'||verification==='preview')&&editAuthorized();}
 function discardUnauthorizedRecord():void{
- record=undefined;saveFailure="";editor.hidden=true;recheckButton.hidden=true;form.reset();
+ record=undefined;saveFailure="";saveNeedsReload=false;editor.hidden=true;recheckButton.hidden=true;form.reset();
  $('record-name').textContent='';$('record-details').textContent='';
  historyReview.querySelector('ul')!.replaceChildren();historyReview.hidden=true;
  employerDirectory=[];employerInput.replaceChildren();appStatus.clear();
@@ -129,7 +130,7 @@ function refreshEmployerOnReturn():void{
 window.addEventListener('focus',refreshEmployerOnReturn);
 window.addEventListener('storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
 document.addEventListener('visibilitychange',refreshEmployerOnReturn);
-employerInput.addEventListener('change',()=>{employerRoleSelectionRequired=false;reviewApproval=null;clearInlineError(errorView);updateUI();});
+employerInput.addEventListener('change',()=>{clearRetryableSaveFailure();employerRoleSelectionRequired=false;reviewApproval=null;clearInlineError(errorView);updateUI();});
 function hideConditional(kind: string): void {
   form.querySelectorAll<HTMLElement>('[data-bonus-only]').forEach(el => { el.hidden = kind !== 'bonus'; });
   form.querySelectorAll<HTMLElement>('[data-salary-only]').forEach(el => { el.hidden = kind === 'bonus'; });
@@ -180,6 +181,7 @@ function effectiveValues():Record<string,string>{
  if(zeroCheckbox.checked)for(const input of zeroInputTargets(values))values[input.name]='0';
  return values;
 }
+function clearRetryableSaveFailure():void{if(!saveNeedsReload)saveFailure="";}
 function updateUI(): void {
   if (!record) return;
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
@@ -224,7 +226,8 @@ function updateUI(): void {
    status.removeAttribute('data-routine');
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';
   }
-  if(ready&&!saving&&!deletionNeedsReload&&saveFailure){
+  if(saveNeedsReload)saveButton.disabled=true;
+  if(ready&&!saving&&!deletionNeedsReload&&saveFailure&&(saveNeedsReload||(!errors.length&&!(changed&&warnings.length&&!hasApproval())))){
     status.removeAttribute('data-routine');status.setAttribute('role','alert');status.textContent=saveFailure;
   }
   recheckButton.hidden=verification!=='failed'&&verification!=='preview';
@@ -240,7 +243,7 @@ function showError(message: string,reason?:NoticeReason): void {
   else {clearInlineError(errorView);appStatus.show('error',message,false,{reason});}
 }
 form.addEventListener('input', event => {
-  draftTouched=true;
+  clearRetryableSaveFailure();draftTouched=true;
   const el = event.target;
   if (el instanceof HTMLInputElement && el.name === 'kind') hideConditional(el.value);
   if (el instanceof HTMLInputElement && el.name === 'job') {
@@ -259,7 +262,7 @@ form.addEventListener('input', event => {
   updateUI();
 });
 form.addEventListener('change', event => {
-  draftTouched=true;
+  clearRetryableSaveFailure();draftTouched=true;
   const el = event.target;
   if (el instanceof HTMLInputElement && el.name === 'workDays') {
     const next=normalizeWorkDays(el.value);if(next!==el.value)reviewApproval=null;el.value=next;
@@ -268,11 +271,11 @@ form.addEventListener('change', event => {
   updateUI();
 });
 form.addEventListener('submit', event => event.preventDefault());
-confirmDiff.addEventListener('change', () => { draftTouched=true;reviewApproval=confirmDiff.checked&&!confirmDiff.disabled?approvalFingerprint():null;clearInlineError(errorView); updateUI(); });
-zeroCheckbox.addEventListener('change',()=>{draftTouched=true;reviewApproval=null;clearInlineError(errorView);updateUI();});
+confirmDiff.addEventListener('change', () => { clearRetryableSaveFailure();draftTouched=true;reviewApproval=confirmDiff.checked&&!confirmDiff.disabled?approvalFingerprint():null;clearInlineError(errorView); updateUI(); });
+zeroCheckbox.addEventListener('change',()=>{clearRetryableSaveFailure();draftTouched=true;reviewApproval=null;clearInlineError(errorView);updateUI();});
 saveButton.addEventListener('click', async () => {
   if(!canUseRecord())return;
-  if (!record || saving || deletionConfirming || employerRefreshing || deletionNeedsReload || !hasUnsavedChanges()) return;
+  if (!record || saving || deletionConfirming || employerRefreshing || deletionNeedsReload || saveNeedsReload || !hasUnsavedChanges()) return;
   const employerId=employerInput.value.trim()||undefined;
   const formValues = applicablePayrollForm(effectiveValues());
   if(employerRoleSelectionRequired||!validEmployerId(employerId)||!employerAssignmentAllowed(employerDirectory,formValues.job,employerId,record)){updateUI();return;}
@@ -283,6 +286,7 @@ saveButton.addEventListener('click', async () => {
   const perf=beginPerfOperation('payroll-edit');
   let completed=false;
   perf.mark('save-prepare');
+  const writeState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
   saving = true;saveFailure="";
   appStatus.loading('保存中…');
   updateUI();
@@ -332,7 +336,7 @@ saveButton.addEventListener('click', async () => {
           else if(stage.startsWith('Finance連携用'))perf.mark('save-finance');
           else if(stage.startsWith('クラウド保存と検証'))perf.mark('save-finish');
           appStatus.loading(stage);
-        },employerDirectorySignature(employerDirectory));
+        },employerDirectorySignature(employerDirectory),writeState);
         break;
       }catch(error){
         // The preflight error can only escape after a safe lock release. Prompt
@@ -365,7 +369,9 @@ saveButton.addEventListener('click', async () => {
       leavingAfterSave=true;window.location.assign(homeHref);return;
     }
     appStatus.clear();
-    saveFailure=`保存処理を完了できませんでした。入力内容は保持しています。再読込して最新の状態を確認してください。\n${detail}`;
+    saveNeedsReload=writeState.attempted||writeState.uncertain||writeState.completed;
+    const guidance=saveNeedsReload?'再読込して最新の状態を確認してください。':'内容や通信状態を確認して再試行してください。';
+    saveFailure=`保存処理を完了できませんでした。入力内容は保持しています。${guidance}\n${detail}`;
     recordNotification('edit','error',noticeReason(error));
     updateUI();
   }finally{perf.finish(completed);}

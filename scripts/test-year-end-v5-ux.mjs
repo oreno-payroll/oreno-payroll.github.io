@@ -67,7 +67,10 @@ assert.match(remove,/requiredText:name,acceptLabel:'従業員を削除'/);
 assert.ok(remove.indexOf('await approveYearEnd')<remove.indexOf('await repo.deletePerson(id,p)'));
 assert.match(remove,/authorized\(\)&&!busy&&!selected&&people\.includes\(p\)/);
 assert.match(css,/\.yea-create-dialog\{width:min\(390px/);
-assert.match(repo,/for\(let i=0;i<pending\.length;i\+=3\)/);
+assert.match(repo,/for\(let i=0;i<pending\.length;\)/);
+assert.match(repo,/const end=groupEnd\(pending,i\);\s*const outcomes=await Promise\.allSettled/);
+assert.match(repo,/end-start<3.*total\+items\[end\]\.file\.size<=MAX_UPLOAD/);
+assert.doesNotMatch(repo,/pending\.push\(\{file:x\.file,bytes/);
 assert.match(repo,/await this\.saveYear\(a,id,year,context\.file,working,context\.yearFile,context\)/);
 // Exercise exact adapter with synthetic side-bonus and guard for non-taxable rows.
 let nonTaxable=undefined,transportation=undefined,gross='120000';

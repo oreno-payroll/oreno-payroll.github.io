@@ -116,7 +116,11 @@ export class PayrollGraph {
   private markRejected():void{this.writeSerial--;this.writeAttempted=this.writeSerial>0;}
   private writeSerial=0;
   private uploadCheckpoint=-1;
-  /** Called only after every preceding business write has been authenticated. */
+  // The only extra recovery evidence is transient and bound to the exact owner.
+  // A single final update is eligible only if no earlier business write occurred.
+  private singleUpdateSerial=-1;
+  private pendingRecovery:{text:string;owner?:WriteOwner;confirm?:()=>Promise<boolean>;state?:PayrollWriteState}|null=null;
+  /** Called only at a verified business checkpoint or settled single final update. */
   async markUploadCheckpoint():Promise<void> {
     if(this.writeOwner&&!this.writeUncertain){
       this.uploadCheckpoint=this.writeSerial;
@@ -186,6 +190,16 @@ export class PayrollGraph {
     const live=await this.read([],PAYROLL_WRITE_LOCK_NAME,64);
     if(!live||!live.id||!live.etag||!(/^[a-f0-9]{64}$/.test(live.text))||live.size!==64)return false;
     const owner={id:live.id,etag:live.etag,text:live.text};
+    const pending=this.pendingRecovery;
+    if(pending&&live.text===pending.text&&(!pending.owner||this.matchesOwner(live,pending.owner))&&
+       (!pending.confirm||await pending.confirm())){
+      if(pending.state)pending.state.uncertain=false;
+      await this.releaseOwner(owner,false,pending.state);
+      this.markReleased(pending.state);
+      const receipt=await this.releaseReceipt(owner);
+      if(receipt&&this.browserLocks())try{await this.checkpointStorage(receipt,'delete');}catch{}
+      return true;
+    }
     const receipt=await this.releaseReceipt(owner);
     if(!receipt)return false;
     let settled=false;
@@ -209,7 +223,10 @@ export class PayrollGraph {
   }
   /** A missing lock after a conditional DELETE is evidence of release, not of
    * payroll failure. A different owner is never deleted. */
-  private async releaseOwner(owner:WriteOwner,verifiedNormal=false):Promise<void>{
+  private async releaseOwner(owner:WriteOwner,verifiedNormal=false,state?:PayrollWriteState):Promise<void>{
+    // Even with browser storage unavailable, a failed DELETE can be retried
+    // on the next save in this graph session, never by age or by another owner.
+    this.pendingRecovery={text:owner.text,owner,state};
     const receipt=await this.releaseReceipt(owner);
     try{if(receipt)localStorage.setItem(receipt,'1');}catch{/* Storage may be disabled; same-tab recovery remains available. */}
     // Only the ordinary completed operation has an authenticated owner body.
@@ -237,6 +254,7 @@ export class PayrollGraph {
       if(current)throw error;
       // The known item is gone. No data write is retried here.
     }
+    this.pendingRecovery=null;
     try{if(receipt)localStorage.removeItem(receipt);}catch{}
     if(receipt&&this.checkpointReceipt===receipt&&this.checkpointPublished){
       try{await this.checkpointStorage(receipt,'delete');}catch{}
@@ -258,12 +276,22 @@ export class PayrollGraph {
       throw new Error('書き込みロックの所有権が変化しました。保存を中断しました。');
     this.assertCurrent();
   }
+  /** No business write, no lock creation and no time-based override. */
+  async recoverWriteLock():Promise<'clear'|'released'|'unconfirmed'> {
+    this.assertCurrent();
+    if(this.writeLockBusy)return 'unconfirmed';
+    this.writeLockBusy=true;
+    try{
+      if(await this.recoverSettledOwner())return 'released';
+      return await this.metadata([],PAYROLL_WRITE_LOCK_NAME)?'unconfirmed':'clear';
+    }finally{this.writeLockBusy=false;}
+  }
   /** The lock is never expired or stolen. A lost reply must not authorize a write.
    * Hold across the complete multi-file operation and its readbacks, not per PUT. */
   async withWriteLock<T>(operation:()=>Promise<T>,state?:PayrollWriteState,releaseSettledFailure=false):Promise<T> {
     this.assertCurrent();
     if(this.writeLockBusy)throw new GraphLockError('この画面で別の保存処理を実行中です。完了後に読み直してください。');
-    this.writeLockBusy=true;this.writeAttempted=false;this.uncertainWrites=0;this.writeSerial=0;this.uploadCheckpoint=-1;this.pendingContentChecks=[];
+    this.writeLockBusy=true;this.writeAttempted=false;this.uncertainWrites=0;this.writeSerial=0;this.uploadCheckpoint=-1;this.singleUpdateSerial=-1;this.pendingContentChecks=[];
     try {
       const parent=await this.root();
       const text=(crypto.randomUUID()+crypto.randomUUID()).replace(/-/g,'');
@@ -304,11 +332,12 @@ export class PayrollGraph {
         }
         // No business write was started. The random body can prove that a
         // lost creation reply belongs to this operation, but a 404 cannot.
+        this.pendingRecovery={text,owner:evidence.owner,state};
         try{
           const live=await this.read([],PAYROLL_WRITE_LOCK_NAME,64);
           if(!live||live.text!==text||live.size!==text.length||(evidence.owner&&!this.matchesOwner(live,evidence.owner)))throw new Error('取得結果が不明です。');
           evidence.owner={id:live.id,etag:live.etag,text};
-          await this.releaseOwner(evidence.owner);
+          await this.releaseOwner(evidence.owner,false,state);
           this.markReleased(state);
         }catch(recovery){throw new GraphLockError('書き込みロックの取得を確認できません。'+LOCK_RETAINED,{cause:recovery});}
         throw new Error('保存ロックの取得を完了できませんでした。ロックは解除しました。そのまま再試行できます。',{cause:error});
@@ -318,19 +347,23 @@ export class PayrollGraph {
       this.writeOwner=evidence.owner!;
       if(state)state.lock='held';
       const runOwned=async():Promise<T>=>{
-        const release=async(normal=false)=>{await this.releaseOwner(this.writeOwner!,normal);this.markReleased(state);};
+        const release=async(normal=false)=>{await this.releaseOwner(this.writeOwner!,normal,state);this.markReleased(state);};
         let result:T;
         try{result=await operation();}
         catch(error){
-          // Only the verified payroll checkpoint or a derived-data-only operation
-          // may release after a settled failure. Other multi-file mutations retain
-          // the old policy, and an unknown write always retains protection.
-          evidence.settled=!this.writeUncertain&&(state?.payrollSaved===true||releaseSettledFailure||(state!==undefined&&this.uploadCheckpoint===this.writeSerial));
-          // Only a verified payroll checkpoint / derived-only operation can use
-          // delayed positive content proofs. Never treat a partial annual commit as settled.
-          if(state&&(state.payrollSaved||releaseSettledFailure)&&this.uncertainWrites>0&&this.pendingContentChecks.length===this.uncertainWrites){
+          // A known final single-file update, verified payroll checkpoint or
+          // derived-only operation may release after a settled failure.
+          // Other multi-file mutations and unknown writes retain protection.
+          const singleUpdate=this.singleUpdateSerial===this.writeSerial&&this.writeSerial===1;
+          evidence.settled=!this.writeUncertain&&(state?.payrollSaved===true||releaseSettledFailure||((state!==undefined||singleUpdate)&&this.uploadCheckpoint===this.writeSerial));
+          // Delayed exact content proofs are allowed only at those boundaries.
+          // Never treat a partial multi-file annual commit as settled.
+          if((state?.payrollSaved||releaseSettledFailure||singleUpdate)&&this.uncertainWrites>0&&this.pendingContentChecks.length===this.uncertainWrites){
             const checks=[...this.pendingContentChecks];
             evidence.confirm=async()=>{for(const check of checks)if(!await check())return false;return true;};
+            // A later save may reconcile the exact ciphertext of a final write.
+            // No new data mutation is sent until the old owner is safely released.
+            this.pendingRecovery={text:evidence.text,owner:evidence.owner,confirm:evidence.confirm,state};
           }
           if(this.writeUncertain||(this.writeAttempted&&!evidence.settled)){
             if(error instanceof Error){error.message+=' '+LOCK_RETAINED;
@@ -390,7 +423,7 @@ export class PayrollGraph {
         state.uncertain=false;evidence.settled=true;delete evidence.confirm;
       }
       evidence.owner={id:live.id,etag:live.etag,text:live.text};
-      await this.releaseOwner(evidence.owner);
+      await this.releaseOwner(evidence.owner,false,state);
       this.markReleased(state);
     }finally{this.writeLockBusy=false;}
   }
@@ -403,6 +436,13 @@ export class PayrollGraph {
   private encryptedReadCacheBytes=0;
   private encryptedReadPending=new Map<string,{epoch:number;promise:Promise<RemoteFile|null>}>();
   private readCacheEpoch=0;
+  // Only live, owned original reads can survive mutations of independent
+  // originals. No persistent path generations or cached PDF bodies.
+  private readonly originalReadGuards=new Set<{owner:WriteOwner;path:string[];invalid:boolean}>();
+  private originalMutationScope(parts:string[],name?:string):string[]|undefined {
+    if(!this.writeOwner||!parts.includes('originals'))return undefined;
+    return [...parts,...(name===undefined?[]:[name])].map(part=>part.toLowerCase());
+  }
   // Exact path observations for existing annual/income updates, scoped to the
   // live owner and current mutation epoch. No body or persistent state retained.
   private readonly updatePaths=new Map<string,{owner:WriteOwner;id:string;etag:string;size:number}>();
@@ -417,8 +457,12 @@ export class PayrollGraph {
   }
   // Per Graph session, bounded to avoid repeatedly failing the same conditional route.
   private readonly ordinaryReadPaths=new Set<string>();
-  private clearEncryptedReadCache():void {
+  private clearEncryptedReadCache(scope?:string[]):void {
     this.readCacheEpoch++;
+    for(const guard of this.originalReadGuards){
+      // Prefix overlap covers creation of the containing original folder.
+      if(!scope||guard.owner!==this.writeOwner||scope.slice(0,Math.min(scope.length,guard.path.length)).every((part,i)=>part===guard.path[i]))guard.invalid=true;
+    }
     this.updatePaths.clear();
     this.encryptedReadCache.clear();this.encryptedReadCacheBytes=0;
   }
@@ -454,11 +498,11 @@ export class PayrollGraph {
       completed=true;return result;
     }finally{observeGraphTransfer(transport,performance.now()-started,(init.method??'GET').toUpperCase(),status,completed,category);}
   }
-  private async request(path: string, init: RequestInit = {}, accept304=false,beforeSend?:()=>Promise<void>,lockControl=false,proof?:{uncertain:boolean}): Promise<Response> {
+  private async request(path: string, init: RequestInit = {}, accept304=false,beforeSend?:()=>Promise<void>,lockControl=false,proof?:{uncertain:boolean},originalScope?:string[],readBudget?:{remaining:number;renewed:boolean}): Promise<Response> {
     this.assertCurrent();
     const method=(init.method??'GET').toUpperCase();
     const readonly=method==='GET'||method==='HEAD';
-    if(!readonly&&!lockControl){this.requireWriteOwner();this.clearEncryptedReadCache();this.onMutation();}
+    if(!readonly&&!lockControl){this.requireWriteOwner();this.clearEncryptedReadCache(originalScope);this.onMutation();}
     let bearer:string;
     try{bearer=typeof this.token==='function'?await withinGraphDeadline(READ_TIMEOUT_MS,()=>typeof this.token==='function'?this.token():Promise.resolve(this.token)):this.token;}
     catch(error){if(readonly&&!(error instanceof MicrosoftSignInRequiredError)&&!(error instanceof MicrosoftTemporaryError))throw new GraphReadStageError('auth',error);throw error;}
@@ -475,6 +519,8 @@ export class PayrollGraph {
       const response=await this.fetchGraphResponse(graphUrl,{...init,headers,redirect:'error'},readonly?READ_TIMEOUT_MS:WRITE_TIMEOUT_MS,'graph-api',readCategory(path));this.assertCurrent();return response;
     };
     let retries=0,renewed=false;
+    const retryAvailable=()=>retries<READ_RETRIES&&(!readBudget||readBudget.remaining>0);
+    const consumeRetry=()=>{if(readBudget)readBudget.remaining--;retries++;observeGraphRetry();};
     for (;;) {
       let r:Response;
       try {r=await send();}
@@ -482,30 +528,30 @@ export class PayrollGraph {
         if(!readonly&&!lockControl&&this.writeOwner&&dispatched)this.markUncertain(proof);
         this.assertCurrent(); // A retired session is not a transient network failure.
         // GET/HEAD だけ、通信中断にも限定回数のバックオフを適用。
-        if(readonly&&dispatched&&retries<READ_RETRIES){
+        if(readonly&&dispatched&&retryAvailable()){
           // A browser may reject a conditional cross-origin reply (including 304).
           // Try an ordinary GET inside the existing retry budget, never stale ciphertext.
           if(conditional&&error instanceof TypeError){conditional=false;conditionalFailed=true;}
-          observeGraphRetry();await pause(350*2**retries++);continue;
+          const delay=350*2**retries;consumeRetry();await pause(delay);continue;
         }
         if(readonly&&dispatched)throw new GraphReadStageError('transport',error);
         throw error;
       }
-      if(r.status===401&&this.unauthorized&&!renewed){
+      if(r.status===401&&this.unauthorized&&!renewed&&(!readBudget||!readBudget.renewed)){
         this.unauthorized.invalidate();
         if(readonly){
           // 期限切れ認証は別系統の一回限りの再取得。書き込みは再送しない。
-          observeGraphRetry();renewed=true;
+          observeGraphRetry();renewed=true;if(readBudget)readBudget.renewed=true;
           try{bearer=await withinGraphDeadline(READ_TIMEOUT_MS,()=>this.unauthorized!.refresh());}catch(error){if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError)throw error;throw new GraphReadStageError('auth',error);}
           this.assertCurrent();
           continue;
         }
       }
-      if(readonly&&TEMPORARY_READ_STATUSES.has(r.status)&&retries<READ_RETRIES){
+      if(readonly&&TEMPORARY_READ_STATUSES.has(r.status)&&retryAvailable()){
         const delay=retryWaitMs(r,retries);
         if(delay!==null){
           try{await r.body?.cancel();}catch{/* レスポンス本体を診断に使わない */}
-          observeGraphRetry();retries++;await pause(delay);continue;
+          consumeRetry();await pause(delay);continue;
         }
       }
       // HTTP 304 is allowed only by an explicitly conditional, read-only caller.
@@ -571,13 +617,15 @@ export class PayrollGraph {
   private async readMetadata<T>(path:string,stage:string):Promise<T>;
   private async readMetadata<T>(path:string,stage:string,etag:string):Promise<T|null>;
   private async readMetadata<T>(path:string,stage:string,etag?:string):Promise<T|null> {
+    // One shared retry budget for transport and malformed JSON in this lookup.
+    const budget={remaining:READ_RETRIES,renewed:false};
     for(let attempt=1;attempt<=3;attempt++) {
       let response:Response;
       try {
         response=await this.request(path,{
           method:'GET',cache:'no-store',headers:{'Accept':'application/json',
             ...(etag?{'If-None-Match':etag}:{})},
-        },Boolean(etag));
+        },Boolean(etag),undefined,false,undefined,undefined,budget);
         this.assertCurrent();
         if(response.status===304)return null;
       }catch(error){
@@ -602,7 +650,7 @@ export class PayrollGraph {
         return parsed as T;
       }catch(error){
         if(!(error instanceof SyntaxError))throw error;
-        if(attempt<3){observeGraphRetry();await new Promise<void>(resolve=>setTimeout(resolve,150*attempt));continue;}
+        if(budget.remaining>0){budget.remaining--;observeGraphRetry();await pause(150*attempt);continue;}
         const actualBytes=new TextEncoder().encode(body).byteLength;
         const declaredBytes=contentLength!==null&&/^\d+$/.test(contentLength)?Number(contentLength):null;
         const encoding=response.headers.get('content-encoding');
@@ -690,7 +738,7 @@ export class PayrollGraph {
           item=await (await this.request(`/me/drive/items/${encodeURIComponent(parent)}/children`,{
             method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({name,folder:{},'@microsoft.graph.conflictBehavior':'fail'}),
-          })).json() as Item;
+          },false,undefined,false,undefined,this.originalMutationScope(parts))).json() as Item;
         }catch(collision) {
           if(!isCollision(collision))throw collision;
           item=reserved
@@ -753,6 +801,18 @@ export class PayrollGraph {
   async read(parts: string[], name: string, limit: number, directChild=false): Promise<RemoteFile|null> {
     this.assertCurrent();
     if(!/^[A-Za-z0-9_.-]{1,100}$/.test(name))throw new Error('ファイル名が不正です。');
+    const scope=this.originalMutationScope(parts,name);
+    if(scope&&this.writeOwner){
+      const guard={owner:this.writeOwner,path:scope,invalid:false};
+      const stale=()=>guard.invalid||guard.owner!==this.writeOwner;
+      this.originalReadGuards.add(guard);
+      try{
+        const result=await this.readEncryptedUnshared(parts,name,limit,directChild,undefined,stale);
+        this.assertCurrent();
+        if(stale())throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
+        return result?{...result}:null;
+      }finally{this.originalReadGuards.delete(guard);}
+    }
     const pendingKey=JSON.stringify([parts,name,limit,directChild]);
     const running=this.encryptedReadPending.get(pendingKey);
     if(running?.epoch===this.readCacheEpoch){
@@ -786,7 +846,7 @@ export class PayrollGraph {
     if(epoch!==this.readCacheEpoch)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
     return result;
   }
-  private async readEncryptedUnshared(parts:string[],name:string,limit:number,directChild=false,verified?:VerifiedFileVersion):Promise<RemoteFile|null|undefined> {
+  private async readEncryptedUnshared(parts:string[],name:string,limit:number,directChild=false,verified?:VerifiedFileVersion,originalStale?:()=>boolean):Promise<RemoteFile|null|undefined> {
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('ファイル名が不正です。');
     const owner=this.writeOwner;
     this.updatePaths.delete(JSON.stringify([...parts,name]));
@@ -796,6 +856,7 @@ export class PayrollGraph {
     const cacheKey=JSON.stringify([parent,...suffix,name]);
     const cached=this.encryptedReadCache.get(cacheKey);
     const startEpoch=this.readCacheEpoch;
+    const stale=originalStale??(()=>this.readCacheEpoch!==startEpoch);
     const metadataPath=`/me/drive/items/${encodeURIComponent(parent)}:/${relative}`;
     let item:Item|null;
     try {
@@ -811,21 +872,21 @@ export class PayrollGraph {
     }
     this.assertCurrent();
     if(item===null){
-      if(!cached||this.readCacheEpoch!==startEpoch||this.encryptedReadCache.get(cacheKey)!==cached)
+      if(!cached||stale()||this.encryptedReadCache.get(cacheKey)!==cached)
         throw new GraphDiagnosticError('graph-version','読み込み中に保存先の状態が変更されました。再読み込みしてください。');
       this.encryptedReadCache.delete(cacheKey);this.encryptedReadCache.set(cacheKey,cached);
       return {...cached.file};
     }
     if(verified&&item.id&&item.eTag&&item.id===verified.id&&item.eTag===verified.etag&&
        Number.isSafeInteger(item.size)&&item.size!>0&&item.size!<=limit&&item.size===verified.size){
-      if(this.readCacheEpoch!==startEpoch)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
+      if(stale())throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
       if(owner===this.writeOwner&&!item.folder)this.rememberUpdatePath(parts,name,verified,directChild);
       return undefined;
     }
     if(!verified&&cached&&name!==PAYROLL_WRITE_LOCK_NAME&&!parts.includes('originals')&&
        item.id===cached.file.id&&item.eTag===cached.file.etag&&Number.isSafeInteger(item.size)&&
        item.size!>0&&item.size!<=limit&&item.size===cached.file.size&&item.size===cached.bytes){
-      if(this.readCacheEpoch!==startEpoch||this.encryptedReadCache.get(cacheKey)!==cached)
+      if(stale()||this.encryptedReadCache.get(cacheKey)!==cached)
         throw new GraphDiagnosticError('graph-version','読み込み中に保存先の状態が変更されました。再読み込みしてください。');
       this.encryptedReadCache.delete(cacheKey);this.encryptedReadCache.set(cacheKey,cached);
       if(owner===this.writeOwner&&!item.folder)this.rememberUpdatePath(parts,name,cached.file,directChild);
@@ -844,7 +905,7 @@ export class PayrollGraph {
       // HTMLのエラーページを成功レスポンスとして読み込む等の取り違えを検出する。
       if (item.size !== undefined && item.size !== byteLength)
         throw new GraphDiagnosticError('download-size-mismatch',`OneDriveのファイルサイズが一致しません (メタデータ ${item.size}バイト、取得 ${byteLength}バイト)。クラウドは変更していません。`);
-      if(this.readCacheEpoch!==startEpoch)
+      if(stale())
         throw new GraphDiagnosticError('graph-version','読み込み中に保管庫の保存操作が始まりました。再読み込みしてください。');
       // Bind the downloaded bytes to the same item/version at the requested path.
       // A size match alone is not proof: two versions can have identical lengths.
@@ -852,7 +913,7 @@ export class PayrollGraph {
       this.assertCurrent();
       if(latest.id!==item.id||latest.eTag!==item.eTag||latest.size!==item.size)
         throw new GraphDiagnosticError('graph-version','暗号ファイルの取得中に保存先の世代が変更されました。再読み込みしてください。');
-      if(this.readCacheEpoch!==startEpoch)
+      if(stale())
         throw new GraphDiagnosticError('graph-version','読み込み中に保管庫の保存操作が始まりました。再読み込みしてください。');
       const file={id:item.id!,etag:item.eTag!,text,size:item.size};
       // Profile, annual and income ciphertext only. Never cache encrypted PDFs.
@@ -1020,7 +1081,7 @@ export class PayrollGraph {
     try{expected=await digest(text);}catch{return false;}
     const check=async()=>{
       try{
-        this.clearEncryptedReadCache();
+        this.clearEncryptedReadCache(!prior?this.originalMutationScope(parts,name):undefined);
         const current=await this.read(parts,name,limit);
         return Boolean(current&&current.id&&current.etag&&current.size===size&&
           (!prior||(current.id===prior.id&&current.etag!==prior.etag))&&await digest(current.text)===expected);
@@ -1032,12 +1093,13 @@ export class PayrollGraph {
     this.pendingContentChecks.push(check);
     return false;
   }
-  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true): Promise<NewWriteReceipt|undefined> {
+  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true,singleFinalUpdate=false): Promise<NewWriteReceipt|undefined> {
     this.assertCurrent();
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('クラウドファイル名が不正です。');
     const bytes = new TextEncoder().encode(text);
     if (!bytes.length || bytes.length > limit) throw new Error('暗号化ファイルのサイズが不正です。');
     progress?.(0,bytes.length);
+    const originalScope=!prior?this.originalMutationScope(parts,name):undefined;
     const observed=this.updatePaths.get(JSON.stringify([...parts,name]));
     const existingPath=prior&&this.writeOwner&&observed&&observed.owner===this.writeOwner&&
       observed.id===prior.id&&observed.etag===prior.etag&&observed.size===prior.size;
@@ -1060,7 +1122,7 @@ export class PayrollGraph {
       const path = `/me/drive/items/${encodeURIComponent(parent!)}:/${encodeURIComponent(name)}:/content?@microsoft.graph.conflictBehavior=fail`;
       const response = await this.request(path,{
         method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:bytes,
-      },false,undefined,false,proof);
+      },false,undefined,false,proof,originalScope);
       responseReceived=true;
       const created = await response.json() as Item;
       this.assertCurrent();
@@ -1076,10 +1138,14 @@ export class PayrollGraph {
       } finally {
         // A new-file PUT can also overlap a pending GET; the final boundary
         // must invalidate even when the Graph reply is lost or malformed.
-        this.clearEncryptedReadCache();
+        this.clearEncryptedReadCache(originalScope);
         this.onMutation();
       }
     }
+    // Only existing-file updates explicitly designated as the final business
+    // write may use this narrower recovery boundary. Folder creation or any
+    // earlier accepted mutation disqualifies it.
+    const singleUpdate=Boolean(singleFinalUpdate&&prior&&freshCiphertext&&this.writeOwner&&this.writeSerial===0&&!this.writeUncertain);
     // An upload-session PUT goes directly to a signed URL, bypassing request().
     // request() invalidates at session creation; the *completion* boundary must
     // invalidate again so overlapping GETs cannot publish pre-upload ciphertext.
@@ -1094,7 +1160,7 @@ export class PayrollGraph {
     const sessionResponse=await this.request(path,{
       method:'POST',headers:{'Content-Type':'application/json',...(prior?{'If-Match':prior.etag}:{})},
       body:JSON.stringify({item:{'@microsoft.graph.conflictBehavior':prior?'replace':'fail'}}),
-    });
+    },false,undefined,false,undefined,originalScope);
     sessionAccepted=true;
     const session=await sessionResponse.json() as {uploadUrl?:string};
     this.assertCurrent();
@@ -1118,24 +1184,32 @@ export class PayrollGraph {
         if(response.status!==200&&response.status!==201)throw new Error('OneDriveが保存完了を返しませんでした。');
         const item=await response.json() as Item;
         this.assertCurrent();
-        if(!item.id || item.size !== bytes.length)throw new Error('OneDriveの保存IDまたはサイズが一致しません。');
+        if(!item.id || item.size !== bytes.length||(singleUpdate&&item.id!==prior?.id))throw new Error('OneDriveの保存IDまたはサイズが一致しません。');
         createdReceipt=receipt(item,response.status);
       }
       chunkDispatched=false;finalDispatched=false;
       progress?.(end,bytes.length);
     }
+    if(singleUpdate&&this.writeSerial===1){this.singleUpdateSerial=1;await this.markUploadCheckpoint();}
     return createdReceipt;
     } catch(error) {
       // An explicitly rejected session creation has not sent any content.
       // Accepted/abandoned sessions without a final reply remain protected.
       if(this.writeOwner&&sessionAccepted&&(!(error instanceof GraphError)||!rejectedWriteStatus(error.status)))this.markUncertain(proof);
-      if(freshCiphertext&&finalDispatched&&chunkDispatched&&await this.confirmLostContent(parts,name,text,prior,limit,proof)){progress?.(bytes.length,bytes.length);return;}
+      if(freshCiphertext&&finalDispatched&&chunkDispatched){
+        const confirmed=await this.confirmLostContent(parts,name,text,prior,limit,proof);
+        if(singleUpdate&&this.writeSerial===1){
+          this.singleUpdateSerial=1;
+          if(confirmed)await this.markUploadCheckpoint();
+        }
+        if(confirmed){progress?.(bytes.length,bytes.length);return;}
+      }
       throw error;
     } finally {
       // Both success and failure invalidate all encrypted bodies and pending GETs.
       // Keep this after the final signed PUT (or its failure), never only after
       // the createUploadSession POST. onMutation also drops navigation snapshots.
-      this.clearEncryptedReadCache();
+      this.clearEncryptedReadCache(originalScope);
       this.onMutation();
     }
   }

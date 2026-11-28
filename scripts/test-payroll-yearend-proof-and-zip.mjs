@@ -47,7 +47,7 @@ const sandbox={crypto:webcrypto,Blob,TextEncoder,TextDecoder,Uint8Array,Map,Set,
  cloudVault:async()=>({yearEndAccess:async()=>changeGeneration&&++generationCalls>1?{...access,path:[...root,'changed']}:access}),
  encryptJson:async(_,value)=>JSON.stringify(value),decryptJson:async(_,text)=>JSON.parse(text),
  encryptBytes:async()=>'',decryptBytes:async()=>new Uint8Array(),isCollision:e=>/collision/.test(e.message)};
-const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,randomPersonId,randomDocumentId,emptyYear})',sandbox);
+const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,bonusEstimatePreview,parseYen})',sandbox);
 const id=api.randomPersonId(),yearId=api.randomDocumentId(),timestamp='2026-11-20T00:00:00Z';
 const indexPath=root,profilePath=[...root,'persons',id],yearPath=[...profilePath,'years'];
 put(indexPath,'index.enc',{format:'payroll-year-end-index-v1',persons:[{id,state:'active',createdAt:timestamp,updatedAt:timestamp}]});
@@ -85,6 +85,78 @@ collision=true;
 await assert.rejects(repo.saveYearMemo(id,2026,'memo-two','memo-one'),/ETag collision/);
 assert.equal(calls.yearWrites,1,'annual ETag conflict blocks save');
 console.log('PASS: changed active index, year reference, vault generation, annual ETag all fail closed');
+
+// Exercise real UI render/save/snapshot handlers against the actual repository.
+// No remote account: both devices use the same synthetic annual-file Graph fixture.
+const ui=read('src/year-end-assist.ts');
+const section=(a,b)=>{const start=ui.indexOf(a),end=ui.indexOf(b,start+1);assert.ok(start>=0&&end>start,a);return ui.slice(start,end);};
+const documentApply=section('  const forecastSnapshot=forecastDirty?captureForecastInput():null;', '  if(result.data.documents.length)uploadAccordion.open=');
+const functions=section('function clearMemoConflict()', 'const yen=')+
+ section('function markForecastDirty()', 'function clearDrafts()')+
+ section('function renderYear()', '/** 支給日の暦年')+
+ section('function forecastSelection()', 'function openBlobPdf(')+
+ section(" memoInput.addEventListener('input'", " window.addEventListener('beforeunload'")+
+ 'function applyDocumentResult(result){const additions=[],updates=[],excluded=[];'+documentApply+'}';
+const node=(value='')=>({value,hidden:false,disabled:false,textContent:'',dataset:{},handlers:{},querySelector(){return null;},addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(){}});
+function makeEditor(loaded){
+ const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+ const memoInput=node(),memoButton=node(),memoState=node(),memoReview=node(),memoConflictPanel=node(),memoLatest=node(),bonusMonthInput=node(),bonusValueInput=node(),commit=node();
+ const ctx={...api,repo,$,data:loaded,selected:id,activeYear:2026,forecastBaseline:null,forecastDirty:false,bonusDirty:false,memoDirty:false,memoKey:'',memoBaseline:'',memoConflict:null,
+  memoInput,memoButton,memoState,memoReview,memoConflictPanel,memoLatest,bonusMonthInput,bonusValueInput,commit,bonusClearedMonth:'',bonusLastMonth:'',busy:false,saveRecoveryRequired:null,
+  yearContent:node(),uploadContext:'',uploadAccordion:node(),forecastError:node(),bonusError:node(),zipDownload:node(),pendingDeletions:new Map(),methodChoices:{querySelector:()=>null},
+  fields:[],estimateMonths:{querySelectorAll:()=>ctx.fields},selectedMethod:()=> 'manual',setLocalError(n,v=''){n.textContent=v;},renderTaxableBreakdown(){},updateForecastSaveState(){},updateDrafts(){},
+  renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));},
+  validateForecastEditor:()=>true,salaryUpdateRequested:()=>ctx.forecastDirty,displayDate:v=>v,yen:String,captureOperationAuthorization:()=>()=>ctx.authorized,authorized:true,
+  action(_description,fn){ctx.pending=fn();},window:{addEventListener(){}},people:[],fileQueue:[],savedEdits:new Map(),pendingGroupExpanded:false,activeDraft:null,activeSavedId:null,uiPdf:node(),showSkippedResult(){}};
+ runInNewContext(strip(functions)+'\nObject.assign(globalThis,{renderYear,saveForecast,applyDocumentResult,markForecastDirty,markBonusDirty,clearMemoConflict,updateMemoControls});renderYear();',ctx);
+ return ctx;
+}
+const estimate=(month,amount)=>({month,amount,method:'manual',references:[],updatedAt:timestamp});
+const initial=()=>({...api.emptyYear(id,2026),estimates:[estimate('2026-11',250000),estimate('2026-12',250000)],bonusEstimates:[estimate('2026-12',100000)],memo:'initial synthetic note'});
+const annualName=yearId+'.enc';
+for(const refresh of ['memo','documents']){
+ put(yearPath,annualName,initial());const editor=makeEditor(await repo.year(id,2026));
+ const baseline=editor.forecastBaseline;
+ editor.fields[1].value='260000';editor.fields[1].dataset.userEdited='true';editor.markForecastDirty();
+ editor.bonusMonthInput.value='2026-12';editor.bonusValueInput.value='120000';editor.markBonusDirty();
+ // Other device updates both saved forecasts before the first device saves something else.
+ const remote={...initial(),estimates:[estimate('2026-11',280000),estimate('2026-12',250000)],bonusEstimates:[estimate('2026-12',130000)]};
+ put(yearPath,annualName,remote);
+ if(refresh==='memo'){
+  editor.memoInput.value='edited synthetic note';editor.memoInput.handlers.input();editor.memoButton.handlers.click();await editor.pending;
+ }else editor.applyDocumentResult({data:await repo.year(id,2026),yearFiles:{'2026':yearId}});
+ assert.equal(editor.forecastBaseline,baseline,'other save must retain the original forecast baseline');
+ assert.equal(editor.fields[0].value,'250000');assert.equal(editor.fields[1].value,'260000');assert.equal(editor.bonusValueInput.value,'120000');
+ const writes=calls.yearWrites;editor.saveForecast();await assert.rejects(editor.pending,/別の画面で見込みが変更/);
+ assert.equal(calls.yearWrites,writes,'conflicting UI save must not write the annual file');
+ const actual=await repo.year(id,2026);assert.equal(actual.estimates[0].amount,280000);assert.equal(actual.estimates[1].amount,250000);assert.equal(actual.bonusEstimates[0].amount,130000);
+ assert.equal(editor.fields[1].value,'260000','rejected save preserves input');
+}
+// Bonus-only removal (including the cleared month/last month) survives a memo save.
+put(yearPath,annualName,initial());const bonusEditor=makeEditor(await repo.year(id,2026));
+bonusEditor.bonusClearedMonth='2026-12';bonusEditor.bonusLastMonth='';bonusEditor.markBonusDirty();
+bonusEditor.memoInput.value='new note';bonusEditor.memoInput.handlers.input();bonusEditor.memoButton.handlers.click();await bonusEditor.pending;
+assert.equal(bonusEditor.bonusClearedMonth,'2026-12');assert.equal(bonusEditor.bonusLastMonth,'');
+bonusEditor.saveForecast();await bonusEditor.pending;assert.equal((await repo.year(id,2026)).bonusEstimates.length,0);
+assert.equal(bonusEditor.forecastBaseline,bonusEditor.data,'successful forecast save establishes a new baseline');
+// A memo conflict must show the saved text without changing the draft or writing.
+put(yearPath,annualName,initial());const memoEditor=makeEditor(await repo.year(id,2026));
+memoEditor.memoInput.value='my synthetic draft';memoEditor.memoInput.handlers.input();
+const latest='latest synthetic note <b>literal</b>';
+put(yearPath,annualName,{...initial(),memo:latest});const beforeConflict=calls.yearWrites;
+memoEditor.memoButton.handlers.click();await assert.rejects(memoEditor.pending,e=>{
+ assert.ok(e instanceof api.YearMemoConflictError);assert.equal(e.latestMemo,latest);assert.ok(!e.message.includes(latest));assert.ok(!JSON.stringify(e).includes(latest));return true;
+});
+assert.equal(memoEditor.memoLatest.value,latest);assert.equal(memoEditor.memoConflictPanel.hidden,false);assert.equal(memoEditor.memoInput.value,'my synthetic draft');assert.equal(memoEditor.memoButton.disabled,true);assert.equal(calls.yearWrites,beforeConflict);
+memoEditor.memoReview.handlers.click();assert.equal(memoEditor.memoBaseline,latest);assert.equal(memoEditor.memoConflictPanel.hidden,true);assert.equal(memoEditor.memoLatest.value,'');assert.equal(memoEditor.memoInput.value,'my synthetic draft');assert.equal(calls.yearWrites,beforeConflict);
+// A second remote update between review and explicit Save is another conflict.
+put(yearPath,annualName,{...initial(),memo:'second synthetic note'});memoEditor.memoButton.handlers.click();await assert.rejects(memoEditor.pending,/別の端末で年別メモが更新/);
+assert.equal(memoEditor.memoLatest.value,'second synthetic note');assert.equal(calls.yearWrites,beforeConflict);
+memoEditor.memoReview.handlers.click();memoEditor.memoButton.handlers.click();await memoEditor.pending;
+assert.equal((await repo.year(id,2026)).memo,'my synthetic draft');assert.equal(calls.yearWrites,beforeConflict+1);
+assert.equal(memoEditor.memoConflictPanel.hidden,true);assert.equal(memoEditor.memoLatest.value,'');
+console.log('PASS: actual editor/Repository conflict after memo or document refresh, bonus removal, repeated memo review without automatic write');
+
 // Extract the real worker body and run it with deterministic synthetic PDFs.
 const main=read('src/main.ts');
 const start=main.indexOf('    const originals = new Array<SavedPayrollRecord>(side.length);');

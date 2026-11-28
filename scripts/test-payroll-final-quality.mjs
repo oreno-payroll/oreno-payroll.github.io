@@ -15,10 +15,10 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  const nodes=new Map();const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const memoInput=node(),memoButton=node(),uiPdf=node(),yearSelect=node(),backDirectory=node(),yearRetry=node(),yearError=node(),radio=node();
  let fail=true,rendered=0,nameReads=0;
- const ctx={noticeReason,$ ,memoInput,memoButton,uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
+ const ctx={noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
   showYearPlaceholders(){yearError.hidden=true;yearRetry.hidden=true;},renderYear(){rendered++;},updateDrafts(){},say(){},
   repo:{async yearWithOtherYearNames(){if(fail)throw new Error('synthetic failure');return {data:{memo:'fixture',documents:[]},otherYearNames:async()=>{nameReads++;return [];}};}}};
- execute(section(year,'function updateYearControls()','const reviewForm=')+section(year,'async function loadYear()','function renderYear()'),ctx,'globalThis.load=loadYear;globalThis.sync=updateYearControls;');
+ execute(section(year,'function updateMemoControls()','function showMemoConflict(')+section(year,'function updateYearControls()','const reviewForm=')+section(year,'async function loadYear()','function renderYear()'),ctx,'globalThis.load=loadYear;globalThis.sync=updateYearControls;');
  await assert.rejects(ctx.load(),/synthetic failure/);
  assert.equal(ctx.data,null);assert.equal(rendered,0);assert.equal(ctx.yearContent.dataset.loading,'false');assert.equal(yearRetry.hidden,false);assert.equal(yearRetry.disabled,false);assert.equal(yearError.hidden,false);
  for(const el of [memoInput,memoButton,uiPdf,radio,$('yea-mobile-file-picker')])assert.equal(el.disabled,true);

@@ -1,4 +1,4 @@
-import {noticeReason,type NoticeCode,type NoticeReason} from './ui/notificationHistory';
+import {noticeReason,recordNotification,type NoticeCode,type NoticeReason} from './ui/notificationHistory';
 import {createDraftReviewConsent,yearEndReviewRows,renderReviewConfirmation} from './ui/payrollReview';
 import {confirmOperation,type OperationDialogRequest} from './ui/operationDialog';
 import {captureOperationAuthorization} from './cloud/auth';
@@ -99,13 +99,14 @@ const saveRecovery=$<HTMLElement>('yea-save-recovery');
 const saveRecoveryStatus=$<HTMLElement>('yea-save-recovery-status');
 const saveRecheck=$<HTMLButtonElement>('yea-save-recheck');
 let saveRecoveryRequired:PayrollWriteState|null=null;
+let documentSaveError="";
 function resetSaveRecovery(){
- saveRecoveryRequired=null;
- saveRecovery.hidden=true;saveRecoveryStatus.textContent='';saveResult.hidden=true;saveResult.replaceChildren();
+ saveRecoveryRequired=null;documentSaveError="";
+ saveRecovery.hidden=true;saveRecoveryStatus.textContent='';saveRecoveryStatus.setAttribute('role','status');saveResult.hidden=true;saveResult.replaceChildren();
 }
 function resetSaveRecoveryStateAfterSuccess(){
- saveRecoveryRequired=null;
- saveRecovery.hidden=true;saveRecoveryStatus.textContent='';
+ saveRecoveryRequired=null;documentSaveError="";
+ saveRecovery.hidden=true;saveRecoveryStatus.textContent='';saveRecoveryStatus.setAttribute('role','status');
 }
 function showSkippedResult(savedCount:number,updatedCount:number,excluded:Array<{name:string;reason:string}>){
  saveResult.replaceChildren();
@@ -144,7 +145,7 @@ let recoveryNoticeTarget:object|undefined;
 function say(message:string,kind:Exclude<AppStatusKind,'loading'>='info',reason?:NoticeReason){if(message)appStatus.show(kind,message,false,{reason});else appStatus.clear();}
 function showBusy(message:string,scope?:ReturnType<typeof appStatus.begin>){appStatus.show('loading',`${message}…`,false,{scope});}
 function el<K extends keyof HTMLElementTagNameMap>(tag:K,klass='',label=''):HTMLElementTagNameMap[K]{const node=document.createElement(tag);if(klass)node.className=klass;if(label)node.textContent=label;return node;}
-function setLocalError(node:HTMLElement,message=''){node.hidden=!message;node.textContent=message;}
+function setLocalError(node:HTMLElement,message=''){node.hidden=!message;node.textContent=message;if(message)node.setAttribute('role','alert');else node.removeAttribute('role');}
 function proposedForecastChanged():boolean{
  if(!data)return false;
  if(data.noPaymentMonths.length)return true;
@@ -293,14 +294,31 @@ function restoreForecastInput(snapshot:ForecastInputSnapshot){
  }
  forecastDirty=true;updateForecastSaveState();
 }
-function clearDrafts(){fileQueue=[];activeDraft=null;activeSavedId=null;savedEdits.clear();pendingDeletions.clear();pendingGroupExpanded=false;drafts.replaceChildren();uiPdf.value='';updateDrafts();}
+function clearDrafts(){documentSaveError="";fileQueue=[];activeDraft=null;activeSavedId=null;savedEdits.clear();pendingDeletions.clear();pendingGroupExpanded=false;drafts.replaceChildren();uiPdf.value='';updateDrafts();}
 function pendingEdits(){return Boolean(fileQueue.length||pendingDeletions.size)||[...savedEdits].some(([id,edit])=>{const original=data?.documents.find(r=>r.id===id);return Boolean(original&&isChanged(original,edit));});}
-async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,code:NoticeCode='yearEnd',target?:object|string){
+async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,code:NoticeCode='yearEnd',target?:object|string,modalStatus?:HTMLElement){
  if(busy)return;
- busy=true;const authorized=captureOperationAuthorization(),scope=appStatus.begin(code,target);showBusy(description,scope);updateDirectoryControls();updateYearControls();updateForecastSaveState();updateBonusSaveState();
+ busy=true;const authorized=captureOperationAuthorization(),scope=appStatus.begin(code,target);
+ if(modalStatus){
+  appStatus.clear();modalStatus.textContent=`${description}中…`;modalStatus.setAttribute('role','status');modalStatus.dataset.state='loading';
+ }else showBusy(description,scope);
+ updateDirectoryControls();updateYearControls();updateForecastSaveState();updateBonusSaveState();
  let failed=false;
  try{await fn();}
- catch(err){failed=true;if(authorized())appStatus.show('error',`失敗：${err instanceof Error?err.message:'通信または処理エラー'}`,false,{scope,reason:noticeReason(err)});}
+ catch(err){
+  failed=true;
+  if(authorized()){
+   const message=`失敗：${err instanceof Error?err.message:'通信または処理エラー'}`;
+   if(modalStatus){
+    const reason=noticeReason(err),uncertain=reason==='unknown';
+    if(uncertain){peopleStale=true;peopleFreshness.hidden=false;peopleFreshness.textContent='登録結果を確認するため、最新データを確認してください。';}
+    modalStatus.textContent=`${message}。${uncertain?'閉じて最新データを確認してください。':'入力内容は保持しています。登録結果が不明な場合は最新データを確認してから再試行してください。'}`;
+    modalStatus.setAttribute('role','alert');modalStatus.dataset.state='error';recordNotification(code,'error',reason);
+   }else appStatus.show('error',message,false,{scope,reason:noticeReason(err)});
+  }else if(modalStatus){
+   modalStatus.textContent='認証状態が変更されました。閉じて接続状態を確認してください。';modalStatus.setAttribute('role','alert');modalStatus.dataset.state='error';
+  }
+ }
  finally{
   busy=false;if(!failed&&authorized()){if(_showSuccess)appStatus.show('success',`${description.replace(/を保存中$/,'の保存').replace(/を削除中$/,'の削除')}が完了しました`,false,{scope});else appStatus.clear(scope);}
   if(failed&&!selected)directory.hidden=false;
@@ -720,15 +738,18 @@ function updateSaveState(){
  const unreviewed=ready.filter(item=>requiresAmountApproval(item.draft!)).length+updates.filter(r=>requiresAmountApproval(savedEdits.get(r.id)!.draft)).length;
  renderAmountReview();
  saveAll.disabled=busy||Boolean(saveRecoveryRequired)||!selected||!data||pending||errors||blocked||unreviewed>0||(ready.length===0&&updates.length===0&&pendingDeletions.size===0);
- saveAll.textContent=savingDocuments?'保存中…':'すべて保存';
+ saveAll.hidden=Boolean(saveRecoveryRequired);
+ saveAll.setAttribute('aria-busy',String(savingDocuments));
  saveRecheck.disabled=busy;
- $('yea-upload-progress').textContent=savingDocuments?'保存中…':
+ const progress=$('yea-upload-progress');
+ progress.hidden=savingDocuments||Boolean(saveRecoveryRequired);
+ progress.setAttribute('role',documentSaveError?'alert':'status');
+ progress.textContent=savingDocuments||saveRecoveryRequired?'':documentSaveError||(
   !ready.length&&!updates.length&&!pendingDeletions.size&&!errors&&!pending&&!duplicates?'':pending?'PDFを読み取り中…':
   errors?'読み取れないPDFを確認して一覧から外してください。':invalid?`${invalid.draft.targetMonth||'対象年月未入力'} ${invalid.draft.kind==='bonus'?'賞与':'給与'}：${invalid.reason}`:
-  saveRecoveryRequired?'前回の保存が未完了です。OneDriveの状態を確認してください。':
   unreviewed?`${unreviewed}件の検算結果を原本と照合してください。`:
   !ready.length&&!updates.length&&duplicates?`重複${duplicates}件は保存対象外です。`:
-  `新規${ready.length}件・変更${updates.length}件・削除${pendingDeletions.size}件${duplicates?`・重複除外${duplicates}件`:''}`;
+  `新規${ready.length}件・変更${updates.length}件・削除${pendingDeletions.size}件${duplicates?`・重複除外${duplicates}件`:''}`);
 }
 /** When the primary queued copy is removed, the next identical file is no longer a duplicate.
  * Reparse it instead of leaving every remaining copy permanently excluded. */
@@ -855,7 +876,7 @@ function updateDrafts(preserveReview=false){
   const remove=el('button','file-list__remove');remove.type='button';
   remove.title='一覧から削除';remove.setAttribute('aria-label',`${item.file.name} を一覧から削除`);
   remove.disabled=busy;remove.append(uploadIcon('close'));
-  remove.addEventListener('click',()=>{if(busy)return;fileQueue=fileQueue.filter(x=>x!==item);promoteRemainingDuplicate(item);});
+  remove.addEventListener('click',()=>{if(busy)return;documentSaveError="";fileQueue=fileQueue.filter(x=>x!==item);promoteRemainingDuplicate(item);});
   li.append(choose,remove);orderedItems.push({month:item.draft?.targetMonth??'',date:item.draft?.paymentDate??'',node:li});
  }
  // List rows match the standard PDF importer. Sorting is chronological, not grouping:
@@ -880,7 +901,7 @@ function updateDrafts(preserveReview=false){
   info.append(name,meta,state);
   const undo=el('button','btn btn--ghost btn--small yea-undo-delete','元に戻す');
   undo.type='button';undo.disabled=busy;undo.setAttribute('aria-label',`${filename} の削除を取り消す`);
-  undo.addEventListener('click',()=>{if(busy)return;pendingDeletions.delete(record.id);if(!pendingDeletions.size)pendingGroupExpanded=false;updateDrafts();});
+  undo.addEventListener('click',()=>{if(busy)return;documentSaveError="";pendingDeletions.delete(record.id);if(!pendingDeletions.size)pendingGroupExpanded=false;updateDrafts();});
   li.append(icon,info,undo);
   return li;
  };
@@ -959,17 +980,17 @@ async function saveAllDocuments(){
  // Snapshot approved values before the first await. Repository validation and cloud writes must see the same values.
  const approvedUpdates=updates.map(record=>({documentId:record.id,expectedRevision:record.revision,draft:structuredClone(savedEdits.get(record.id)!.draft)}));
  const approvedAdditions=additions.map(item=>({file:item.file,draft:structuredClone(item.draft!)}));
- saveResult.hidden=true;saveResult.replaceChildren();
+ documentSaveError="";saveResult.hidden=true;saveResult.replaceChildren();
  const writeState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
  const noticeTarget={},noticeScope=appStatus.begin('ye-document-save',noticeTarget);
- busy=true;savingDocuments=true;showBusy('明細を保存中',noticeScope);updateYearControls();updateSaveState();
+ busy=true;savingDocuments=true;showBusy('保存中',noticeScope);updateYearControls();updateSaveState();
  try{
   // Paint the busy state before repository access and local PDF work.
   await new Promise<void>(resolve=>{const timer=setTimeout(resolve,100);requestAnimationFrame(()=>{clearTimeout(timer);setTimeout(resolve,0);});});
   if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。');
   const result=await repo.saveDocumentsBatch(id,year,
    approvedUpdates,approvedAdditions,acknowledged,
-   (done,total)=>{if(authorized())showBusy(`明細を保存中（原本${done}/${total}件を照合済み）`,noticeScope);},deletions,writeState);
+   (done,total)=>{if(authorized())showBusy(`保存中（原本${done}/${total}件を照合済み）`,noticeScope);},deletions,writeState);
   if(selected!==id||activeYear!==year||!authorized())throw new Error('保存中に従業員または年が変更されました。');
   const forecastSnapshot=forecastDirty?captureForecastInput():null;
   const bonusSnapshot=bonusDirty?captureBonusInput():null;
@@ -990,9 +1011,14 @@ async function saveAllDocuments(){
   uploadAccordion.open=true;
   saveRecoveryRequired=(writeState.attempted||writeState.uncertain||writeState.completed||writeState.lock==='held'||writeState.lock==='unknown')?writeState:null;
   saveRecovery.hidden=!saveRecoveryRequired;
-  saveRecoveryStatus.textContent=!saveRecoveryRequired?'':writeState.completed?'明細の保存は完了しましたが、終了処理を確認できません。':writeState.attempted||writeState.uncertain?'保存状態が不明です。再保存する前にOneDriveの状態を確認してください。':'明細の書き込みは開始していません。保存ロックの状態を確認してください。';
+  const detail=authorized()?(error instanceof Error?error.message:'通信エラー'):'接続状態が変更されました。';
+  if(saveRecoveryRequired){
+   const result=writeState.completed?'明細の保存は完了しましたが、終了処理を確認できません。':writeState.attempted||writeState.uncertain?'保存状態が不明です。再保存する前にOneDriveの状態を確認してください。':'明細の書き込みは開始していません。保存ロックの状態を確認してください。';
+   saveRecoveryStatus.textContent=`${result} ${detail} 入力内容は保持しています。`;saveRecoveryStatus.setAttribute('role','alert');
+  }else documentSaveError=`保存できませんでした：${detail} 入力内容は保持しています。そのまま再試行できます。`;
   recoveryNoticeTarget=saveRecoveryRequired?noticeTarget:undefined;
-  if(authorized())appStatus.show(writeState.completed?'partial':'error',writeState.completed?'明細は保存済みです。終了処理の状態を確認してください。':`保存できませんでした：${error instanceof Error?error.message:'通信エラー'}`,false,{scope:noticeScope,reason:writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error)});
+  appStatus.clear(noticeScope);
+  if(authorized())recordNotification('ye-document-save',writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
  }finally{
   busy=false;savingDocuments=false;updateYearControls();updateDrafts();updateForecastSaveState();updateBonusSaveState();
  }
@@ -1001,7 +1027,7 @@ async function recoverDocuments(){
  if(busy||!selected||!data||!saveRecoveryRequired)return;
  const id=selected,year=activeYear,before=data,state=saveRecoveryRequired,authorized=captureOperationAuthorization();
  const noticeScope=appStatus.begin('ye-document-save',recoveryNoticeTarget);
- busy=true;updateYearControls();updateSaveState();saveRecoveryStatus.textContent='OneDriveの保存状態を確認しています…';
+ busy=true;appStatus.clear(noticeScope);updateYearControls();updateSaveState();saveRecoveryStatus.setAttribute('role','status');saveRecoveryStatus.textContent='OneDriveの保存状態を確認しています…';
  try{
   const result=await repo.recoverDocumentsBatch(id,year,state,fileQueue.filter(q=>q.status==='ready').map(q=>q.file));
   if(!authorized()||selected!==id||activeYear!==year||data!==before)throw new Error('確認中に接続先または表示対象が変更されました。');
@@ -1023,7 +1049,7 @@ async function recoverDocuments(){
   if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
   resetSaveRecoveryStateAfterSuccess();uploadAccordion.open=true;
   appStatus.show('success','保存状態を確認しました。保存済みの変更は反映し、未保存の入力は保持しました。',false,{scope:noticeScope,code:'ye-document-recovery'});recoveryNoticeTarget=undefined;
- }catch(error){saveRecoveryStatus.textContent=`OneDriveの確認に失敗しました：${error instanceof Error?error.message:'通信エラー'}`;if(authorized())appStatus.show('error','OneDriveの保存状態を確認できませんでした。',false,{scope:noticeScope,code:'ye-document-recovery',reason:noticeReason(error)});}
+ }catch(error){saveRecoveryStatus.setAttribute('role','alert');saveRecoveryStatus.textContent=`OneDriveの確認に失敗しました：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`;if(authorized())recordNotification('ye-document-recovery','error',noticeReason(error));}
  finally{busy=false;updateYearControls();updateDrafts();updateForecastSaveState();updateBonusSaveState();}
 }
 function bind(){
@@ -1043,18 +1069,19 @@ function bind(){
   },false);
  });
  $<HTMLButtonElement>('yea-back-directory').addEventListener('click',async()=>{if(busy)return;const guard=captureDetailConsent();if(!await checkDetailExit(guard)||!guard())return;resetSelection();updateDirectoryControls();say('従業員を選択してください。');});
- const createDialog=$<HTMLDialogElement>('yea-create-dialog'),createName=$<HTMLInputElement>('yea-new-name');
+ const createDialog=$<HTMLDialogElement>('yea-create-dialog'),createName=$<HTMLInputElement>('yea-new-name'),createStatus=$<HTMLElement>('yea-create-status');
+ const resetCreateStatus=()=>{createStatus.textContent='';createStatus.removeAttribute('role');delete createStatus.dataset.state;};
  $<HTMLButtonElement>('yea-people-refresh').addEventListener('click',()=>{
  if(busy||selected||personList.querySelector('.yea-person-rename')||createDialog.open)return;
  void action('従業員一覧の確認',()=>loadPeople(true),false);
 });
- $<HTMLButtonElement>('yea-create-open').addEventListener('click',()=>{if(!busy&&peopleLoaded&&!peopleStale&&!selected&&!personList.querySelector('.yea-person-rename')){createName.value='';createDialog.showModal();createName.focus();}});
+ $<HTMLButtonElement>('yea-create-open').addEventListener('click',()=>{if(!busy&&peopleLoaded&&!peopleStale&&!selected&&!personList.querySelector('.yea-person-rename')){createName.value='';resetCreateStatus();createDialog.showModal();createName.focus();}});
  $<HTMLButtonElement>('yea-create-close').addEventListener('click',()=>{if(!busy)createDialog.close();});
  createDialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
- createDialog.addEventListener('close',()=>{createName.value='';});
+ createDialog.addEventListener('close',()=>{createName.value='';resetCreateStatus();});
  window.addEventListener('pagehide',()=>{if(createDialog.open)createDialog.close();const form=personList.querySelector('.yea-person-rename');if(form){const row=form.previousElementSibling;if(row instanceof HTMLElement)row.hidden=false;form.remove();updateDirectoryControls();}});
  yearSelect.addEventListener('change',async()=>{const y=Number(yearSelect.value);if(busy||!selected||!validYear(y)){yearSelect.value=String(activeYear);return;}const current=captureDetailConsent();const guard=()=>current()&&yearSelect.value===String(y);if(!await checkDetailExit(guard)||!guard()){yearSelect.value=String(activeYear);return;}resetSaveRecovery();activeYear=y;clearMemo();data=null;clearDrafts();resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);});
- $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create');});
+ $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
  yearRetry.addEventListener('click',()=>{if(!busy&&selected&&!data)void action('暦年データの再読み込み',loadYear,false);});
  memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=memoInput.value!==(data?.memo??'');memoButton.disabled=Boolean(saveRecoveryRequired)||!memoDirty;memoState.textContent=memoDirty?'未保存の変更があります。':'';});
  memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired)return;const id=selected,year=activeYear,text=memoInput.value,authorized=captureOperationAuthorization();
@@ -1078,7 +1105,7 @@ function bind(){
  const queuePdfFiles=(files:File[])=>{
   if(busy||!selected||!data){say('従業員を選択してください。','error');return;}
   if(!files.length)return;
-  saveResult.hidden=true;saveResult.replaceChildren();
+  documentSaveError="";saveResult.hidden=true;saveResult.replaceChildren();
   if(files.length+fileQueue.length>30){say('一度に選択できるPDFは最大30件です。','warning');return;}
   const id=selected,year=activeYear,authorized=captureOperationAuthorization();
   const items:QueueItem[]=files.map(file=>({id:++draftSerial,file,draft:null,personId:id,year,hash:'',status:'reading',error:'',fieldErrors:new Set<string>()}));
@@ -1153,6 +1180,7 @@ function bind(){
   const item=selectedQueueItem(),record=selectedRecord();
   if(!record&&(!item?.draft||item.status!=='ready'))return;
   const key=node.dataset.field as ReviewField;if(!reviewFields.includes(key))return;
+  documentSaveError="";
   let edit:SavedEdit|undefined;
   if(record){
    edit=savedEdits.get(record.id);

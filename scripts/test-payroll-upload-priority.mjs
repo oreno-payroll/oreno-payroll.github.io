@@ -1,4 +1,5 @@
 import {noticeReason} from '../src/ui/notificationHistory.ts';
+import {clearInlineError,showInlineError} from '../src/ui/feedback.ts';
 /** Execute the production upload click handler with deterministic UI and storage doubles. */
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -17,13 +18,13 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 const tick=()=>new Promise(r=>setTimeout(r,10));
 function fixture(mode,count=1){
  const events=[],ready=deferred();let calls=0,reads=0,redirects=0,stops=0,syncs=0,reconciles=0;
- const node=()=>({hidden:false,disabled:false,textContent:'',style:{},classList:{add(){},remove(){}},setAttribute(){},removeAttribute(){},addEventListener(_,f){this.click=f;}});
+ const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;}};};
  const entries=Array.from({length:count},(_,i)=>({id:String(i),file:new Blob(['%PDF-1.7 synthetic']),hash:'a'.repeat(64),status:'ready',employerId:'fixture',form:{job:'fixture',kind:'salary',paymentDate:'2026-11-25',workDays:1},pages:1}));
  const forms=entries.map(e=>e.form);
  const ctx={noticeReason,Error,Date,Uint8Array,Blob,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,
   saveButton:node(),zeroCheckbox:node(),zeroConsentFingerprint:'fingerprint',saveStatus:node(),saveFeedback:node(),saveStage:node(),saveProgress:node(),saveProgressFill:node(),saveGuidance:node(),saveButtonLabel:node(),uploadRecovery:node(),uploadRecoveryStatus:node(),uploadRecoveryRecheck:node(),saveDuplicates:node(),
   candidates:()=>entries,zeroCandidatesFingerprint:()=> 'fingerprint',captureOperationAuthorization:()=>()=>true,authEpoch:()=>1,
-  clearInlineError:n=>{n.textContent='';},showInlineError:(n,t)=>{n.textContent=t;},beginSaveFeedback:()=>events.push('feedback'),updateSaveState:()=>{ctx.saveButton.disabled=ctx.saving||ctx.uploadSaveRecoveryRequired;},showSaveProgress:s=>events.push(s),
+  clearInlineError,showInlineError,beginSaveFeedback:()=>events.push('feedback'),updateSaveState:()=>{ctx.saveButton.disabled=ctx.saving||ctx.uploadSaveRecoveryRequired;},showSaveProgress:s=>events.push(s),
   refreshEmployerChoices:async()=>{reads++;events.push('directory');await ready.promise;return true;},
   cloudVault:async()=>({reconcileUploadLock:async()=>{reconciles++;events.push('reconcile');if(mode==='finance-unknown')throw Error('unsettled write');},syncIncome:async years=>{syncs++;events.push('finance');assert.deepEqual([...years],['2026']);}}),uploadRecoveryAttempt:e=>e,recordSignature:()=>'',inspectUploadRecovery:async()=>({saved:1,attempted:1,detached:mode==='finance-detached'?1:0,incomeUnsyncedYears:(mode==='finance'||mode==='finance-unknown'||mode==='finance-detached')&&!syncs?['2026']:[]}),requireSafeUploadRecovery:()=>{},uploadRecoveryMessage:()=> 'confirmed',notice:()=>{},
   formError:()=>false,validEmployerId:()=>true,hasReviewIssue:()=>false,isReviewed:()=>true,verifyPdfBytes:()=>{},zeroIntroducedWarnings:()=>[],ceilWorkDays:v=>v,prepareOptionalZeros:form=>({form}),storedPdfName:()=> 'synthetic.pdf',createPayrollSemantics:()=>({}),
@@ -38,8 +39,8 @@ for(const mode of ['prewrite','partial','uncertain','completed','success'])for(c
  f.ready.resolve();await pending;assert.equal(f.stats().calls,1);assert.equal(f.stats().stops,1);
  if(mode==='success'){assert.equal(f.stats().redirects,1);continue;}
  assert.equal(c.saving,false);assert.equal(c.entries.length,count);assert.equal(c.entries[0].form,f.forms[0]);
- if(mode==='prewrite'){assert.equal(c.saveButton.disabled,false);assert.equal(c.uploadSaveRecoveryRequired,false);assert.match(c.saveGuidance.textContent,/再試行/);}
- else{assert.equal(c.saveButton.disabled,true);assert.equal(c.uploadSaveRecoveryRequired,true);assert.match(c.uploadRecoveryStatus.textContent,mode==='partial'?/書き込み開始後/:mode==='uncertain'?/結果が不明/:/保存・照合は完了/);c.uploadRecoveryRecheck.click();await tick();assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.saveButton.disabled,false);assert.equal(c.recoverAcrossMonths,true);assert.equal(c.entries[0].form,f.forms[0]);}
+ if(mode==='prewrite'){assert.equal(c.saveButton.disabled,false);assert.equal(c.uploadSaveRecoveryRequired,false);assert.match(c.saveStatus.textContent,/再試行/);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.uploadRecovery.hidden,true);}
+ else{assert.equal(c.saveButton.disabled,true);assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.match(c.uploadRecoveryStatus.textContent,mode==='partial'?/書き込み開始後/:mode==='uncertain'?/結果が不明/:/保存・照合は完了/);c.uploadRecoveryRecheck.click();await tick();assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.saveButton.disabled,false);assert.equal(c.recoverAcrossMonths,true);assert.equal(c.entries[0].form,f.forms[0]);}
 }
 for(const mode of ['finance','finance-detached']){
  const f=fixture(mode),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
@@ -55,3 +56,17 @@ for(const mode of ['finance','finance-detached']){
  assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.recoverAcrossMonths,false);assert.equal(c.entries[0].form,f.forms[0]);
 }
 console.log('PASS: immediate paint and double-click guard, 1/multiple save, pre-write retry, partial/unknown/completed recovery preserves drafts');
+
+// Real save failure followed by the actual PDF-add handler, not a fabricated UI state.
+for(const mode of ['prewrite','uncertain']){
+ const f=fixture(mode),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
+ assert.equal((mode==='prewrite'?c.saveStatus:c.uploadRecoveryStatus).getAttribute('role'),'alert');
+ Object.assign(c,{MAX_FILES:30,MAX_FILE_BYTES:25*1024*1024,nextId:10,selectedId:1,makeForm:()=>({}),render:()=>{},drainQueue:()=>{}});
+ const reset=src.slice(src.indexOf('function resetRetryFeedback()'),src.indexOf('function removeFile('));
+ const add=src.slice(src.indexOf('function addFiles('),src.indexOf('function toHex('));
+ runInNewContext(stripTypeScriptTypes(reset+add,{mode:'strip'})+"\naddFiles([{name:'synthetic.pdf',type:'application/pdf',size:50}]);",c);
+ assert.equal(c.entries.length,2);
+ if(mode==='prewrite'){assert.equal(c.saveStatus.getAttribute('role'),undefined);assert.equal(c.saveStatus.textContent,'');assert.equal(c.saveFeedback.hidden,true);assert.equal(c.saveFeedback.classList.contains('is-failed'),false);}
+ else{assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.saveFeedback.hidden,true);}
+}
+console.log('PASS: actual PDF addition clears pre-write failure attributes but retains uncertain-write recovery');

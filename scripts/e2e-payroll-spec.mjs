@@ -931,9 +931,9 @@ test('upload save footer remains usable through success and recovery at phone an
      $('review-empty').hidden=true;$('review-content').hidden=false;
      const recover=['recovery','checking'].includes(state),active=state==='saving',failed=['failed','recovery','checking'].includes(state),success=state==='success';
      el('.save-bar').classList.toggle('is-recovering',recover);
-     $('save-status').hidden=active;$('save-status').setAttribute('role',failed?'alert':'status');$('save-status').textContent=failed?'保存に失敗しました: OneDriveフォルダー一覧の取得：OneDriveへの照会通信に失敗しました（再試行上限）。':'1件を保存できます。';
+     $('save-status').hidden=active||recover;$('save-status').setAttribute('role',state==='failed'?'alert':'status');$('save-status').textContent=state==='failed'?'保存に失敗しました: OneDriveフォルダー一覧の取得：OneDriveへの照会通信に失敗しました（再試行上限）。':'1件を保存できます。';
      $('zero-approval').hidden=!['before','checked','failed'].includes(state);$('zero-approval-count').textContent='1件・9項目（未選択時は空欄）';$('zero-missing-amounts').checked=state==='checked';
-     $('save-all').disabled=!['before','checked','failed'].includes(state);$('save-feedback').hidden=['before','checked'].includes(state);$('save-feedback').classList.toggle('is-failed',failed);$('save-feedback').classList.toggle('is-complete',success);
+     $('save-all').disabled=!['before','checked','failed'].includes(state);$('save-feedback').hidden=!active&&!success;$('save-feedback').classList.toggle('is-failed',failed);$('save-feedback').classList.toggle('is-complete',success);
      $('save-stage').textContent=failed?'保存を完了できませんでした':success?'OneDriveへの保存完了':'保存済みデータを確認中…';$('save-elapsed').textContent='経過 1:20';$('save-guidance').textContent=failed?'選択したPDFと入力内容は保持しています。':'完了するまでこの画面を開いてください。';
      $('upload-save-recovery').hidden=!recover;$('upload-save-recovery-status').textContent=state==='checking'?'OneDriveの保存結果を確認中…':'書き込み結果が不明です。OneDriveの状態を確認してください。入力内容は保持しています。';
      const rect=e=>{const r=e.getBoundingClientRect();return {w:r.width,h:r.height,x:r.x,y:r.y,bottom:r.bottom,right:r.right}};
@@ -942,7 +942,7 @@ test('upload save footer remains usable through success and recovery at phone an
    const label=`${width} ${theme} ${state}`;
    expect(out.hasDetails,label).toBe(false);expect(out.overflow,label).toBeLessThanOrEqual(1);expect(out.list.h,label).toBeGreaterThan(15);expect(out.status.w,label).toBeGreaterThan(100);expect(out.bar.h,label).toBeLessThan(500);
    if(['before','checked','failed'].includes(state)){expect(out.option.w,label).toBeGreaterThanOrEqual(out.bar.w-45);expect(out.option.bottom,label).toBeLessThanOrEqual(out.status.y+1);}
-   if(state==='failed')expect(out.stage.h,label).toBe(0);
+   if(['failed','recovery','checking'].includes(state)){expect(out.stage.h,label).toBe(0);expect(out.feedback.h,label).toBe(0);}
    if(width>860&&out.button.w){expect(out.button.x,label).toBeGreaterThanOrEqual(out.status.right);expect(out.status.w,label).toBeGreaterThan(out.bar.w*.65);}
    if(width<=860){
     expect(out.status.w,label).toBeGreaterThanOrEqual(out.bar.w-45);
@@ -963,10 +963,10 @@ test('shared loading notification keeps its anchor across save phases',async({pa
  for(const width of [320,390,1280])for(const theme of ['light','dark']){
   await page.setViewportSize({width,height:800});
   for(const cls of ['vault-bottom','save-bar','yea-upload-savebar']){
-   await page.setContent(`<main><div class="${cls}" style="position:fixed;right:12px;bottom:85px;width:120px;height:34px;z-index:2"><button type="button">保存</button></div></main><div id="synthetic-status" hidden></div>`);
+   await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><main><div class="${cls}" data-status-actions style="position:fixed;right:12px;bottom:85px;width:120px;height:34px;z-index:2"><button type="button">保存</button></div></main><div id="synthetic-status" hidden></div>`);
    for(const name of ['ress','style','theme'])await page.addStyleTag({content:readFileSync(new URL(`../public/styles/${name}.css`,import.meta.url),'utf8')});
    await page.addScriptTag({content:bundle.outputFiles[0].text});
-   const result=await page.evaluate(({theme,cls})=>{
+   const result=await page.evaluate(async({theme,cls})=>{
     document.documentElement.dataset.theme=theme;
     const el=document.getElementById('synthetic-status'),surface=document.querySelector('.'+cls);
     const status=NoticeFixture.createAppStatus(el,'edit'),scope=cls==='vault-bottom'?undefined:status.begin('edit');
@@ -980,6 +980,7 @@ test('shared loading notification keeps its anchor across save phases',async({pa
     const b=surface.getBoundingClientRect();
     const overlap=after.top<b.bottom&&after.bottom>b.top&&after.left<b.right&&after.right>b.left;
     surface.style.bottom='500px';window.dispatchEvent(new Event('scroll'));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     const reset=el.style.getPropertyValue('--status-bottom');
     status.show('success','保存完了',false,{scope});
     const outcome=el.dataset.state;status.clear();
@@ -988,18 +989,49 @@ test('shared loading notification keeps its anchor across save phases',async({pa
    expect(result.anchor,`${width} ${theme} ${cls}`).not.toBe('');
    expect(result.dismissBorder).toBe('0px');
    expect(result.drift).toBeLessThanOrEqual(1);expect(result.hiddenChanges).toBe(0);expect(result.overlap).toBe(false);
-   expect(result.reset).toBe('');expect(result.outcome).toBe('success');expect(result.hidden).toBe(true);
+   expect(Number.parseFloat(result.reset)).toBeLessThanOrEqual(14);expect(result.outcome).toBe('success');expect(result.hidden).toBe(true);
   }
  }
- // No separate region is available: reuse the status slot rather than cover the button.
- for(const cls of ['save-bar','yea-upload-savebar'])for(const theme of ['light','dark']){
+ // Even when a containing region fills the viewport, protect the actual
+ // action, not the entire container. Keep one fixed, scrollable notice.
+ for(const theme of ['light','dark']){
   await page.setViewportSize({width:390,height:300});
-  await page.setContent(`<main><div class="${cls}" style="position:fixed;inset:5px 10px;display:flex;flex-direction:column;align-items:stretch;justify-content:center"><div data-status-inline></div><button type="button">保存</button></div></main><div id="synthetic-status" hidden></div>`);
+  await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><main style="min-height:1000px"><button data-status-actions id="action" style="position:absolute;top:125px;left:10px;right:10px;height:44px">保存</button><input id="entry" style="position:fixed;top:8px;left:10px;right:10px;height:36px"></main><div id="synthetic-status" hidden></div>`);
   for(const name of ['ress','style','theme'])await page.addStyleTag({content:readFileSync(new URL(`../public/styles/${name}.css`,import.meta.url),'utf8')});
   await page.addScriptTag({content:bundle.outputFiles[0].text});
-  const fallback=await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;const status=NoticeFixture.createAppStatus(document.getElementById('synthetic-status'),'edit');status.error('長い合成エラー'.repeat(80));const host=document.querySelector('[data-status-inline]'),a=status.element.getBoundingClientRect(),b=host.nextElementSibling.getBoundingClientRect();const result={inline:host.contains(status.element),separate:status.element.hasAttribute('data-inline'),overlap:a.top<b.bottom&&a.bottom>b.top&&a.left<b.right&&a.right>b.left,button:b.top>=0&&b.bottom<=innerHeight,one:document.querySelectorAll('.app-status:not([hidden])').length===1};status.clear();return {...result,cleared:status.element.hidden&&!host.contains(status.element)};},theme);
-  expect(fallback).toEqual({inline:true,separate:true,overlap:false,button:true,one:true,cleared:true});
+  await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;window.notice=NoticeFixture.createAppStatus(document.getElementById('synthetic-status'),'edit');window.scope=window.notice.begin('edit');window.notice.show('loading','長い合成メッセージ'.repeat(80),false,{scope:window.scope});},theme);
+  const toast=page.locator('#synthetic-status'),action=page.locator('#action');
+  const check=()=>page.evaluate(()=>{const e=window.notice.element,r=e.getBoundingClientRect(),a=document.getElementById('action').getBoundingClientRect(),close=e.querySelector('button').getBoundingClientRect(),m=e.querySelector('.app-status__message');return {fixed:getComputedStyle(e).position==='fixed',home:e.parentElement===document.body,visible:r.top>=0&&r.bottom<=innerHeight+1,close:close.top>=r.top&&close.bottom<=r.bottom+1,scrollable:m.scrollHeight>m.clientHeight,overlap:r.top<a.bottom&&r.bottom>a.top&&r.left<a.right&&r.right>a.left,one:document.querySelectorAll('.app-status:not([hidden])').length===1};});
+  expect(await check()).toEqual({fixed:true,home:true,visible:true,close:true,scrollable:true,overlap:false,one:true});
+  await action.click();await page.locator('#entry').focus();await page.setViewportSize({width:320,height:250});
+  await page.evaluate(()=>{window.scrollTo(0,500);window.notice.show('loading','更新された長文'.repeat(80),false,{scope:window.scope});});
+  await expect.poll(check).toEqual({fixed:true,home:true,visible:true,close:true,scrollable:true,overlap:false,one:true});
+  const y=await page.evaluate(()=>scrollY);await toast.locator('.app-status__dismiss').click();
+  await page.evaluate(()=>window.notice.show('loading','遅れて届いた進捗',false,{scope:window.scope}));await expect(toast).toBeHidden();
+  await page.evaluate(()=>window.notice.show('error','保存に失敗しました',false,{scope:window.scope}));await expect(toast).toHaveAttribute('data-state','error');expect(await page.evaluate(()=>scrollY)).toBe(y);
+  await toast.locator('.app-status__dismiss').click();await expect(toast).toBeHidden();
  }
+
+ // Pages without a save footer still respond to visualViewport changes.
+ await page.setViewportSize({width:390,height:844});
+ await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><main><input id="keyboard-field" style="position:fixed;top:110px;left:12px;right:12px;height:36px"></main><div id="keyboard-status" hidden></div>');
+ for(const name of ['ress','style','theme'])await page.addStyleTag({content:readFileSync(new URL(`../public/styles/${name}.css`,import.meta.url),'utf8')});
+ await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await page.locator('#keyboard-field').focus();
+ const keyboard=await page.evaluate(async()=>{
+  const vv=window.visualViewport,restore=[];
+  for(const [key,value] of Object.entries({offsetTop:80,height:250,offsetLeft:0,width:390})){
+   const descriptor=Object.getOwnPropertyDescriptor(vv,key);restore.push(()=>descriptor?Object.defineProperty(vv,key,descriptor):delete vv[key]);Object.defineProperty(vv,key,{configurable:true,value});
+  }
+  try{
+   const notice=NoticeFixture.createAppStatus(document.getElementById('keyboard-status'),'settings');notice.error('入力欄に関する合成エラー'.repeat(80));vv.dispatchEvent(new Event('resize'));
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const r=notice.element.getBoundingClientRect(),f=document.activeElement.getBoundingClientRect(),c=notice.element.querySelector('button').getBoundingClientRect();
+   const result={inside:r.top>=80&&r.bottom<=330&&r.left>=0&&r.right<=390,close:c.top>=r.top&&c.bottom<=r.bottom,overlap:r.top<f.bottom&&r.bottom>f.top&&r.left<f.right&&r.right>f.left,active:document.activeElement.id==='keyboard-field'};notice.clear();return result;
+  }finally{for(const fn of restore)fn();}
+ });
+ expect(keyboard).toEqual({inside:true,close:true,overlap:false,active:true});
+
 
 });
 
@@ -1062,7 +1094,7 @@ test('shared loading notification keeps its anchor across save phases',async({pa
   await modal.locator('input[name="employer-bonus-month"][value="2"]').uncheck();await modal.locator('input[name="employer-bonus-month"][value="8"]').uncheck();
   await expect(modal.locator('#employer-bonus-month-hint')).toHaveText('算出しない');
   await page.evaluate(()=>window.fixture.pauseWrite=true);await modal.locator('#employer-directory-save').click();
-  await expect(modal.locator('#employer-directory-save')).toBeDisabled();await page.keyboard.press('Escape');await expect(modal).toBeVisible();
+  await expect(modal.locator('#employer-directory-save')).toBeDisabled();await expect(modal.locator('#employer-directory-save')).toHaveText('保存しています…');await expect(page.locator('.app-status')).toBeHidden();await page.keyboard.press('Escape');await expect(modal).toBeVisible();
   await page.evaluate(()=>window.fixture.release());await expect(modal).toBeHidden();expect(await page.evaluate(()=>window.fixture.writes)).toBe(1);
   expect(await page.evaluate(()=>window.fixture.list.find(e=>e.current&&e.role==='main').forecast.bonusMonths)).toEqual([]);
   await page.locator('#employer-directory-add').click();await modal.locator('#employer-directory-name').fill('架空追加');
@@ -1078,6 +1110,11 @@ test('shared loading notification keeps its anchor across save phases',async({pa
   await list.getByRole('button',{name:'名称を設定',exact:true}).click();await expect(modal.locator('#employer-directory-heading')).toHaveText('勤務先の名称を設定');
   await modal.locator('#employer-directory-name').fill('架空名称設定');await modal.locator('#employer-directory-save').click();await expect(modal).toBeHidden();
   expect(await page.evaluate(()=>window.fixture.records)).toEqual(beforeLegacy);await expect(list).not.toContainText('名称未登録の勤務先');
+  await page.evaluate(()=>window.fixture.failAccess=true);await list.getByRole('button',{name:/架空旧勤務先を編集/}).click();
+  const retryName=modal.locator('#employer-directory-name');await retryName.fill('再試行する入力');await modal.locator('#employer-directory-save').click();
+  await expect(modal.locator('#employer-directory-error')).toContainText('再試行');await expect(retryName).toHaveValue('再試行する入力');
+  await expect(modal.locator('#employer-directory-save')).toBeEnabled();await expect(page.locator('.app-status')).toBeHidden();
+  await page.evaluate(()=>window.fixture.failAccess=false);await retryName.fill('架空旧勤務先');await modal.locator('#employer-directory-save').click();await expect(modal).toBeHidden();await expect(page.locator('.app-status')).toHaveAttribute('data-state','success');
   await page.evaluate(()=>window.fixture.failWrite=true);await list.getByRole('button',{name:/架空旧勤務先を編集/}).click();await modal.locator('#employer-directory-name').fill('保存失敗の入力');await modal.locator('#employer-directory-save').click();
   await expect(modal).toBeHidden();await expect(page.locator('#employer-directory-status')).toContainText('保存結果を確認できませんでした');await expect(list).not.toContainText('保存失敗の入力');
   const toast=page.locator('.app-status');await expect(toast).toHaveAttribute('data-state','error');
@@ -1093,11 +1130,11 @@ test('shared loading notification keeps its anchor across save phases',async({pa
   await target.selectOption({label:'架空副業（副業）'});await expect(bulk.locator('#employer-bulk-save')).toBeDisabled();
   await bulk.locator('#employer-bulk-all').click();await bulk.locator('#employer-bulk-save').click();
   await expect(page.locator('dialog[open]')).toHaveCount(1);await expect(bulk).toBeHidden();
-  await page.locator('dialog[open]').getByRole('button',{name:'キャンセル'}).click();await expect(bulk).toBeVisible();expect(await page.evaluate(()=>window.fixture.writes)).toBe(6);
+  await page.locator('dialog[open]').getByRole('button',{name:'キャンセル'}).click();await expect(bulk).toBeVisible();expect(await page.evaluate(()=>window.fixture.writes)).toBe(7);
   await bulk.locator('#employer-bulk-save').click();await page.locator('dialog[open]').getByRole('button',{name:'勤務先を設定',exact:true}).click();
   await expect(bulk).toBeHidden();await expect(page.locator('#employer-bulk-total')).toHaveText('勤務先未設定の明細 1件');
   await page.locator('#employer-bulk-open').click();await target.selectOption({label:'架空本業（本業）'});await bulk.locator('#employer-bulk-all').click();await bulk.locator('#employer-bulk-save').click();await page.locator('dialog[open]').getByRole('button',{name:'勤務先を設定',exact:true}).click();
-  await expect(page.locator('#employer-bulk-panel')).toBeHidden();expect(await page.evaluate(()=>window.fixture.writes)).toBe(8);
+  await expect(page.locator('#employer-bulk-panel')).toBeHidden();expect(await page.evaluate(()=>window.fixture.writes)).toBe(9);
   await page.evaluate(()=>window.fixture.failRead=true);await page.locator('#employer-directory-load').click();
   await expect(page.locator('#employer-directory-load')).toHaveText('再読み込み');await expect(list).toBeHidden();await expect(page.locator('#employer-directory-add')).toBeHidden();
  });
@@ -1152,7 +1189,7 @@ test('missing statement details show one distinct link per record on desktop and
 });
 
 // Real edit markup, styles and shared notification controller, without auth or cloud I/O.
-test('saved editor scrolls independently and integrates notices into the save controls',async({page})=>{
+test('saved editor scrolls independently and keeps notices outside the save controls',async({page})=>{
  const {build}=await import('esbuild');
  const {fileURLToPath}=await import('node:url');
  const bundle=await build({stdin:{contents:"export {createAppStatus} from './src/ui/appStatus.ts'",resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'ts'},bundle:true,format:'iife',globalName:'NoticeFixture',write:false,logLevel:'silent'});
@@ -1222,7 +1259,7 @@ test('saved editor scrolls independently and integrates notices into the save co
  }
  for(const [width,height] of [[390,430],[740,320],[320,250]])for(const theme of ['light','dark']){
   await page.setViewportSize({width,height});
-  const short=await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;const button=document.getElementById('edit-save'),notice=window.editorNotice;button.scrollIntoView({block:'end'});notice.error('合成の長文エラー'.repeat(80));button.scrollIntoView({block:'end'});const a=notice.element.getBoundingClientRect(),b=button.getBoundingClientRect();const result={natural:document.scrollingElement.scrollHeight>innerHeight,inline:notice.element.hasAttribute('data-inline'),button:b.top>=0&&b.bottom<=innerHeight+1,overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,overflow:document.documentElement.scrollWidth>innerWidth};notice.clear();return result;},theme);
+  const short=await page.evaluate(async theme=>{document.documentElement.dataset.theme=theme;const button=document.getElementById('edit-save'),notice=window.editorNotice;button.scrollIntoView({block:'end'});notice.error('合成の長文エラー'.repeat(80));button.scrollIntoView({block:'end'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const a=notice.element.getBoundingClientRect(),b=button.getBoundingClientRect();const result={natural:document.scrollingElement.scrollHeight>innerHeight,inline:notice.element.hasAttribute('data-inline'),button:b.top>=0&&b.bottom<=innerHeight+1,overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,overflow:document.documentElement.scrollWidth>innerWidth};notice.clear();return result;},theme);
   expect(short).toMatchObject({natural:true,button:true,overlap:false,overflow:false});
  }
  // Initial loading or failed authorization must not be clipped by the editor layout.
@@ -1316,4 +1353,226 @@ test('write lock recovery survives page termination but refuses active and unkno
  const reopened=await context.newPage();await install(reopened);loseWrite=false;
  expect(await reopened.evaluate(()=>window.tryFixtureWrite())).toMatch(/他の端末/);expect(writes).toBe(2);expect(owner).not.toBeNull();
  await reopened.close();
+});
+
+// Run the real employee registration and shared action handlers in the original
+// page, with a deterministic repository double instead of OneDrive.
+test('employee registration keeps progress and retry inside the native dialog',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=readFileSync(new URL('../src/year-end-assist.ts',import.meta.url),'utf8');
+ const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('fixture boundary changed');return source.slice(start,end);};
+ const shared=['notificationHistory','appStatus'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ const fixture=stripTypeScriptTypes(shared+`
+ const $=id=>document.getElementById(id);
+ const directory=$('yea-directory'),personList=$('yea-person-list'),peopleFreshness=$('yea-people-freshness');
+ let people=[],peopleLoaded=true,peopleStale=false,busy=false,selected=null,data=null,resolveWrite,rejectWrite,writes=0;
+ const captureOperationAuthorization=()=>()=>true;
+ const repo={createPerson(name){writes++;return new Promise((resolve,reject)=>{resolveWrite=()=>resolve({id:'fixture',displayName:name,createdAt:'2026-01-01'});rejectWrite=()=>reject(Error('合成通信障害'));});}};
+ const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
+ const renderPeople=()=>{};const updateYearControls=()=>{},updateDrafts=()=>{},updateUnsavedForecastPreview=()=>{};
+ const estimateMonths=$('yea-estimate-months'),bonusMonthInput=$('yea-bonus-month'),bonusValueInput=$('yea-bonus-value'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
+ let forecastDirty=false,bonusDirty=false,saveRecoveryRequired=false,activeYear=2026;
+ const selectedMethod=()=> 'manual',money=n=>Number.isSafeInteger(n)&&n>=0&&n<=999999999,monthOf=date=>date.slice(0,7);
+ const parseYen=value=>{const v=value.trim();return /^\\d{1,9}$/.test(v)&&money(Number(v))?Number(v):null;};
+ `+section('function setLocalError(','/** Read-only arithmetic:')+section('function markForecastDirty()','function resetBonusForm()')+section('function updateDirectoryControls()','function updateYearControls()')+section('function showBusy(','function el<')+section('async function action(','/** One decision for all draft categories')+section(" const createDialog=$<HTMLDialogElement>"," window.addEventListener('pagehide'")+section(" $<HTMLFormElement>('yea-person-create').addEventListener("," yearRetry.addEventListener(")+`
+ window.createFixture={fail:()=>rejectWrite(),succeed:()=>resolveWrite(),writes:()=>writes,history:()=>notificationHistory().entries,
+ toast:kind=>{appStatus.show(kind,'合成通知',false,{record:false});},clear:()=>appStatus.clear(),
+ forecast:()=>{selected='fixture';data={documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[]};directory.hidden=true;$('yea-content').hidden=false;$('yea-forecast-accordion').open=true;const cell=document.createElement('div');cell.className='yea-month';const input=document.createElement('input');input.type='number';input.min='0';input.step='1';input.dataset.override='2026-12';const error=document.createElement('span');error.dataset.monthError='';cell.append(input,error);estimateMonths.replaceChildren(cell);input.addEventListener('input',markForecastDirty);bonusValueInput.addEventListener('input',markBonusDirty);bonusMonthInput.addEventListener('input',markBonusDirty);updateForecastSaveState();}};updateDirectoryControls();
+ `,{mode:'strip'});
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ await page.goto('/year-end-assist/index.html');
+ for(const [width,height,theme] of [[390,430,'light'],[320,250,'dark']]){
+  await page.setViewportSize({width,height});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+  await page.locator('#yea-create-open').click();const dialog=page.locator('#yea-create-dialog'),name=dialog.locator('#yea-new-name'),button=dialog.getByRole('button',{name:'登録する'}),status=dialog.locator('#yea-create-status');
+  await name.fill('架空従業員');await button.click();await expect(status).toHaveAttribute('role','status');await expect(status).toContainText('登録中');await expect(button).toBeDisabled();await expect(page.locator('#yea-status')).toBeHidden();
+  await page.evaluate(()=>window.createFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成通信障害');await expect(name).toHaveValue('架空従業員');await expect(button).toBeEnabled();await expect(page.locator('#yea-status')).toBeHidden();
+  await status.scrollIntoViewIfNeeded();await expect(status).toBeInViewport();await expect(button).toBeInViewport();
+  const colors=await status.evaluate(e=>{const swatch=document.createElement('span');swatch.style.color='var(--color-danger)';e.append(swatch);const actual=getComputedStyle(e).color,want=getComputedStyle(swatch).color;swatch.remove();return [actual,want];});expect(colors[0]).toBe(colors[1]);
+  await button.click();await expect(status).toHaveAttribute('role','status');await page.evaluate(()=>window.createFixture.succeed());await expect(dialog).toBeHidden();await expect(page.locator('#yea-status')).toHaveAttribute('data-state','success');
+  const history=await page.evaluate(()=>window.createFixture.history());expect(history.slice(0,2).map(x=>x.kind)).toEqual(['success','error']);
+ }
+ expect(await page.evaluate(()=>window.createFixture.writes())).toBe(4);
+ // Use the real forecast validation and button-state functions with a synthetic annual model.
+ await page.setViewportSize({width:390,height:844});await page.evaluate(()=>window.createFixture.forecast());
+ const salary=page.locator('#yea-estimate-months input'),bonus=page.locator('#yea-bonus-value'),month=page.locator('#yea-bonus-month'),commit=page.locator('#yea-commit');
+ for(const theme of ['light','dark']){
+  await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;window.createFixture.clear();},theme);
+  await salary.fill('-1');await expect(salary).toHaveAttribute('aria-invalid','true');await expect(commit).toBeDisabled();
+  await expect(page.locator('#yea-forecast-error')).toHaveAttribute('role','alert');
+  const matchesColor=(el,variable)=>el.evaluate((e,v)=>{const probe=document.createElement('span');probe.style.color='var('+v+')';e.append(probe);const match=getComputedStyle(e).color===getComputedStyle(probe).color;probe.remove();return match;},variable);
+  expect(await matchesColor(page.locator('#yea-forecast-error'),'--color-danger')).toBe(true);
+  await salary.fill('100');await expect(salary).toHaveAttribute('aria-invalid','false');await expect(page.locator('#yea-forecast-error')).toBeHidden();await expect(commit).toBeEnabled();
+  await month.fill('2026-12');await bonus.fill('-1');await expect(bonus).toHaveAttribute('aria-invalid','true');await expect(commit).toBeDisabled();expect(await matchesColor(page.locator('#yea-bonus-error'),'--color-danger')).toBe(true);
+  await bonus.fill('200');await expect(bonus).toHaveAttribute('aria-invalid','false');await expect(page.locator('#yea-bonus-error')).toBeHidden();await expect(commit).toBeEnabled();
+  for(const kind of ['error','warning','partial']){await page.evaluate(kind=>window.createFixture.toast(kind),kind);const toast=page.locator('#yea-status');await expect(toast).toHaveAttribute('data-state',kind);expect(await matchesColor(toast,kind==='error'?'--color-danger':'--state-warning-text')).toBe(true);await toast.getByRole('button',{name:'通知を閉じる'}).click();await expect(toast).toBeHidden();}
+ }
+});
+
+// Actual year-end save/recovery handlers, with only the repository and unrelated
+// rendering/validation boundaries replaced. No external account or writes.
+function yearEndRecoveryFixtureScript(stripTypeScriptTypes){
+ const source=readFileSync(new URL('../src/year-end-assist.ts',import.meta.url),'utf8');
+ const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('year-end recovery fixture boundary changed: '+a);return source.slice(start,end);};
+ const shared=['notificationHistory','appStatus'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ return stripTypeScriptTypes(shared+`
+ const $=id=>document.getElementById(id);
+ const saveAll=$('yea-save-all'),saveRecheck=$('yea-save-recheck'),saveRecovery=$('yea-save-recovery'),saveRecoveryStatus=$('yea-save-recovery-status'),saveResult=$('yea-save-result'),uploadAccordion=$('yea-upload-accordion'),uiPdf=$('yea-pdfs');
+ const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
+ const captureOperationAuthorization=()=>()=>true;
+ const draft={kind:'salary',paymentDate:'2026-12-25',targetMonth:'2026-12',taxable:100};
+ const file=new File(['%PDF-1.7 synthetic'],'synthetic-long-file-'.repeat(12)+'.pdf',{type:'application/pdf'});
+ const empty=()=>({documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[],memo:''});
+ let data=empty(),selected='fixture',activeYear=2026,people=[],busy=false,savingDocuments=false,saveRecoveryRequired=null,documentSaveError='',recoveryNoticeTarget;
+ let fileQueue=[{id:1,file,draft,personId:selected,year:activeYear,hash:'a'.repeat(64),status:'ready',fieldErrors:new Set()}],activeDraft=1,activeSavedId=null,pendingGroupExpanded=false;
+ const savedEdits=new Map(),pendingDeletions=new Map();let forecastDirty=false,bonusDirty=false,memoDirty=false;
+ const isChanged=()=>false,validateSavedEdit=()=>null,validateQueueItem=()=>null,requiresAmountApproval=()=>false,documentAmountWarnings=()=>[],renderAmountReview=()=>{};
+ const updateYearControls=()=>{},updateForecastSaveState=()=>{},updateBonusSaveState=()=>{},updateDrafts=()=>updateSaveState(),renderYear=()=>updateSaveState();
+ const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text??'';return e;};
+ const say=(m,k)=>appStatus.show(k,m);const showBusy=(m,scope)=>appStatus.show('loading',m+'…',false,{scope});
+ let saves=0,recoveries=0,operation=null;
+ const repo={saveDocumentsBatch(...args){saves++;return new Promise((resolve,reject)=>{operation={progress:args[5],fail(mode){if(mode!=='prewrite'){args[7].attempted=true;args[7].uncertain=true;args[7].lock='held';}reject(Error('合成保存障害 '+file.name));},succeed(){resolve({data:empty(),yearFiles:{},cleanupPending:0});}};});},recoverDocumentsBatch(){recoveries++;return new Promise((resolve,reject)=>{operation={fail(){reject(Error('合成確認障害'));},succeed(){resolve({data:empty(),yearFiles:{},confirmed:new Map()});}};});}};
+ `+section('function resetSaveRecovery(){','const reviewFields=')+section('const reviewFields=','type ReviewField=')+section('function updateSaveState(){','\nfunction ',)+section('function planDocumentRecovery(','function bind()')+`
+ saveAll.addEventListener('click',()=>{void saveAllDocuments();});saveRecheck.addEventListener('click',()=>{void recoverDocuments();});
+ $('yea-directory').hidden=true;$('yea-content').hidden=false;uploadAccordion.open=true;updateSaveState();
+ window.recoveryFixture={get saves(){return saves;},get recoveries(){return recoveries;},get drafts(){return fileQueue.length;},get amount(){return fileQueue[0]?.draft?.taxable;},get ready(){return !!operation;},progress:(done,total)=>operation.progress(done,total),fail:mode=>{const op=operation;operation=null;op.fail(mode);},succeed:()=>{const op=operation;operation=null;op.succeed();},history:()=>notificationHistory().entries};
+ `,{mode:'strip'});
+}
+
+test('year-end real save and recovery events retain drafts and expose only the next action',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndRecoveryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const save=page.locator('#yea-save-all'),progress=page.locator('#yea-upload-progress'),recovery=page.locator('#yea-save-recovery'),recheck=page.locator('#yea-save-recheck'),message=page.locator('#yea-save-recovery-status'),toast=page.locator('#yea-status');
+ await page.setViewportSize({width:390,height:430});await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+ const waitOperation=()=>expect.poll(()=>page.evaluate(()=>window.recoveryFixture.ready)).toBe(true);
+ await save.click();await waitOperation();await expect(save).toBeDisabled();await expect(progress).toBeHidden();await expect(toast).toHaveAttribute('data-state','loading');
+ await page.evaluate(()=>window.recoveryFixture.progress(1,2));await expect(toast).toContainText('1/2');
+ await toast.getByRole('button',{name:'通知を閉じる'}).click();await page.evaluate(()=>window.recoveryFixture.progress(2,2));await expect(toast).toBeHidden();
+ await page.evaluate(()=>window.recoveryFixture.fail('prewrite'));await expect(progress).toHaveAttribute('role','alert');await expect(progress).toContainText('再試行');await expect(save).toBeEnabled();await expect(recovery).toBeHidden();
+ await save.click();await waitOperation();await page.evaluate(()=>window.recoveryFixture.fail('uncertain'));
+ await expect(save).toBeHidden();await expect(progress).toBeHidden();await expect(toast).toBeHidden();await expect(message).toHaveAttribute('role','alert');await expect(message).toContainText('保存状態が不明');await expect(recheck).toBeEnabled();
+ await page.setViewportSize({width:320,height:250});
+ const accordion=page.locator('#yea-upload-accordion > summary');await accordion.click();await expect(recovery).toBeHidden();await accordion.click();await expect(recovery).toBeVisible();
+ await recheck.click();await waitOperation();await expect(recheck).toBeDisabled();await expect(message).toHaveAttribute('role','status');await expect(toast).toBeHidden();
+ await page.evaluate(()=>window.recoveryFixture.fail());await expect(message).toHaveAttribute('role','alert');await expect(message).toContainText('合成確認障害');await expect(recheck).toBeEnabled();
+ expect(await page.evaluate(()=>[window.recoveryFixture.drafts,window.recoveryFixture.amount])).toEqual([1,100]);
+ await recheck.click();await waitOperation();await page.evaluate(()=>window.recoveryFixture.succeed());await expect(recovery).toBeHidden();await expect(save).toBeEnabled();await expect(progress).toHaveAttribute('role','status');await expect(toast).toHaveAttribute('data-state','success');
+ await toast.getByRole('button',{name:'通知を閉じる'}).click();await save.click();await waitOperation();await page.evaluate(()=>window.recoveryFixture.succeed());await expect(toast).toHaveAttribute('data-state','success');await expect(save).toBeDisabled();
+ expect(await page.evaluate(()=>[window.recoveryFixture.saves,window.recoveryFixture.recoveries,window.recoveryFixture.drafts])).toEqual([3,2,0]);
+ expect(await page.evaluate(()=>window.recoveryFixture.history().map(e=>[e.code,e.kind]))).toEqual([['ye-document-save','success'],['ye-document-recovery','success'],['ye-document-recovery','error'],['ye-document-save','error'],['ye-document-save','error']]);
+});
+
+// Run the upload button, PDF selection, retry feedback and progress renderer
+// from production source. Parsing and the repository are synthetic boundaries.
+function uploadRetryFixtureScript(stripTypeScriptTypes){
+ const source=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
+ const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('upload fixture boundary changed: '+a);return source.slice(start,end);};
+ const shared=['notificationHistory','appStatus','feedback'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ return stripTypeScriptTypes(shared+`
+ (()=>{
+ const $=id=>document.getElementById(id);
+ const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts'),zeroCount=$('zero-approval-count');
+ const reviewForm=$('review-form'),reviewConfirmation=$('upload-review-confirmation'),reviewConfirm=$('upload-review-confirm'),validationMessage=$('validation-message'),employerInput=$('employer-id'),employerLoad=$('employer-load'),clearButton=$('clear-files'),fileList=$('file-list'),fileInput=$('file-input'),mobileFilePicker=$('mobile-file-picker'),dropZone=$('drop-zone');
+ const appStatus=createAppStatus($('toast'),'upload');activateNotificationHistory(()=>true);
+ let employerLoading=false,employerDirectory=[],employerLoadFailed=false,employerRefreshRequested=false,zeroConsentFingerprint=null;
+ const MAX_FILES=30,MAX_FILE_BYTES=25*1024*1024;
+ const makeForm=()=>({job:'main',kind:'salary',paymentDate:'2026-12-25',workDays:1});
+ const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),candidates=()=>entries;
+ const formError=()=>null,validEmployerId=()=>true,hasReviewIssue=()=>false,isReviewed=()=>true,validatePayrollForm=()=>({errors:[],warnings:[]}),personalReviewRows=()=>[],renderReviewConfirmation=()=>{},emptyOptionalAmounts=()=>[],zeroIntroducedWarnings=()=>[];
+ const zeroCandidatesFingerprint=items=>JSON.stringify(items.map(e=>e.id));
+ const captureOperationAuthorization=()=>()=>true,authEpoch=()=>1,beginPerfOperation=()=>({mark(){},finish(){}}),refreshEmployerChoices=async()=>true;
+ const verifyPdfBytes=()=>{},prepareOptionalZeros=form=>({form}),ceilWorkDays=n=>n,storedPdfName=(...args)=>args[3],createPayrollSemantics=()=>({}),uploadRecoveryAttempt=e=>e,recordSignature=()=>'',describeUploadDuplicates=skipped=>skipped;
+ const render=()=>{$('file-list-empty').hidden=entries.length>0;fileList.hidden=!entries.length;$('review-empty').hidden=entries.length>0;$('review-content').hidden=!entries.length;fileList.replaceChildren(...entries.map(e=>{const li=document.createElement('li');li.className='file-list__item';li.textContent=e.file.name;return li;}));updateSaveState();};
+ const drainQueue=async()=>{for(const e of entries)if(e.status==='queued'){e.status='ready';e.hash='a'.repeat(64);e.pages=1;e.employerChosen=true;}render();};
+ let operation=null,writes=0;
+ const saveRecordsSkippingDuplicates=(records,progress,state)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成保存障害'));},succeed(){resolve({saved:1,skipped:[{fileName:'synthetic-two.pdf',reason:'同一PDF'}]});}};});};
+ `+section('const saveStatus =','function makeForm()')+section('function resetRetryFeedback()','function removeFile(')+section('function addFiles(','function toHex(')+section('fileInput.addEventListener("change"','let dragDepth')+section('function updateFilePickerState()','uploadRecoveryRecheck.addEventListener(')+section('function yieldSavePaint()','// The visible mode determines')+`
+ uploadInitialized=true;render();
+ window.uploadFixture={get ready(){return !!operation;},get writes(){return writes;},get count(){return entries.length;},progress:(phase,title,percent)=>operation.progress({phase,title,percent,count:''}),fail(){const op=operation;operation=null;op.fail();},succeed(){const op=operation;operation=null;op.succeed();}};
+ })();
+ `,{mode:'strip'});
+}
+
+test('actual upload selection and save events clear retry error and preserve ordered progress',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/upload/index.html');await page.setViewportSize({width:390,height:844});
+ const file=page.locator('#file-input'),save=page.locator('#save-all'),feedback=page.locator('#save-feedback'),status=page.locator('#save-status'),track=page.locator('#save-progress-track');
+ await file.setInputFiles({name:'synthetic-one.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic')});await expect(save).toBeEnabled();
+ const waitOperation=()=>expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);
+ await save.click();await waitOperation();await expect(save).toBeDisabled();await expect(feedback).toBeVisible();await expect(status).toBeHidden();
+ await page.evaluate(()=>window.uploadFixture.progress(2,'年度保存',60));await expect(track).toHaveAttribute('aria-valuenow','60');
+ await page.evaluate(()=>window.uploadFixture.progress(1,'遅延した原本送信',25));await expect(track).toHaveAttribute('aria-valuenow','60');await expect(page.locator('#save-stage')).toHaveText('年度保存');
+ await page.evaluate(()=>window.uploadFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('再試行');await expect(feedback).toBeHidden();await expect(save).toBeEnabled();
+ await file.setInputFiles({name:'synthetic-two.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic second')});await expect(status).toHaveAttribute('role','status');await expect(status).toHaveText('2件を保存できます。');await expect(save).toBeEnabled();
+ await save.click();await waitOperation();await expect(feedback).toBeVisible();await expect(status).toBeHidden();await page.evaluate(()=>window.uploadFixture.progress(3,'Finance連携',null));await expect(track).not.toHaveAttribute('aria-valuenow');
+ await page.evaluate(()=>window.uploadFixture.succeed());await expect(feedback).toHaveClass(/is-complete/);await expect(track).toHaveAttribute('aria-valuenow','100');await expect(page.locator('#save-duplicates')).toBeVisible();await expect(save).toBeDisabled();
+ expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.count])).toEqual([2,2]);
+});
+
+// Real editor event and updateUI; use a synthetic validated form and delay only
+// the repository call. No real auth, record, or OneDrive access.
+function editSaveFixtureScript(stripTypeScriptTypes){
+ const source=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
+ const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('edit fixture boundary changed: '+a);return source.slice(start,end);};
+ const shared=['notificationHistory','appStatus'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ return stripTypeScriptTypes(shared+`
+ const $=id=>document.getElementById(id);
+ const form=$('review-form'),editor=$('editor'),status=$('edit-status'),saveButton=$('edit-save'),zeroCheckbox=$('zero-missing-amounts'),zeroApproval=$('edit-zero-approval'),deleteButton=$('edit-delete'),confirmDiff=$('confirm-diff'),reviewConfirmation=$('edit-review-confirmation'),diagnosticButton=$('record-diagnostic-open'),currentReview=$('edit-current-review'),recheckButton=$('edit-recheck'),originalLink=$('original-pdf'),downloadLink=$('download-pdf'),employerInput=$('employer-id'),employerRefresh=$('employer-refresh'),employerManage=$('employer-manage');
+ const appStatus=createAppStatus(undefined,'edit');activateNotificationHistory(()=>true);
+ const gross=form.querySelector('[name=gross]');gross.value='100';
+ const record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
+ let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',employerDirectory=[];
+ const editAuthorized=()=>true,canUseRecord=()=>true,captureOperationAuthorization=()=>()=>true,authEpoch=()=>1;
+ const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:[],warnings:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>true,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
+ const beginPerfOperation=()=>({mark(){},finish(){}}),storedPdfName=(...args)=>args[3],reconcilePayrollZeroResolution=()=>undefined,editedReviewRecord=()=>({}),needsEditConflictReview=()=>false,recordSignature=()=>'',employerDirectorySignature=()=>'',authorizationFailure=()=>false;
+ class PayrollEditConflictError extends Error{};class PayrollPartialSuccessError extends Error{};
+ let operation=null,writes=0;
+ const updateRecordMetadata=(record,conflicts,signature,progress)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成編集障害'));}};});};
+ `+section('function updateUI():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
+ editor.hidden=false;form.addEventListener('input',updateUI);updateUI();
+ window.editFixture={get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(){const op=operation;operation=null;op.fail();}};
+ `,{mode:'strip'});
+}
+
+test('actual editor save updates one notification then keeps failure beside the save controls',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/edit.js*',route=>route.fulfill({contentType:'application/javascript',body:editSaveFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/edit/index.html');await page.setViewportSize({width:390,height:430});
+ const gross=page.locator('[name=gross]'),save=page.locator('#edit-save'),status=page.locator('#edit-status'),toast=page.locator('.app-status');
+ await gross.fill('200');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);await expect(save).toBeDisabled();await expect(toast).toHaveAttribute('data-state','loading');
+ await page.evaluate(()=>window.editFixture.progress('解析済み給与データを保存中'));await expect(toast).toContainText('解析済み給与データ');
+ await toast.getByRole('button',{name:'通知を閉じる'}).click();await page.evaluate(()=>window.editFixture.progress('Finance連携用のデータを保存中'));await expect(toast).toBeHidden();
+ await page.evaluate(()=>window.editFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成編集障害');await expect(toast).toBeHidden();await expect(gross).toHaveValue('200');await expect(save).toBeEnabled();
+ expect(await page.evaluate(()=>window.editFixture.writes)).toBe(1);
+});
+
+// Cross-page geometry: original page markup/CSS + real common controller.
+// Only this layout test prepares unlocked/selected panels synthetically. The
+// real-event tests above exercise write outcomes independently.
+test('shared long notices remain readable and dismissible on real page layouts',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const shared=['notificationHistory','appStatus'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ const fixture=stripTypeScriptTypes(shared+`
+ const $=id=>document.getElementById(id);
+ const panel=location.pathname.includes('/backup/')?'settings-employers-panel':location.pathname.includes('/year-end-assist/')?'yea-content':null;
+ if(panel)$(panel).hidden=false;if($('yea-directory'))$('yea-directory').hidden=true;if($('yea-forecast-accordion'))$('yea-forecast-accordion').open=true;
+ const status=createAppStatus($('yea-status')||$('pdf-status'),'general');activateNotificationHistory(()=>true);
+ window.layoutFixture={status,clicks:0,prepare(selector){if(selector==='#export-button'){$('settings-employers-panel').hidden=true;$('settings-backup-panel').hidden=false;}const action=selector?document.querySelector(selector):null;if(action){action.disabled=false;action.addEventListener('click',e=>{e.preventDefault();window.layoutFixture.clicks++;},{once:true});}},show(kind){status.show(kind,'合成通知・操作の確認が必要です。'.repeat(70),true,{record:false});}};
+ `,{mode:'strip'});
+ await page.route(/\/(?:main|backup|year-end-assist|view)\.js(?:\?|$)/,route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ const cases=[['/index.html','.dashboard-upload'],['/backup/index.html','#employer-directory-load'],['/backup/index.html','#export-button'],['/year-end-assist/index.html','#yea-commit'],['/year-end-assist/index.html','#yea-save-memo'],['/view/index.html',null]];
+ for(const [path,selector] of cases){
+  await page.setViewportSize(selector?{width:390,height:430}:{width:740,height:320});await page.goto(path);await page.evaluate(selector=>window.layoutFixture.prepare(selector),selector);
+  const action=selector?page.locator(selector):null;if(action)await action.scrollIntoViewIfNeeded();
+  const toast=page.locator('.app-status'),close=toast.getByRole('button',{name:'通知を閉じる'});
+  for(const [theme,kind] of [['light','warning'],['dark','error'],['dark','success']]){
+   await page.evaluate(([theme,kind])=>{document.documentElement.dataset.theme=theme;window.layoutFixture.show(kind);},[theme,kind]);
+   await expect(toast).toHaveAttribute('data-state',kind);
+   const geometry=()=>toast.evaluate((e,selector)=>{const r=e.getBoundingClientRect(),c=e.querySelector('button').getBoundingClientRect(),m=e.querySelector('.app-status__message'),a=selector?document.querySelector(selector).getBoundingClientRect():null;const probe=document.createElement('span');probe.style.color=e.dataset.state==='error'?'var(--color-danger)':e.dataset.state==='warning'?'var(--state-warning-text)':'var(--color-text)';e.append(probe);const color=getComputedStyle(e).color===getComputedStyle(probe).color;probe.remove();return {inside:r.top>=-1&&r.bottom<=innerHeight+1&&r.left>=-1&&r.right<=innerWidth+1,close:c.top>=r.top&&c.bottom<=r.bottom+1,scrollable:m.scrollHeight>m.clientHeight,overlap:!!a&&r.top<a.bottom&&r.bottom>a.top&&r.left<a.right&&r.right>a.left,color};},selector);
+   await expect.poll(geometry,{message:`${path} ${selector} ${theme}`}).toEqual({inside:true,close:true,scrollable:true,overlap:false,color:true});
+   if(action&&kind==='warning'){await action.click();expect(await page.evaluate(()=>window.layoutFixture.clicks)).toBe(1);}
+   await close.click();await expect(toast).toBeHidden();
+  }
+ }
 });

@@ -265,11 +265,6 @@
 .upload-page .save-bar.is-empty{display:none}
 .upload-page .save-bar__status{min-width:0;width:100%;overflow-wrap:anywhere}
 .upload-page .save-bar__status > *{min-width:0;max-width:100%}
-.upload-page .save-feedback.is-failed .save-feedback__track,
-.upload-page .save-feedback.is-failed #save-stage{display:none}
-.upload-page .save-feedback.is-failed{grid-template-columns:minmax(0,1fr) auto;align-items:baseline}
-.upload-page .save-feedback.is-failed .save-feedback__top{grid-column:2;grid-row:1;justify-content:flex-end}
-.upload-page .save-feedback.is-failed .save-feedback__guidance{grid-column:1;grid-row:1}
 .upload-page #save-status[role="alert"]{color:var(--color-danger)}
 .upload-page .save-bar.is-recovering .save-bar__actions{display:none}
 .upload-page .save-bar.is-recovering{grid-template-columns:minmax(0,1fr)}
@@ -358,8 +353,6 @@
 .save-feedback__guidance{margin:0;color:var(--color-muted);font-size:12px;line-height:1.5}
 .save-feedback.is-complete .save-feedback__fill{background:var(--color-success)}
 .save-feedback.is-complete #save-stage{color:var(--color-success)}
-.save-feedback.is-failed #save-stage{color:var(--color-danger)}
-.save-feedback.is-failed .save-feedback__fill{background:var(--color-danger)}
 #drop-zone[aria-disabled="true"]{pointer-events:none;opacity:.5}
 @keyframes payroll-cloud-upload-wait{0%{transform:translateX(-110%)}100%{transform:translateX(390%)}}
 @media(prefers-reduced-motion:reduce){.save-feedback__track.is-indeterminate .save-feedback__fill{animation:none}}
@@ -483,33 +476,33 @@
  * scrolling for the review and PDF list. Phones, short windows and recovery
  * states retain natural page scrolling. The save bar stays stacked. */
 @media (min-width:641px) and (max-width:860px) and (min-height:761px) {
-  body.payroll-upload-viewport:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) {
+  body.payroll-upload-viewport:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) {
     display:flex;flex-direction:column;height:100dvh;min-height:0;overflow:hidden;
   }
-  body.payroll-upload-viewport:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) > .app-shell {
+  body.payroll-upload-viewport:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) > .app-shell {
     display:flex;flex:1 1 auto;flex-direction:column;width:100%;min-height:0;
   }
-  body.payroll-upload-viewport:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) .site-header { flex:none; }
-  .upload-page:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) {
+  body.payroll-upload-viewport:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) .site-header { flex:none; }
+  .upload-page:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) {
     flex:1 1 auto;height:auto;min-height:0;overflow:hidden;
   }
-  .upload-page:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) {
+  .upload-page:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) {
     flex:1;min-height:0;grid-template-rows:minmax(0,.46fr) minmax(0,.54fr);align-items:stretch;
   }
-  .upload-page:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) .upload-left {
+  .upload-page:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) .upload-left {
     height:100%;min-height:0;overflow:auto;overscroll-behavior:contain;
   }
-  .upload-page:not(:has(.save-feedback.is-failed:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) .review-panel {
+  .upload-page:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) .workspace:not(.is-empty) .review-panel {
     height:100%;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   }
 }
 @media (min-width:861px){
   /* Large errors/results should scroll instead of crushing the PDF workspace. */
-  body.payroll-upload-viewport:has(.save-feedback.is-failed:not([hidden])),
+  body.payroll-upload-viewport:has(#save-status[role="alert"]:not([hidden])),
   body.payroll-upload-viewport:has(.save-bar.is-recovering){height:auto;min-height:100dvh;overflow:visible}
-  body.payroll-upload-viewport:has(.save-feedback.is-failed:not([hidden])) .upload-page,
+  body.payroll-upload-viewport:has(#save-status[role="alert"]:not([hidden])) .upload-page,
   body.payroll-upload-viewport:has(.save-bar.is-recovering) .upload-page{height:auto;overflow:visible}
-  body.payroll-upload-viewport:has(.save-feedback.is-failed:not([hidden])) .workspace,
+  body.payroll-upload-viewport:has(#save-status[role="alert"]:not([hidden])) .workspace,
   body.payroll-upload-viewport:has(.save-bar.is-recovering) .workspace{height:clamp(400px,calc(100dvh - 190px),720px);min-height:400px;flex:none}
 }
 
@@ -545,9 +538,4 @@
 .employer-identity__tools a{color:var(--color-primary);text-decoration:underline;text-underline-offset:2px}
 .employer-identity__help:empty{display:none}
 
-/* A space-constrained notice is part of the save area, so retain natural
- * scrolling instead of clipping the workspace in a fixed-height layout. */
-body.payroll-upload-viewport:has(.save-bar .app-status[data-inline]:not([hidden])){height:auto;min-height:100dvh;overflow:visible}
-body.payroll-upload-viewport:has(.save-bar .app-status[data-inline]:not([hidden])) > .app-shell{height:auto;min-height:100dvh}
-.upload-page:has(.save-bar .app-status[data-inline]:not([hidden])){height:auto;overflow:visible}
-.upload-page:has(.save-bar .app-status[data-inline]:not([hidden])) .workspace:not(.is-empty){min-height:400px;flex:none}
+#upload-save-recovery-status[role="alert"]{color:var(--color-danger)}

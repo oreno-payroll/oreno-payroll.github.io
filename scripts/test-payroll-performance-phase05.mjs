@@ -26,6 +26,20 @@ assert.match(edit,/updateRecordMetadata\(updated, conflicts, recordSignature\(re
 assert.doesNotMatch(dashboard,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
 assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
 
+// Exercise the real renderer: an out-of-order phase must preserve both the
+// current stage AND its progress bar, not only the stage title.
+{
+ const source=upload.slice(upload.indexOf('function showSaveProgress('),upload.indexOf('function notice('));
+ const node=()=>({textContent:'',dataset:{},style:{},attrs:new Map(),classList:{add(){},remove(){}},setAttribute(k,v){this.attrs.set(k,v)},removeAttribute(k){this.attrs.delete(k)}});
+ const ctx={savePhase:0,savePhaseLabel:'',savePerf:undefined,saveStage:node(),saveProgress:node(),saveProgressFill:node(),saveGuidance:node(),updateSaveClock(){}};
+ const show=runInNewContext(stripTypeScriptTypes(source,{mode:'strip'})+'\nshowSaveProgress',ctx);
+ show({phase:2,title:'年度保存',count:'',percent:60});
+ show({phase:1,title:'原本送信',count:'',percent:25});
+ assert.equal(ctx.saveStage.textContent,'年度保存');assert.equal(ctx.saveProgress.attrs.get('aria-valuenow'),'60');assert.equal(ctx.saveProgressFill.style.width,'60%');
+ show({phase:3,title:'Finance連携',count:'',percent:null});
+ assert.equal(ctx.saveStage.dataset.phase,'3');assert.equal(ctx.saveProgress.attrs.has('aria-valuenow'),false);
+}
+
 // Execute the dashboard's actual refresh function against a synthetic, account-free
 // UI. A failed fresh recheck must leave the last complete screen visible but lock
 // cloud mutations until a later successful recheck.

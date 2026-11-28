@@ -110,7 +110,7 @@
 .yea-review-edit-actions{display:flex;align-items:center;gap:10px;margin:0 0 14px;flex-wrap:wrap}
 .yea-upload-workspace .selected-file__actions .btn .icon{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .yea-upload-savebar{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:16px}
-.yea-upload-savebar > [data-status-inline]{margin-right:auto;min-width:0;flex:1}
+.yea-upload-savebar > .yea-upload-status{margin-right:auto;min-width:0;flex:1}
 .yea-upload-savebar #yea-upload-progress{font-size:12px;color:var(--color-muted);line-height:1.5}
 .yea-upload-savebar .btn{flex:none;min-width:140px}
 @media(max-width:950px){.yea-upload-workspace{grid-template-columns:minmax(0,1fr)}}
@@ -226,3 +226,7 @@
 
 .yea-person-option:disabled{opacity:.6;cursor:default}
 #yea-year-retry{justify-self:start}
+
+.yea-upload-savebar .yea-upload-status:has(> [hidden]){display:none}
+.yea-upload-savebar .yea-save-recovery{width:100%;min-width:0;margin-top:0;overflow-wrap:anywhere}
+.yea-upload-savebar #yea-upload-progress[role="alert"],#yea-save-recovery-status[role="alert"]{color:var(--color-danger)}

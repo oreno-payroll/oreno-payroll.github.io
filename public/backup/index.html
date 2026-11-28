@@ -39,10 +39,10 @@
   <section class="settings-group" id="settings-employers-panel" aria-labelledby="settings-employers-title" hidden>
     <div class="sr-only"><h2 id="settings-employers-title">勤務先管理</h2></div>
     <section class="card vault-section employer-settings" aria-labelledby="employer-list-heading">
-      <div class="employer-settings__header"><h3 id="employer-list-heading">登録済みの勤務先</h3><div class="employer-settings__actions"><button type="button" class="btn btn--secondary btn--small" id="employer-directory-load">保管庫を開く</button><button type="button" class="btn btn--secondary btn--small" id="employer-directory-add" hidden disabled>＋追加</button></div></div>
+      <div class="employer-settings__header"><h3 id="employer-list-heading">登録済みの勤務先</h3><div class="employer-settings__actions" data-status-actions><button type="button" class="btn btn--secondary btn--small" id="employer-directory-load">保管庫を開く</button><button type="button" class="btn btn--secondary btn--small" id="employer-directory-add" hidden disabled>＋追加</button></div></div>
       <p id="employer-directory-status" class="vault-info" role="status" aria-live="polite">勤務先一覧を読み込みます。</p>
       <div id="employer-directory-list" class="employer-settings__list" hidden></div>
-      <div id="employer-bulk-panel" class="employer-settings__organize" hidden><div><strong id="employer-bulk-total"></strong><p id="employer-bulk-guide" class="vault-info" hidden>先に勤務先を追加してください。</p></div><button type="button" id="employer-bulk-open" class="btn btn--secondary btn--small" disabled>整理する</button></div>
+      <div id="employer-bulk-panel" class="employer-settings__organize" hidden><div><strong id="employer-bulk-total"></strong><p id="employer-bulk-guide" class="vault-info" hidden>先に勤務先を追加してください。</p></div><button type="button" id="employer-bulk-open" data-status-actions class="btn btn--secondary btn--small" disabled>整理する</button></div>
     </section>
     <dialog id="employer-directory-dialog" class="operation-dialog employer-dialog" aria-labelledby="employer-directory-heading">
       <form id="employer-directory-form" class="operation-dialog__form" autocomplete="off">
@@ -115,7 +115,7 @@
           <label for="export-confirm">パスワードの確認</label>
           <span class="password-field"><input id="export-confirm" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="export-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
         </div>
-        <button type="button" id="export-button" class="btn btn--primary backup-save-button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>バックアップを保存</button>
+        <button type="button" id="export-button" data-status-actions class="btn btn--primary backup-save-button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>バックアップを保存</button>
       </section>
 
       <section class="card vault-section" aria-labelledby="backup-restore-title">
@@ -128,19 +128,19 @@
           <label for="restore-password">復元パスワード（旧ZIPは不要）</label>
           <span class="password-field"><input id="restore-password" type="password" autocomplete="off" maxlength="512" placeholder="パスワード"><button type="button" class="password-visibility" data-toggle-password="restore-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
         </div>
-        <button type="button" id="verify-button" class="btn btn--secondary backup-verify" disabled>ファイルを検証</button>
+        <button type="button" id="verify-button" data-status-actions class="btn btn--secondary backup-verify" disabled>ファイルを検証</button>
         <p id="restore-preview" class="vault-info" aria-live="polite">.payroll / .zip</p>
         <div class="backup-card__footer backup-restore-actions" data-personal-restore-stage hidden>
           <h4>不足している明細を追加復元</h4>
           <p class="vault-info">現在の明細を上書き・削除せず、重複や判断できない明細を除外します。</p>
-          <button type="button" id="restore-add-inspect" class="btn btn--secondary" disabled>追加復元の対象を確認</button>
+          <button type="button" id="restore-add-inspect" data-status-actions class="btn btn--secondary" disabled>追加復元の対象を確認</button>
           <p id="restore-add-preview" class="vault-info" aria-live="polite">ファイルを検証してから対象を確認してください。</p>
-          <button type="button" id="restore-add-button" class="btn btn--secondary" disabled>明細を追加復元</button>
+          <button type="button" id="restore-add-button" data-status-actions class="btn btn--secondary" disabled>明細を追加復元</button>
         </div>
         <div class="backup-card__footer backup-restore-actions" data-personal-restore-stage hidden>
           <h4>現在の明細を置き換える</h4>
           <label class="vault-check"><input type="checkbox" id="restore-ack" disabled>現在の本人明細をすべて置き換えることを確認しました</label>
-          <button type="button" id="restore-button" class="btn btn--danger-outline" disabled>置き換えて復元</button>
+          <button type="button" id="restore-button" data-status-actions class="btn btn--danger-outline" disabled>置き換えて復元</button>
         </div>
       </section>
     </div>
@@ -161,19 +161,19 @@
           <label for="ye-backup-confirm">パスワードの確認</label>
           <span class="password-field"><input id="ye-backup-confirm" type="password" maxlength="512" autocomplete="new-password"><button type="button" class="password-visibility" data-toggle-password="ye-backup-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
         </div>
-        <button type="button" class="btn btn--primary backup-save-button ye-backup-export" id="ye-backup-export"><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>従業員バックアップを保存</button>
+        <button type="button" class="btn btn--primary backup-save-button ye-backup-export" id="ye-backup-export" data-status-actions><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>従業員バックアップを保存</button>
       </section>
       <section class="card vault-section" aria-labelledby="ye-backup-restore-heading">
         <div class="vault-section__head"><h3 id="ye-backup-restore-heading">従業員データを復元</h3></div>
         <div class="backup-file-control"><label for="ye-restore-file" class="vault-file-label">バックアップファイル</label><input id="ye-restore-file" class="vault-file-input" type="file" accept=".payroll,application/octet-stream"></div>
         <div class="backup-secret-fields"><label for="ye-restore-password">復元パスワード</label><span class="password-field"><input id="ye-restore-password" type="password" maxlength="512" autocomplete="off"><button type="button" class="password-visibility" data-toggle-password="ye-restore-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span></div>
-        <button type="button" class="btn btn--secondary backup-verify" id="ye-restore-verify">ファイルを検証</button>
+        <button type="button" class="btn btn--secondary backup-verify" id="ye-restore-verify" data-status-actions>ファイルを検証</button>
         <p class="vault-info" id="ye-restore-preview" aria-live="polite">暗号化バックアップを選択してください。</p>
         <details id="ye-restore-people" class="ye-restore-people" hidden><summary id="ye-restore-people-summary">従業員別の復元内容</summary><ul id="ye-restore-people-list"></ul></details>
-        <button type="button" id="ye-restore-recheck" class="btn btn--secondary" hidden disabled>OneDriveの復元状態を確認</button>
+        <button type="button" id="ye-restore-recheck" data-status-actions class="btn btn--secondary" hidden disabled>OneDriveの復元状態を確認</button>
         <div id="ye-restore-diagnosis" class="vault-info ye-restore-diagnosis" role="status" aria-live="polite" hidden></div>
-        <button type="button" id="ye-restore-resume" class="btn btn--secondary" hidden disabled>照合して復元を再開</button>
-        <div class="backup-card__footer backup-restore-actions" id="ye-restore-actions" hidden><button type="button" id="ye-restore-commit" class="btn btn--secondary" disabled>従業員を追加復元</button></div>
+        <button type="button" id="ye-restore-resume" data-status-actions class="btn btn--secondary" hidden disabled>照合して復元を再開</button>
+        <div class="backup-card__footer backup-restore-actions" id="ye-restore-actions" hidden><button type="button" id="ye-restore-commit" data-status-actions class="btn btn--secondary" disabled>従業員を追加復元</button></div>
       </section>
     </div>
     <p id="ye-backup-status" class="vault-status" role="status" aria-live="polite"></p>
@@ -196,7 +196,7 @@
           <details class="backup-cloud-settings__form" id="backup-cloud-advanced" open>
             <summary>Microsoft接続の詳細設定</summary>
             <div class="backup-cloud-settings__fields"><label for="backup-cloud-client-id">Microsoft Entra Client ID</label>
-            <div class="backup-cloud-settings__input"><input id="backup-cloud-client-id" type="text" autocomplete="off" spellcheck="false" inputmode="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"><button type="button" id="backup-cloud-save" class="btn btn--secondary">保存</button></div>
+            <div class="backup-cloud-settings__input"><input id="backup-cloud-client-id" type="text" autocomplete="off" spellcheck="false" inputmode="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"><button type="button" id="backup-cloud-save" data-status-actions class="btn btn--secondary">保存</button></div>
             <p class="settings-redirect">リダイレクトURI <code id="backup-cloud-redirect-uri"></code></p></div>
           </details>
         </div>
@@ -224,7 +224,7 @@
               <span class="password-field"><input id="change-confirm" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="change-confirm" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span></div>
           </div>
           <label class="vault-check"><input type="checkbox" id="change-ack">バックアップを保存し、他のタブを閉じました</label>
-          <div class="settings-action-row"><button type="button" id="change-passphrase-button" class="btn btn--secondary">パスフレーズを変更</button></div>
+          <div class="settings-action-row"><button type="button" id="change-passphrase-button" data-status-actions class="btn btn--secondary">パスフレーズを変更</button></div>
           <p id="change-passphrase-status" class="vault-status" role="status" aria-live="polite"></p>
         </div>
       </section>
@@ -248,7 +248,7 @@
         <h3 id="settings-finance-income-title">Finance連携用の収入データ</h3>
         <p class="settings-note">通常は明細の保存・編集・削除時に自動更新します。Financeに収入が反映されないときに更新してください。初回連携はFinanceで行います。</p>
         <div class="settings-action-row">
-          <button type="button" id="payroll-income-publish" class="btn btn--secondary">連携データを再生成</button>
+          <button type="button" id="payroll-income-publish" data-status-actions class="btn btn--secondary">連携データを再生成</button>
         </div>
         <p id="payroll-income-publish-status" class="vault-status" role="status" aria-live="polite"></p>
       </section>
@@ -257,7 +257,7 @@
         <p class="settings-note">保存した年度が一覧に表示されない場合に確認します。検査だけでは明細は変更されません。</p>
         <div class="settings-action-row">
           <button type="button" id="orphan-year-check" class="btn btn--secondary">表示されない年度を確認</button>
-          <button type="button" id="orphan-year-recover" class="btn btn--secondary" hidden disabled>確認した年度を復旧</button>
+          <button type="button" id="orphan-year-recover" data-status-actions class="btn btn--secondary" hidden disabled>確認した年度を復旧</button>
         </div>
         <p id="orphan-year-status" class="vault-status" role="status" aria-live="polite"></p>
       </section>
@@ -279,7 +279,7 @@
           <div class="settings-legacy-actions">
             <button type="button" id="legacy-cleanup-check" class="btn btn--secondary">旧データを検査</button>
             <button type="button" id="migrate-legacy-cloud" class="btn btn--secondary">旧データを確認・移行</button>
-            <button type="button" id="legacy-cleanup-delete" class="btn btn--danger-outline">旧データを削除</button>
+            <button type="button" id="legacy-cleanup-delete" data-status-actions class="btn btn--danger-outline">旧データを削除</button>
           </div>
           <p id="migrate-legacy-cloud-status" class="vault-status" role="status" aria-live="polite"></p>
           <p id="legacy-cleanup-status" class="vault-status" role="status" aria-live="polite"></p>
@@ -289,7 +289,7 @@
           <p class="settings-legacy-caption">現在のデータを照合して、旧暗号データをごみ箱へ移動します。</p>
           <div class="settings-legacy-actions">
             <button type="button" id="cloud-cleanup-check" class="btn btn--secondary">削除対象を確認</button>
-            <button type="button" id="cloud-cleanup-delete" class="btn btn--danger-outline" hidden disabled>旧暗号データをごみ箱へ移動</button>
+            <button type="button" id="cloud-cleanup-delete" data-status-actions class="btn btn--danger-outline" hidden disabled>旧暗号データをごみ箱へ移動</button>
           </div>
           <p id="cloud-cleanup-status" class="vault-status" role="status" aria-live="polite"></p>
         </div>

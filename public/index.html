@@ -46,7 +46,7 @@
         <div>
           <h1>収入ダッシュボード</h1>
         </div>
-        <a class="btn btn--primary dashboard-upload" href="./upload/index.html" aria-label="PDFを追加"><svg class="icon" aria-hidden="true"><use href="#icon-upload"></use></svg><span>PDFを追加</span></a>
+        <a class="btn btn--primary dashboard-upload" data-status-actions href="./upload/index.html" aria-label="PDFを追加"><svg class="icon" aria-hidden="true"><use href="#icon-upload"></use></svg><span>PDFを追加</span></a>
       </div>
 
       <div class="period-switcher" aria-label="表示期間の切り替え">
@@ -176,7 +176,7 @@
             <ul class="statement-list" id="main-records"></ul>
           </section>
           <section class="statement-column" aria-labelledby="side-list-heading">
-            <div class="statement-column__heading"><h3 id="side-list-heading">副業</h3><span class="count-badge" id="side-count">0件</span><button type="button" class="btn btn--ghost btn--small side-zip-button" id="download-side-zip" disabled>PDFをZIP保存（全件）</button></div>
+            <div class="statement-column__heading"><h3 id="side-list-heading">副業</h3><span class="count-badge" id="side-count">0件</span><button type="button" class="btn btn--ghost btn--small side-zip-button" id="download-side-zip" data-status-actions disabled>PDFをZIP保存（全件）</button></div>
             <ul class="statement-list" id="side-records"></ul>
           </section>
         </div>

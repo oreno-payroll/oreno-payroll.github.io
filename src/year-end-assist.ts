@@ -272,9 +272,8 @@ function updateUnsavedForecastPreview():void {
  salaryNote.hidden=false;annualNote.hidden=false;
 }
 function markForecastDirty(){forecastDirty=true;setLocalError(forecastError);updateForecastSaveState();}
-function updateBonusSaveState(){updateForecastSaveState();}
-function markBonusDirty(){bonusDirty=true;setLocalError(bonusError);updateBonusSaveState();}
-function resetBonusForm(){bonusDirty=false;bonusClearedMonth='';bonusLastMonth='';bonusMonthInput.value='';bonusValueInput.value='';setLocalError(bonusError);updateBonusSaveState();}
+function markBonusDirty(){bonusDirty=true;setLocalError(bonusError);updateForecastSaveState();}
+function resetBonusForm(){bonusDirty=false;bonusClearedMonth='';bonusLastMonth='';bonusMonthInput.value='';bonusValueInput.value='';setLocalError(bonusError);updateForecastSaveState();}
 type BonusInputSnapshot={month:string;amount:string;clearedMonth:string;lastMonth:string};
 function captureBonusInput():BonusInputSnapshot{
  return {month:bonusMonthInput.value,amount:bonusValueInput.value,clearedMonth:bonusClearedMonth,lastMonth:bonusLastMonth};
@@ -282,7 +281,7 @@ function captureBonusInput():BonusInputSnapshot{
 function restoreBonusInput(snapshot:BonusInputSnapshot){
  bonusMonthInput.value=snapshot.month;bonusValueInput.value=snapshot.amount;
  bonusClearedMonth=snapshot.clearedMonth;bonusLastMonth=snapshot.lastMonth;
- bonusDirty=true;updateBonusSaveState();
+ bonusDirty=true;updateForecastSaveState();
 }
 type BonusForecastChange={month:string;amount:number}|{month:string;remove:true};
 function requestedBonusChange():BonusForecastChange|undefined{
@@ -328,7 +327,7 @@ async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,
  if(modalStatus){
   appStatus.clear();modalStatus.textContent=`${description}中…`;modalStatus.setAttribute('role','status');modalStatus.dataset.state='loading';
  }else showBusy(description,scope);
- updateDirectoryControls();updateYearControls();updateForecastSaveState();updateBonusSaveState();
+ updateDirectoryControls();updateYearControls();updateForecastSaveState();
  let failed=false;
  try{await fn();}
  catch(err){
@@ -349,7 +348,7 @@ async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,
   busy=false;if(!failed&&authorized()){if(_showSuccess)appStatus.show('success',`${description.replace(/を保存中$/,'の保存').replace(/を削除中$/,'の削除')}が完了しました`,false,{scope});else appStatus.clear(scope);}
   if(failed&&!selected)directory.hidden=false;
   if(selected&&data)updateDrafts(true);
-  updateDirectoryControls();updateYearControls();updateForecastSaveState();updateBonusSaveState();
+  updateDirectoryControls();updateYearControls();updateForecastSaveState();
  }
 }
 /** One decision for all draft categories; never ask again for the same navigation. */
@@ -538,8 +537,7 @@ function renderYear(){
  const bonusHeadline=$<HTMLElement>('yea-bonus-result');
  bonusHeadline.hidden=!bonusRows;bonusHeadline.textContent=bonusRows?`保存済みの賞与見込み：${bonusRows}`:'';
  if(!forecastDirty&&!bonusDirty)forecastBaseline=data;
- forecastDirty=false;renderEstimateMonths();updateForecastSaveState();
- updateBonusSaveState();updateDrafts();
+ forecastDirty=false;renderEstimateMonths();updateDrafts();
 }
 /** 支給日の暦年に属する実績・見込みを、画面表示と同じソースから月別に再集計。 */
 function renderTaxableBreakdown():void {
@@ -668,7 +666,7 @@ function saveForecast(){
     const radio=methodChoices.querySelector<HTMLInputElement>(`input[value="${previousInput.method}"]`);if(radio)radio.checked=true;
     renderEstimateMonths();
    }
-   bonusMonthInput.value='';bonusValueInput.value='';bonusClearedMonth='';bonusLastMonth='';updateBonusSaveState();
+   bonusMonthInput.value='';bonusValueInput.value='';bonusClearedMonth='';bonusLastMonth='';updateForecastSaveState();
   },true,'ye-forecast-save');
  }catch(err){setLocalError(forecastError,err instanceof Error?err.message:'見込み額の入力内容を確認してください。');}
 }
@@ -1069,7 +1067,7 @@ async function saveAllDocuments(){
   appStatus.clear(noticeScope);
   if(authorized())recordNotification('ye-document-save',writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
  }finally{
-  busy=false;savingDocuments=false;updateYearControls();updateDrafts();updateForecastSaveState();updateBonusSaveState();
+  busy=false;savingDocuments=false;updateYearControls();updateDrafts();updateForecastSaveState();
  }
 }
 async function recoverDocuments(){
@@ -1099,7 +1097,7 @@ async function recoverDocuments(){
   resetSaveRecoveryStateAfterSuccess();uploadAccordion.open=true;
   appStatus.show('success','保存状態を確認しました。保存済みの変更は反映し、未保存の入力は保持しました。',false,{scope:noticeScope,code:'ye-document-recovery'});recoveryNoticeTarget=undefined;
  }catch(error){saveRecoveryStatus.setAttribute('role','alert');saveRecoveryStatus.textContent=`OneDriveの確認に失敗しました：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`;if(authorized())recordNotification('ye-document-recovery','error',noticeReason(error));}
- finally{busy=false;updateYearControls();updateDrafts();updateForecastSaveState();updateBonusSaveState();}
+ finally{busy=false;updateYearControls();updateDrafts();updateForecastSaveState();}
 }
 function bind(){
  zipDownload.addEventListener('click',()=>{

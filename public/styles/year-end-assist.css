@@ -71,7 +71,7 @@
 
 /* One accordion contains all editing controls; closed after saving. */
 /* All three year-end accordions share one header, border, icon and type scale. */
-.yea-accordion{padding:0!important;overflow:hidden;min-width:0}
+.yea-accordion{padding:0;overflow:hidden;min-width:0}
 .yea-upload-summary{padding:16px 20px;user-select:none;min-height:54px}
 .yea-upload-summary strong{font-size:14px;font-weight:800}
 .yea-accordion[open]>.yea-upload-summary{border-bottom:1px solid var(--color-border)}

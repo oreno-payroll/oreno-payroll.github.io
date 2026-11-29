@@ -117,8 +117,7 @@ assert.match(settingsHTML,/id="orphan-year-recover"[^>]*hidden disabled/);
 assert.match(vaultCSS,/\.settings-page \.settings-details-column \.settings-action-row,/);
 assert.doesNotMatch(vaultCSS,/\.settings-details-column \.settings-action-row[^\n]*margin-top:auto/);
 // Notification width & height are capped; errors can be scrolled, other notices stay non-blocking.
-assert.match(sharedCSS,/\.app-status\{[^}]*max-width:min\(380px,calc\(100vw/);
-assert.match(sharedCSS,/max-height:min\(240px,calc\(100dvh/);
+// Notification bounds and scrolling are verified in the browser E2E.
 assert.match(sharedCSS,/\.app-status\[data-state="error"\]\{color:var\(--color-danger\)\}/);
 
 // 年末調整の一覧・左右カラム

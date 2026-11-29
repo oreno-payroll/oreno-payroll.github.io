@@ -487,6 +487,7 @@ function renderReview(): void {
   $("selected-name").textContent = entry.file.name;
   $("selected-meta").textContent = `${formatBytes(entry.file.size)}${entry.pages ? ` · ${entry.pages}ページ` : ""} · 原本ファイル`;
   readResult.className = "read-result";
+  readResult.textContent = "";
   if (duplicated().has(entry.id)) {
     readResult.textContent = "同一内容のPDFは一覧内で最初の1件だけ保存します。このファイルは保存対象外です。";
     readResult.classList.add("read-result--warning");
@@ -498,14 +499,9 @@ function renderReview(): void {
       if (parsed.layout?.status === "suspect") {
         readResult.textContent = `PDFの書式変更が疑われるため、自動入力を停止しました。原本を確認し、各欄を手動入力してください。${parsed.warnings.join(" / ")}`;
         readResult.classList.add("read-result--warning");
-      } else {
-        const source = parsed.profile === "main" ? "本業" : "副業";
-        const count = Object.keys(parsed.fields).filter(key => parsed.fields[key as FieldKey] !== undefined).length;
-        readResult.textContent = `${source}の${parsed.fields.kind === "bonus" ? "賞与" : "給与"}明細と判定し、${count}項目を自動入力しました。${parsed.sourcePage ? `取得元は${parsed.sourcePage}ページ目です。` : ''}原本と照合してから確認してください。`;
-        if (parsed.warnings.length) {
-          readResult.classList.add("read-result--warning");
-          readResult.textContent += ` ${isReviewed(entry) ? "確認済み" : "要確認"}：${parsed.warnings.join(" / ")}`;
-        }
+      } else if (parsed.warnings.length) {
+        readResult.classList.add("read-result--warning");
+        readResult.textContent = `${isReviewed(entry) ? "確認済み" : "要確認"}：${parsed.warnings.join(" / ")}`;
       }
     } else {
       readResult.textContent = `${entry.pages}ページ / ${entry.textCount}件の文字を取得しました。${parsed?.warnings.join(" / ") ?? "項目を手動で確認してください。"}`;
@@ -521,6 +517,7 @@ function renderReview(): void {
     readResult.classList.add("read-result--error");
     readResult.textContent = `PDFを読み取れませんでした。${entry.error ?? "ファイル形式をご確認ください。"}`;
   }
+  readResult.hidden = !readResult.textContent;
   for (const key of FIELDS) {
     if (key === "job" || key === "kind") {
       // 同じnameに複数あるradioはRadioNodeListになるので個別にcheckedを同期。

@@ -312,11 +312,6 @@
 .review-panel .field--manual .field__label::after { content: ' · 手入力'; color: #687b91; font-size: 10px; font-weight: 600; }
 .progress-copy #progress-text { max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 
-.field-source-note { margin: -12px 0 17px; color: var(--color-muted); font-size: 10px; line-height: 1.6; }
-.field-source-note__sample { display:inline-block; width:12px; height:12px; vertical-align:middle; border:1px solid #c6d2df; border-radius:3px; background:#fff; margin-right:3px; }
-.field-source-note__sample--auto { border-color:#8ea9dc; background:#f6f9ff; }
-.field-source-note__sample--missing { border-color:#e6b65d; background:#fffdf8; }
-.field-source-note__sample:not(:first-child) { margin-left:8px; }
 
 
 /* 低い画面やスマホ横向きでは固定ビューポートの二重スクロールを解除する。 */

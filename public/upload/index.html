@@ -109,8 +109,7 @@
                 <button class="btn btn--small btn--square btn--ghost" id="diagnostic-button" type="button" title="詳細診断" aria-label="詳細診断"><svg class="icon" aria-hidden="true"><use href="#icon-info"></use></svg></button>
               </div>
             </div>
-            <div class="read-result" id="read-result" role="status" aria-live="polite"></div>
-            <p class="field-source-note"><span class="field-source-note__sample field-source-note__sample--auto" aria-hidden="true"></span> PDFから取得 <span class="field-source-note__sample" aria-hidden="true"></span> 手入力 <span class="field-source-note__sample field-source-note__sample--missing" aria-hidden="true"></span> 未取得。原本と照合してください。</p>
+            <div class="read-result" id="read-result" role="status" aria-live="polite" hidden></div>
             <section class="analysis-issues" id="analysis-issues" aria-labelledby="analysis-issues-heading" hidden>
               <div class="analysis-issues__head"><strong id="analysis-issues-heading">読み取り時の確認事項</strong><span id="analysis-issues-count"></span></div>
               <ul id="analysis-issues-list"></ul>

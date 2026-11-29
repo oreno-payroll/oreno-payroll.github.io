@@ -1659,3 +1659,70 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  await page.evaluate(()=>window.conflictFixture.changeMemo('third device synthetic memo'));await save.click();await expect(panel).toBeVisible();await expect(latest).toHaveValue('third device synthetic memo');
  await review.click();await save.click();await expect(panel).toBeHidden();await expect(latest).toHaveValue('');await expect(save).toBeDisabled();expect(await page.evaluate(()=>window.conflictFixture.remote.memo)).toBe('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(2);
 });
+
+
+// Run the production review renderer with synthetic parsing results on the actual upload DOM.
+// No account, PDF storage, or network connection to Graph is required.
+test('upload hides routine extraction notices and keeps actionable warnings across selections', async ({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
+ const start=source.indexOf('function renderReview(): void {'),end=source.indexOf('function render(): void {',start+1);
+ if(start<0||end<=start)throw Error('upload review fixture boundary changed');
+ const fixture=stripTypeScriptTypes(`
+ const $=id=>document.getElementById(id);
+ const reviewEmpty=$('review-empty'),reviewContent=$('review-content'),readResult=$('read-result'),reviewForm=$('review-form'),employerInput=$('employer-id');
+ const FIELDS=['job','kind','targetMonth'];
+ const employerDirectory=[]; const saving=false,employerLoading=false;
+ let entry,duplicate=false,approved=false;
+ const selectedEntry=()=>entry,duplicated=()=>duplicate?new Set([1]):new Set(),isReviewed=()=>approved;
+ const formatBytes=n=>String(n)+' B';
+ const renderEmployerSelect=()=>{},updateConditionalFields=()=>{},renderIssues=()=>{};
+ `+source.slice(start,end)+`
+ document.querySelector('.workspace').classList.remove('is-empty');
+ window.reviewFixture=(state={})=>{
+   duplicate=Boolean(state.duplicate);approved=Boolean(state.approved);
+   entry=state.empty?undefined:{id:1,file:{name:'synthetic-review.pdf',size:123},pages:1,textCount:16,currentPage:1,
+     status:state.status??'ready',form:{job:state.job??'main',kind:state.kind??'salary',targetMonth:'2026-12'},
+     parsed:state.unknown?{warnings:['合成未対応書式']}: {profile:state.job??'main',layout:{status:state.suspect?'suspect':'ok'},fields:{kind:state.kind??'salary'},warnings:state.warnings??[],sourcePage:1},
+     error:'合成読取エラー'};
+   renderReview();
+ };
+ `,{mode:'strip'});
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ await page.goto('/upload/index.html');
+ await expect.poll(()=>page.evaluate(()=>typeof window.reviewFixture)).toBe('function');
+ const result=page.locator('#read-result');
+ const show=state=>page.evaluate(s=>window.reviewFixture(s),state);
+ const quiet=async(state={})=>{
+   await show(state);await expect(result).toHaveJSProperty('hidden',true);await expect(result).toHaveText('');await expect(result).toBeHidden();
+   expect(await result.evaluate(e=>({height:e.getBoundingClientRect().height,display:getComputedStyle(e).display}))).toEqual({height:0,display:'none'});
+ };
+ await expect(page.locator('.field-source-note')).toHaveCount(0);
+ await quiet();
+ await expect(page.locator('[name="targetMonth"]')).toHaveValue('2026-12');
+ await expect(page.locator('[name="job"][value="main"]')).toBeChecked();
+ await quiet({job:'side',kind:'bonus'});
+ await expect(page.locator('[name="job"][value="side"]')).toBeChecked();
+ await expect(page.locator('[name="kind"][value="bonus"]')).toBeChecked();
+ for(const theme of ['light','dark']){
+   await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+   for(const [state,word,css] of [
+     [{warnings:['合成警告']},'要確認：合成警告','read-result--warning'],
+     [{warnings:['合成警告'],approved:true},'確認済み：合成警告','read-result--warning'],
+     [{suspect:true,warnings:['合成書式変更']},'自動入力を停止しました','read-result--warning'],
+     [{unknown:true},'合成未対応書式','read-result--warning'],
+     [{status:'no-text'},'文字情報を取得できませんでした','read-result--warning'],
+     [{duplicate:true},'保存対象外','read-result--warning'],
+     [{status:'duplicate'},'二重登録','read-result--warning'],
+     [{status:'error'},'合成読取エラー','read-result--error'],
+     [{status:'reading'},'PDFを読み取っています','read-result'],
+     [{status:'queued'},'PDFを読み取っています','read-result'],
+   ]){
+     await show(state);await expect(result).toBeVisible();await expect(result).toContainText(word);
+     await expect(result).toHaveClass(css==='read-result'?'read-result':`read-result ${css}`);
+     await expect(result).not.toContainText('項目を自動入力しました');
+     await quiet();await expect(result).toHaveClass('read-result');
+   }
+ }
+ await show({empty:true});await expect(result).toBeHidden();
+});

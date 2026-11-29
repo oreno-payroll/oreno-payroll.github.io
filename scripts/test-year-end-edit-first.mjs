@@ -30,7 +30,9 @@ assert.doesNotMatch(html,/id="yea-preview"|id="yea-preview-result"|id="yea-bonus
 assert.doesNotMatch(ui,/noPayCheck|repo\.setNoPay\(/);
 assert.match(ui,/input\.addEventListener\('input',\(\)=>\{input\.dataset\.userEdited='true';markForecastDirty\(\);\}\)/);
 assert.match(ui,/methodChoices\.addEventListener\('change'/);
-const local=ui.slice(ui.indexOf('function markForecastDirty('),ui.indexOf('function updateBonusSaveState('));
+const start=ui.indexOf('function markForecastDirty('),end=ui.indexOf('function resetBonusForm(',start);
+assert.ok(start>=0&&end>start,'forecast and bonus input handlers exist');
+const local=ui.slice(start,end);
 assert.doesNotMatch(local,/\brepo\.|\baction\(|\bloadYear\(/);
 assert.match(ui,/showYearPlaceholders\(\)/);
 const loadSection=ui.slice(ui.indexOf('async function loadYear('),ui.indexOf('function renderYear('));

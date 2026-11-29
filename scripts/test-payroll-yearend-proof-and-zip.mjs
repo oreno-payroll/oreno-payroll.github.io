@@ -106,7 +106,7 @@ function makeEditor(loaded){
   memoInput,memoButton,memoState,memoReview,memoConflictPanel,memoLatest,bonusMonthInput,bonusValueInput,commit,bonusClearedMonth:'',bonusLastMonth:'',busy:false,saveRecoveryRequired:null,
   yearContent:node(),uploadContext:'',uploadAccordion:node(),forecastError:node(),bonusError:node(),zipDownload:node(),pendingDeletions:new Map(),methodChoices:{querySelector:()=>null},
   fields:[],estimateMonths:{querySelectorAll:()=>ctx.fields},selectedMethod:()=> 'manual',setLocalError(n,v=''){n.textContent=v;},renderTaxableBreakdown(){},updateForecastSaveState(){},updateDrafts(){},
-  renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));},
+  renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));ctx.updateForecastSaveState();},
   validateForecastEditor:()=>true,salaryUpdateRequested:()=>ctx.forecastDirty,displayDate:v=>v,yen:String,captureOperationAuthorization:()=>()=>ctx.authorized,authorized:true,
   action(_description,fn){ctx.pending=fn();},window:{addEventListener(){}},people:[],fileQueue:[],savedEdits:new Map(),pendingGroupExpanded:false,activeDraft:null,activeSavedId:null,uiPdf:node(),showSkippedResult(){}};
  runInNewContext(strip(functions)+'\nObject.assign(globalThis,{renderYear,saveForecast,applyDocumentResult,markForecastDirty,markBonusDirty,clearMemoConflict,updateMemoControls});renderYear();',ctx);

@@ -191,8 +191,6 @@
 .analysis-issues > p { margin: 9px 0 0; font-size: 10px; color: var(--state-warning-text); }
 .field--missing .field__label { color: var(--state-warning-text); }
 .field--missing .input { border-color: #e6b65d; background: #fffdf8; }
-@media (max-width: 640px) {
-}
 
 /* 賞与と給与の専用項目をそれぞれ必要なときだけ表示する。 */
 .review-panel .field[data-bonus-only][hidden],
@@ -203,7 +201,6 @@
   .upload-page {
     display: flex;
     flex-direction: column;
-    height: calc(100dvh - 86px);
     min-height: 0;
     overflow: hidden;
     padding: 17px 0 12px;
@@ -280,8 +277,8 @@
 
   .upload-page > .notice--privacy { flex: none; margin-bottom: 10px; padding: 7px 10px; font-size: 10px; }
   .upload-page > .notice--privacy .icon { width: 14px; height: 14px; }
-  .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows:auto auto; gap: 9px; }
-  .workspace.is-empty { flex: none; grid-template-rows: auto; width: 100%; }
+  .workspace { min-height: 0; grid-template-columns: minmax(0,1fr); grid-template-rows:auto auto; gap: 9px; }
+  .workspace.is-empty { grid-template-rows: auto; }
   .upload-left { display: flex; flex-direction: column; min-height: 0; gap: 8px; }
   .upload-left .upload-zone-card { flex: none; padding: 5px; }
   .upload-left .zone-content { min-height: 73px; padding: 7px; }
@@ -324,7 +321,7 @@
 
 /* 低い画面やスマホ横向きでは固定ビューポートの二重スクロールを解除する。 */
 @media (max-height: 620px), (max-width: 640px) and (orientation: landscape) {
-  .upload-page { height: auto !important; min-height: 0; overflow: visible; }
+  .upload-page { min-height: 0; overflow: visible; }
   .upload-page .workspace { flex: none; height: auto; min-height: 0; grid-template-rows: auto auto; align-items: stretch; }
   .upload-page .upload-left { height: auto; max-height: none; overflow: visible; }
   .upload-page .upload-left .file-list { flex: none; max-height: min(45vh, 290px); min-height: 0; overflow-y: auto; }
@@ -336,10 +333,6 @@
   .upload-page .save-bar__button { width: 100%; min-width: 0; }
   .upload-page .selected-file { min-width: 0; }
   .upload-page .file-list__text { flex: 1; overflow: hidden; }
-}
-@media (max-width: 640px) {
-
-
 }
 
 /* OneDrive save activity: show honest per-file byte progress and elapsed cloud wait. */
@@ -384,11 +377,7 @@
 .save-duplicates__list li span{overflow-wrap:anywhere}
 .save-duplicates__home{font-size:12px;font-weight:750;justify-self:start;text-decoration:underline;text-underline-offset:3px}
 
-/* PAYROLL-DESKTOP-EMPTY-UPLOAD-20261123
- * Desktop's two-column rule overrode .workspace.is-empty, leaving a tiny picker
- * at the upper left with a ghost second column. Enlarge only the empty state.
- * With files selected, retain the compact uploader, file list, and review panel.
- */
+/* Empty upload: one spacious, top-aligned picker; populated layout stays compact. */
 @media (min-width: 861px) {
   .upload-page .workspace.is-empty {
     grid-template-columns: minmax(0, 1fr);
@@ -423,10 +412,7 @@
   .upload-page .workspace.is-empty .zone-copy h2 { font-size: 16px; }
 }
 
-/* PAYROLL-UPLOAD-FOOTER-FIT-20261123
- * Flex distributes the viewport between header and content.
- * Intentionally allow natural scrolling on narrow or short viewports.
- */
+/* Flex distributes the viewport between header and content. Short windows scroll naturally. */
 @media (min-width: 861px) and (min-height: 621px) {
   body.payroll-upload-viewport {
     display: flex;
@@ -445,7 +431,6 @@
   body.payroll-upload-viewport .site-header { flex: 0 0 auto; }
   body.payroll-upload-viewport .upload-page {
     flex: 1 1 auto;
-    height: auto;
     min-height: 0;
   }
 }

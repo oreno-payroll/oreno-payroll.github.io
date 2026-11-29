@@ -272,12 +272,14 @@ test('empty desktop upload is top-aligned and spacious, populated and mobile lay
     return;
   }
   await expect(drop).toBeVisible();
+  await expect(mobilePicker).toBeHidden();
   const empty = await drop.boundingBox();
   const area = await workspace.boundingBox();
   expect(empty).not.toBeNull();
   expect(area).not.toBeNull();
   expect(empty.width).toBeGreaterThan(420);
   expect(empty.height).toBeGreaterThan(210);
+  expect(area.width - empty.width).toBeLessThan(40);
   expect(Math.abs((empty.x + empty.width / 2) - (area.x + area.width / 2))).toBeLessThan(30);
   expect(Math.abs(empty.y - area.y)).toBeLessThan(30); // top-aligned within content workspace
   await workspace.evaluate(node => node.classList.remove('is-empty'));
@@ -292,9 +294,12 @@ test('empty desktop upload is top-aligned and spacious, populated and mobile lay
   const tabletWorkspace = await workspace.boundingBox();
   expect(tabletWorkspace).not.toBeNull();
   expect(Math.abs(tablet.y - tabletWorkspace.y)).toBeLessThan(30);
+  expect(tabletWorkspace.width - tablet.width).toBeLessThan(40);
+  await workspace.evaluate(node => node.classList.remove('is-empty'));
+  expect((await drop.boundingBox()).height).toBeLessThan(tablet.height);
 });
 
-// PAYROLL-UPLOAD-FOOTER-FIT-20261123: synthetic-only layout checks, no Microsoft account or real PDF.
+// Synthetic-only viewport fit checks, no Microsoft account or real PDF.
 test('desktop upload has no footer-caused document scroll, including populated layout', async ({ page, isMobile }) => {
   if (isMobile) return; // On mobile, allow necessary natural page scrolling.
   for (const [width, height] of [[1280, 800], [820, 900]]) {
@@ -333,6 +338,18 @@ test('desktop upload has no footer-caused document scroll, including populated l
     expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
     expect(panel.overflowY).toBe('auto');
   }
+  // Short windows allow natural scrolling rather than clipping the review.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto('/upload/index.html');
+  await page.locator('.workspace').evaluate(node => node.classList.remove('is-empty'));
+  const short = await page.locator('.review-panel').evaluate(panel => {
+    const sample = document.createElement('div');
+    sample.style.height = '1800px';
+    panel.append(sample);
+    return { height: document.documentElement.scrollHeight, viewport: innerHeight, overflowY: getComputedStyle(panel).overflowY };
+  });
+  expect(short.height).toBeGreaterThan(short.viewport);
+  expect(short.overflowY).toBe('visible');
 });
 
 // Round4/B: real upload UI exercised with a text-only, synthetic, single-page PDF.
@@ -825,6 +842,18 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
   }
   await page.setViewportSize(originalViewport);
   await fixture('year-end-assist/index.html');
+  // Rendered accordion spacing and separators, independent of CSS syntax.
+  const headers=await page.evaluate(theme=>{
+   document.documentElement.dataset.theme=theme;const detail=document.getElementById('yea-content');detail.hidden=false;
+   const result=[...detail.querySelectorAll('.yea-accordion')].map(node=>{
+    const summary=node.querySelector('summary'),wasOpen=node.open;node.open=false;const closed=getComputedStyle(summary).borderBottomWidth;
+    node.open=true;const card=node.getBoundingClientRect(),head=summary.getBoundingClientRect(),c=getComputedStyle(node),s=getComputedStyle(summary);
+    const value={flush:Math.abs(head.left-card.left-parseFloat(c.borderLeftWidth))<1&&Math.abs(head.top-card.top-parseFloat(c.borderTopWidth))<1&&Math.abs(card.right-head.right-parseFloat(c.borderRightWidth))<1,padding:s.padding,font:s.fontSize,closed,open:parseFloat(s.borderBottomWidth)};
+    node.open=wasOpen;return value;
+   });detail.hidden=true;return result;
+  },theme);
+  expect(headers).toHaveLength(3);
+  for(const head of headers){expect(head.flush).toBe(true);expect(head.padding).toBe(headers[0].padding);expect(head.font).toBe(headers[0].font);expect(head.closed).toBe('0px');expect(head.open).toBeGreaterThan(0);}
   const modal=await page.evaluate(theme=>{
    document.documentElement.dataset.theme=theme;
    const add=document.querySelector('#yea-create-dialog');add.showModal();
@@ -1429,7 +1458,7 @@ function yearEndRecoveryFixtureScript(stripTypeScriptTypes){
  let fileQueue=[{id:1,file,draft,personId:selected,year:activeYear,hash:'a'.repeat(64),status:'ready',fieldErrors:new Set()}],activeDraft=1,activeSavedId=null,pendingGroupExpanded=false;
  const savedEdits=new Map(),pendingDeletions=new Map();let forecastDirty=false,bonusDirty=false,memoDirty=false;
  const isChanged=()=>false,validateSavedEdit=()=>null,validateQueueItem=()=>null,requiresAmountApproval=()=>false,documentAmountWarnings=()=>[],renderAmountReview=()=>{};
- const updateYearControls=()=>{},updateForecastSaveState=()=>{},updateBonusSaveState=()=>{},updateDrafts=()=>updateSaveState(),renderYear=()=>updateSaveState();
+ const updateYearControls=()=>{},updateForecastSaveState=()=>{},updateDrafts=()=>updateSaveState(),renderYear=()=>updateSaveState();
  const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text??'';return e;};
  const say=(m,k)=>appStatus.show(k,m);const showBusy=(m,scope)=>appStatus.show('loading',m+'…',false,{scope});
  let saves=0,recoveries=0,operation=null;

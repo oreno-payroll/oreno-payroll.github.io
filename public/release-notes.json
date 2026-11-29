@@ -1,6 +1,10 @@
 [
   {
     "version": "1.3.9",
+    "date": "2026-11-29",
+    "dateKind": "published",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/30",
+    "stats": {"files": 10, "additions": 146, "deletions": 34},
     "title": "年末調整の登録済み明細の競合対策",
     "summary": "別端末の明細更新を保護し、削除済み明細の未保存編集も確認できるようにしました。",
     "sections": {

@@ -83,7 +83,7 @@ const prev={...sample,id:'edit',revision:1,fileHash:'edit-hash',pdfSize:10};
 const remove={...prev,id:'delete',fileHash:'delete-hash'};
 const file={size:15},pendingFile={size:20};
 const items=[{id:1,status:'ready',file,hash:'new-hash',draft:{...sample},fieldErrors:new Set()},{id:2,status:'ready',file:pendingFile,hash:'pending-hash',draft:{...sample},fieldErrors:new Set()}];
-const edits=new Map([['edit',{draft:{...sample,taxable:200},fieldErrors:new Set()}]]),deletions=new Map([['delete',1]]);
+const edits=new Map([['edit',{draft:{...sample,taxable:200},baseline:{...sample},expectedRevision:1,fieldErrors:new Set()}]]),deletions=new Map([['delete',1]]);
 const before={documents:[prev,remove]},latest={documents:[{...prev,taxable:200,revision:2},{...sample,id:'new',fileHash:'new-hash',pdfSize:15,revision:1}]};
 const verified=new Map([[file,'new']]);
 const recovered=plan(before,latest,verified,items,edits,deletions);
@@ -94,6 +94,7 @@ assert.throws(()=>plan(before,latest,new Map(),items,edits,deletions),/別の画
 assert.throws(()=>plan(before,{documents:[{...prev,taxable:999,revision:2},remove]},new Map(),items,edits,deletions),/別の画面/,'stale edits are not rebased');
 assert.throws(()=>plan(before,{documents:[prev,{...remove,revision:2}]},new Map(),items,edits,deletions),/別の画面/,'stale deletion is not rebased');
 assert.throws(()=>plan(before,{documents:[{...latest.documents[0],revision:3},latest.documents[1]]},verified,items,edits,deletions),/別の画面/);
+assert.throws(()=>plan({documents:[{...prev,revision:2},remove]},{documents:[{...prev,taxable:200,revision:3},remove]},new Map(),[],edits,new Map()),/別の画面/,'recovery cannot certify a stale edit using a newer baseline');
 console.log('PASS: committed addition/edit/deletion reconciliation, untouched drafts, conflict refusal without mutation');
 
 // Exercise the actual recovery click handler, not just its comparison helper.

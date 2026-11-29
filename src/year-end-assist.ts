@@ -55,7 +55,7 @@ type QueueItem={id:number;file:File;draft:DraftDocument|null;personId:PersonId;y
 let fileQueue:QueueItem[]=[];
 let activeDraft:number|null=null;
 let activeSavedId:string|null=null;
-type SavedEdit={draft:DraftDocument;fieldErrors:Set<string>};
+type SavedEdit={draft:DraftDocument;fieldErrors:Set<string>;expectedRevision:number;baseline:DraftDocument};
 const savedEdits=new Map<string,SavedEdit>();
 /** A cross-tab-safe deletion draft; no remote write happens until Save. */
 const pendingDeletions=new Map<string,number>();
@@ -321,7 +321,7 @@ function restoreForecastInput(snapshot:ForecastInputSnapshot){
  forecastDirty=true;updateForecastSaveState();
 }
 function clearDrafts(){documentSaveError="";fileQueue=[];activeDraft=null;activeSavedId=null;savedEdits.clear();pendingDeletions.clear();pendingGroupExpanded=false;drafts.replaceChildren();uiPdf.value='';updateDrafts();}
-function pendingEdits(){return Boolean(fileQueue.length||pendingDeletions.size)||[...savedEdits].some(([id,edit])=>{const original=data?.documents.find(r=>r.id===id);return Boolean(original&&isChanged(original,edit));});}
+function pendingEdits(){return Boolean(fileQueue.length||pendingDeletions.size||savedEdits.size);}
 async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,code:NoticeCode='yearEnd',target?:object|string,modalStatus?:HTMLElement){
  if(busy)return;
  busy=true;const authorized=captureOperationAuthorization(),scope=appStatus.begin(code,target);
@@ -357,7 +357,7 @@ function captureDetailConsent():()=>boolean{
  const authorized=captureOperationAuthorization(),id=selected,year=activeYear,loaded=data;
  const files=fileQueue.map(q=>q.file);
  const state=()=>JSON.stringify({memo:memoInput.value,memoDirty,forecastDirty,bonusDirty,forecast:captureForecastInput(),bonus:[bonusMonthInput.value,bonusValueInput.value],
-  queue:fileQueue.map(q=>[q.id,q.personId,q.year,q.hash,q.status,q.draft,q.error,[...q.fieldErrors]]),edits:[...savedEdits].map(([id,e])=>[id,e.draft,[...e.fieldErrors]]),deletions:[...pendingDeletions]});
+  queue:fileQueue.map(q=>[q.id,q.personId,q.year,q.hash,q.status,q.draft,q.error,[...q.fieldErrors]]),edits:[...savedEdits].map(([id,e])=>[id,e.expectedRevision,e.draft,[...e.fieldErrors]]),deletions:[...pendingDeletions]});
  const snapshot=state();
  return ()=>authorized()&&!busy&&selected===id&&activeYear===year&&data===loaded&&files.length===fileQueue.length&&files.every((file,i)=>fileQueue[i].file===file)&&state()===snapshot;
 }
@@ -695,10 +695,11 @@ const recordDraft=(r:DocumentRecord):DraftDocument=>({
 const selectedRecord=()=>data?.documents.find(r=>r.id===activeSavedId&&!pendingDeletions.has(r.id));
 const effectiveSavedDraft=(r:DocumentRecord)=>savedEdits.get(r.id)?.draft??recordDraft(r);
 function isChanged(r:DocumentRecord,e:SavedEdit):boolean{
- return reviewFields.some(k=>r[k]!==e.draft[k]);
+ return r.revision!==e.expectedRevision||e.fieldErrors.size>0||reviewFields.some(k=>e.baseline[k]!==e.draft[k]);
 }
 function validateSavedEdit(record:DocumentRecord,edit:SavedEdit):string|null{
  const d=edit.draft;
+ if(record.revision!==edit.expectedRevision)return '別の端末で明細が更新されました。入力内容は保持しています。変更を取り消すと最新の明細を確認できます。';
  if(edit.fieldErrors.size)return '金額は円単位の整数で入力してください。';
  if(!validDate(d.paymentDate)||Number(d.paymentDate.slice(0,4))!==activeYear)return '支給日が対象年と一致しません。';
  if(!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(d.targetMonth))return '対象年月が正しくありません。';
@@ -749,7 +750,7 @@ function renderAmountReview(){
  const draft=queue?.status==='ready'?queue.draft:record&&edit&&isChanged(record,edit)?edit.draft:null;
  const warnings=draft?documentAmountWarnings(draft):[];
  const invalid=record&&edit?validateSavedEdit(record,edit):queue?validateQueueItem(queue):null;
- for(const control of Array.from(reviewForm.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-field]')))control.disabled=busy;
+ for(const control of Array.from(reviewForm.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-field]')))control.disabled=busy||Boolean(activeSavedId&&!record&&savedEdits.has(activeSavedId));
  renderReviewConfirmation(reviewConfirmation,reviewConfirm,{required:Boolean(draft&&warnings.length),approved:Boolean(draft&&amountConsent.has(draft)),disabled:busy||Boolean(invalid),warnings,rows:draft?yearEndReviewRows(draft):[]});
 }
 function updateSaveState(){
@@ -761,7 +762,8 @@ function updateSaveState(){
  const invalidNew=ready.map(item=>({draft:item.draft!,reason:validateQueueItem(item)})).find(item=>item.reason!==null);
  const invalidEdit=updates.map(r=>({draft:savedEdits.get(r.id)!.draft,reason:validateSavedEdit(r,savedEdits.get(r.id)!)})).find(item=>item.reason!==null);
  const invalid=invalidNew??invalidEdit;
- const blocked=Boolean(invalid);
+ const missing=Boolean(data&&([...savedEdits.keys(),...pendingDeletions.keys()].some(id=>!data!.documents.some(r=>r.id===id))));
+ const blocked=Boolean(invalid)||missing;
  const unreviewed=ready.filter(item=>requiresAmountApproval(item.draft!)).length+updates.filter(r=>requiresAmountApproval(savedEdits.get(r.id)!.draft)).length;
  renderAmountReview();
  saveAll.disabled=busy||Boolean(saveRecoveryRequired)||!selected||!data||pending||errors||blocked||unreviewed>0||(ready.length===0&&updates.length===0&&pendingDeletions.size===0);
@@ -772,6 +774,7 @@ function updateSaveState(){
  progress.hidden=savingDocuments||Boolean(saveRecoveryRequired);
  progress.setAttribute('role',documentSaveError?'alert':'status');
  progress.textContent=savingDocuments||saveRecoveryRequired?'':documentSaveError||(
+  missing?'別の端末で削除された明細があります。未保存の編集・削除指定を確認してください。':
   !ready.length&&!updates.length&&!pendingDeletions.size&&!errors&&!pending&&!duplicates?'':pending?'PDFを読み取り中…':
   errors?'読み取れないPDFを確認して一覧から外してください。':invalid?`${invalid.draft.targetMonth||'対象年月未入力'} ${invalid.draft.kind==='bonus'?'賞与':'給与'}：${invalid.reason}`:
   unreviewed?`${unreviewed}件の検算結果を原本と照合してください。`:
@@ -805,23 +808,24 @@ function promoteRemainingDuplicate(removed:QueueItem){
  },false);
 }
 function renderSelectedReview(){
- const queue=selectedQueueItem(),record=selectedRecord(),saved=record? savedEdits.get(record.id):undefined;
- const d=queue?.draft??(record?(saved?.draft??recordDraft(record)):null);
- const visible=Boolean(queue||record);
+ const queue=selectedQueueItem(),record=selectedRecord(),saved=activeSavedId?savedEdits.get(activeSavedId):undefined;
+ const missing=Boolean(data&&!record&&saved);
+ const d=queue?.draft??saved?.draft??(record?recordDraft(record):null);
+ const visible=Boolean(queue||record||missing);
  $('yea-review-empty').hidden=visible;$('yea-review-content').hidden=!visible;
  if(!visible)return;
- $('yea-selected-name').textContent=record?yearEndVisiblePdfName(record.kind,record.paymentDate,record.fileName):queue?.draft?yearEndPdfName(queue.draft.kind,queue.draft.paymentDate,queue.file.name):queue?.file.name??'';
- $('yea-selected-meta').textContent=record?(saved&&isChanged(record,saved)?'変更あり':'保存済み'):
+ $('yea-selected-name').textContent=missing&&saved?`${saved.draft.targetMonth} ${saved.draft.kind==='bonus'?'賞与':'給与'}（削除済み）`:record?yearEndVisiblePdfName(record.kind,record.paymentDate,record.fileName):queue?.draft?yearEndPdfName(queue.draft.kind,queue.draft.paymentDate,queue.file.name):queue?.file.name??'';
+ $('yea-selected-meta').textContent=missing?'別端末で削除済み・未保存':record?(saved&&isChanged(record,saved)?'変更あり':'保存済み'):
   queue?.status==='ready'?'新規・保存待ち':queue?.status==='reading'?'読み取り中':queue?.status==='duplicate'?'重複・保存対象外':'読み取りエラー';
  const warningAmounts=d?documentAmountWarnings(d):[];
- const message=record?(saved&&isChanged(record,saved)?'':warningAmounts.join('\n')):queue?.status==='ready'&&queue?.draft?
+ const message=missing?'別の端末で削除された明細です。入力内容は保持しています。確認後、変更を取り消してください。':record?(saved&&isChanged(record,saved)?'':warningAmounts.join('\n')):queue?.status==='ready'&&queue?.draft?
   [possibleNameMismatch(queue)?'他のPDFと読み取り氏名が一致しません。':'',...queue.draft.warnings].filter(Boolean).join('\n'):
   queue?.status==='error'?queue.error:queue?.status==='duplicate'?queue.error||'同じPDFが登録済み、または一覧にあります。':'';
  const notice=$<HTMLElement>('yea-review-notice');notice.hidden=!message;notice.textContent=message;
  notice.classList.toggle('read-result--warning',Boolean(message));notice.classList.toggle('read-result--error',queue?.status==='error');
- $<HTMLButtonElement>('yea-discard-edit').hidden=!record||!saved||!isChanged(record,saved);
- $<HTMLButtonElement>('yea-open-draft-pdf').disabled=queue?.status==='reading';
- reviewForm.hidden=!d||(queue?.status!=='ready'&&!record);
+ $<HTMLButtonElement>('yea-discard-edit').hidden=!missing&&(!record||!saved||!isChanged(record,saved));
+ $<HTMLButtonElement>('yea-open-draft-pdf').disabled=missing||queue?.status==='reading';
+ reviewForm.hidden=!d||(queue?.status!=='ready'&&!record&&!missing);
  if(!d||reviewForm.hidden)return;
  for(const field of reviewFields){
   if(field==='kind'){
@@ -837,15 +841,17 @@ function renderSelectedReview(){
  reviewValidation.classList.toggle('is-error',Boolean(error));
 }
 function updateDrafts(preserveReview=false){
- if(activeSavedId&&!data?.documents.some(r=>r.id===activeSavedId&&!pendingDeletions.has(r.id)))activeSavedId=null;
+ const missingEdits=data?[...savedEdits].filter(([id])=>!data!.documents.some(r=>r.id===id)):[];
+ const missingDeletes=data?[...pendingDeletions.keys()].filter(id=>!data!.documents.some(r=>r.id===id)):[];
+ if(activeSavedId&&!data?.documents.some(r=>r.id===activeSavedId&&!pendingDeletions.has(r.id))&&!missingEdits.some(([id])=>id===activeSavedId))activeSavedId=null;
  if(activeDraft!==null&&!fileQueue.some(x=>x.id===activeDraft))activeDraft=null;
- if(activeSavedId===null&&activeDraft===null){activeSavedId=data?.documents.find(r=>!pendingDeletions.has(r.id))?.id??null;if(!activeSavedId)activeDraft=fileQueue[0]?.id??null;}
+ if(activeSavedId===null&&activeDraft===null){activeSavedId=data?.documents.find(r=>!pendingDeletions.has(r.id))?.id??null;if(!activeSavedId)activeSavedId=missingEdits[0]?.[0]??null;if(!activeSavedId)activeDraft=fileQueue[0]?.id??null;}
  drafts.replaceChildren();
  const savedRecords=(data?.documents??[]).filter(r=>!pendingDeletions.has(r.id));
  const orderedItems:Array<{month:string;date:string;node:HTMLLIElement}>=[];
  $('yea-file-count').textContent=`${savedRecords.length+fileQueue.length}件`;
- $('yea-files-empty').hidden=savedRecords.length+fileQueue.length>0||pendingDeletions.size>0;
- drafts.hidden=savedRecords.length+fileQueue.length===0&&pendingDeletions.size===0;
+ $('yea-files-empty').hidden=savedRecords.length+fileQueue.length+missingEdits.length>0||pendingDeletions.size>0;
+ drafts.hidden=savedRecords.length+fileQueue.length+missingEdits.length===0&&pendingDeletions.size===0;
  $('yea-clear-all').hidden=fileQueue.length===0;
  $<HTMLButtonElement>('yea-clear-all').disabled=busy;
  $('yea-parse-state').textContent=pendingDeletions.size?`保存済み${savedRecords.length}件 · 新規${fileQueue.length}件 · 削除待ち${pendingDeletions.size}件（保存で確定）`:savedRecords.length+fileQueue.length?`保存済み${savedRecords.length}件 · 新規${fileQueue.length}件`:'PDF追加待ち';
@@ -868,11 +874,11 @@ function updateDrafts(preserveReview=false){
   info.append(fileName,detail,state);choose.append(icon,info);
   if(chosen){const current=el('span','file-list__current','表示中');choose.append(current);}
   choose.addEventListener('click',()=>{activeSavedId=r.id;activeDraft=null;updateDrafts();});
-  const remove=el('button','file-list__remove');remove.type='button';remove.disabled=busy;
+  const remove=el('button','file-list__remove');remove.type='button';remove.disabled=busy||Boolean(edited&&r.revision!==edited.expectedRevision);
   remove.title='保存済み明細を削除';remove.setAttribute('aria-label',`${displayName} の保存済み明細を削除`);
   remove.append(uploadIcon('close'));
   remove.addEventListener('click',()=>{
-   if(busy||!selected||!data)return;
+   if(busy||!selected||!data|| (edited&&r.revision!==edited.expectedRevision))return;
    pendingDeletions.set(r.id,r.revision);
    if(activeSavedId===r.id)activeSavedId=null;
    saveResult.hidden=true;saveResult.replaceChildren();
@@ -914,6 +920,20 @@ function updateDrafts(preserveReview=false){
   return a.month.localeCompare(b.month)||a.date.localeCompare(b.date);
  });
  for(const item of orderedItems)drafts.append(item.node);
+ // A remote deletion must not hide or silently discard an unsaved editor.
+ for(const [id,edit] of missingEdits){
+  const li=el('li','file-list__item');li.classList.toggle('is-selected',id===activeSavedId);
+  const choose=el('button','file-list__select');choose.type='button';choose.setAttribute('aria-pressed',String(id===activeSavedId));
+  const info=el('span','file-list__text');info.append(el('span','file-name',`${edit.draft.targetMonth} ${edit.draft.kind==='bonus'?'賞与':'給与'}`),el('span','file-status file-status--error','削除済み・未保存の編集'));
+  const icon=el('span','file-list__icon');icon.append(uploadIcon('file'));choose.append(icon,info);
+  if(id===activeSavedId)choose.append(el('span','file-list__current','表示中'));
+  choose.addEventListener('click',()=>{activeSavedId=id;activeDraft=null;updateDrafts();});li.append(choose);drafts.append(li);
+ }
+ for(const id of missingDeletes){
+  const li=el('li','file-list__item yea-file-pending');li.append(el('span','file-status file-status--warning','別端末で削除済み'));
+  const undo=el('button','btn btn--ghost btn--small yea-undo-delete','削除指定を取り消す');undo.type='button';undo.disabled=busy;
+  undo.addEventListener('click',()=>{if(busy)return;pendingDeletions.delete(id);documentSaveError='';updateDrafts();});li.append(undo);drafts.append(li);
+ }
  // Keep pending removals INSIDE the same scrollable list, not as an unbounded
  // second panel. 10 deleted + 10 re-imported files must not stretch the card.
  const pendingRecords=(data?.documents??[]).filter(record=>pendingDeletions.has(record.id));
@@ -951,7 +971,7 @@ function updateDrafts(preserveReview=false){
  }
  const count=$<HTMLElement>('yea-workspace-count');
  const changes=data?.documents.filter(r=>{const edit=savedEdits.get(r.id);return Boolean(!pendingDeletions.has(r.id)&&edit&&isChanged(r,edit));}).length??0;
- const pendingCount=fileQueue.length+changes+pendingDeletions.size;
+ const pendingCount=fileQueue.length+changes+missingEdits.length+pendingDeletions.size;
  count.textContent=pendingCount?`未保存 ${pendingCount}件`:`${savedRecords.length}件`;
  zipDownload.disabled=busy||Boolean(pendingDeletions.size)||!data?.documents.length;
  if(!preserveReview)renderSelectedReview();updateSaveState();
@@ -976,6 +996,7 @@ function planDocumentRecovery(before:YearData,latest:YearData,confirmed:Map<File
   const original=before.documents.find(r=>r.id===id),current=latest.documents.find(r=>r.id===id);
   if(!original||!current)throw new Error('編集中の明細が見つかりません。入力は保持しています。');
   if(JSON.stringify(original)===JSON.stringify(current))continue;
+  if(original.revision!==edit.expectedRevision)conflict();
   if(current.revision===original.revision+1&&current.fileHash===original.fileHash&&current.pdfSize===original.pdfSize&&sameDraft(current,edit.draft)&&!edit.fieldErrors.size)completedEdits.add(id);
   else conflict();
  }
@@ -990,6 +1011,7 @@ async function saveAllDocuments(){
  if(busy||saveAll.disabled||!selected||!data)return;
  const id=selected,year=activeYear;
  const authorized=captureOperationAuthorization();
+ if([...savedEdits.keys(),...pendingDeletions.keys()].some(id=>!data!.documents.some(r=>r.id===id))){say('別の端末で削除された明細の未保存編集・削除指定を確認してください。','warning');return;}
  const updates=data.documents.filter(r=>{const e=savedEdits.get(r.id);return Boolean(!pendingDeletions.has(r.id)&&e&&isChanged(r,e));});
  const deletions=data.documents.filter(r=>pendingDeletions.has(r.id)).map(r=>({documentId:r.id,expectedRevision:pendingDeletions.get(r.id)!}));
  const additions=fileQueue.filter(x=>x.status==='ready'&&x.draft);
@@ -1005,7 +1027,7 @@ async function saveAllDocuments(){
  if(changedDrafts.some(requiresAmountApproval)){say('未確認の検算結果があります。原本と照合してください。','warning');return;}
  const acknowledged=changedDrafts.some(d=>documentAmountWarnings(d).length>0);
  // Snapshot approved values before the first await. Repository validation and cloud writes must see the same values.
- const approvedUpdates=updates.map(record=>({documentId:record.id,expectedRevision:record.revision,draft:structuredClone(savedEdits.get(record.id)!.draft)}));
+ const approvedUpdates=updates.map(record=>({documentId:record.id,expectedRevision:savedEdits.get(record.id)!.expectedRevision,draft:structuredClone(savedEdits.get(record.id)!.draft)}));
  const approvedAdditions=additions.map(item=>({file:item.file,draft:structuredClone(item.draft!)}));
  documentSaveError="";saveResult.hidden=true;saveResult.replaceChildren();
  const writeState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
@@ -1199,7 +1221,7 @@ function bind(){
   if(item)openBlobPdf(item.file,item.draft?yearEndPdfName(item.draft.kind,item.draft.paymentDate,item.file.name):undefined);
   else if(record)void openStoredPdf(record.id);
  });
- $<HTMLButtonElement>('yea-discard-edit').addEventListener('click',()=>{const r=selectedRecord();if(!r||busy)return;savedEdits.delete(r.id);updateDrafts();});
+ $<HTMLButtonElement>('yea-discard-edit').addEventListener('click',()=>{if(!activeSavedId||busy)return;savedEdits.delete(activeSavedId);documentSaveError='';updateDrafts();});
  $<HTMLButtonElement>('yea-clear-all').addEventListener('click',()=>{if(busy||!fileQueue.length)return;fileQueue=[];activeDraft=null;uiPdf.value='';updateDrafts();});
  reviewConfirm.addEventListener('change',()=>{
   if(busy||reviewConfirm.disabled)return;
@@ -1219,7 +1241,7 @@ function bind(){
   let edit:SavedEdit|undefined;
   if(record){
    edit=savedEdits.get(record.id);
-   if(!edit){edit={draft:recordDraft(record),fieldErrors:new Set()};savedEdits.set(record.id,edit);}
+   if(!edit){const baseline=recordDraft(record);edit={draft:structuredClone(baseline),baseline,expectedRevision:record.revision,fieldErrors:new Set()};savedEdits.set(record.id,edit);}
   }
   const draft=edit?.draft??item!.draft!,errors=edit?.fieldErrors??item!.fieldErrors;
   amountConsent.set(draft,false);
@@ -1245,6 +1267,7 @@ function bind(){
   notice.hidden=!warnings.length;notice.textContent=[...new Set(warnings)].join('\n');notice.classList.toggle('read-result--warning',Boolean(warnings.length));
   if(record&&edit){
    const changed=isChanged(record,edit);
+   if(!changed)savedEdits.delete(record.id);
    $<HTMLButtonElement>('yea-discard-edit').hidden=!changed;
    $('yea-selected-meta').textContent=changed?'変更あり':'保存済み';
   }

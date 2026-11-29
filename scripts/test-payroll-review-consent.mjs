@@ -43,7 +43,7 @@ const ui=readFileSync(new URL('../src/year-end-assist.ts',import.meta.url),'utf8
 const start=ui.indexOf('async function saveAllDocuments()'),end=ui.indexOf('function bind()',start);
 assert.ok(start>=0&&end>start);const source=stripTypeScriptTypes(ui.slice(start,end),{mode:'strip'});
 const d1={...a},d2={...a},consent=createDraftReviewConsent();
-const records=[{id:'one',revision:1},{id:'two',revision:1}],drafts=new Map([['one',{draft:d1}],['two',{draft:d2}]]);
+const records=[{id:'one',revision:1},{id:'two',revision:1}],drafts=new Map([['one',{draft:d1,expectedRevision:1}],['two',{draft:d2,expectedRevision:1}]]);
 let writes=0,controlUpdates=0;const calls=[];
 const ctx={noticeReason,captureOperationAuthorization:()=>()=>true,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(f,0),busy:false,savingDocuments:false,documentSaveError:"",saveAll:{disabled:false},selected:'synthetic',activeYear:2026,data:{documents:records},savedEdits:drafts,pendingDeletions:new Map(),fileQueue:[],isChanged:()=>true,validateSavedEdit:()=>null,validateQueueItem:()=>null,
  requiresAmountApproval:d=>documentAmountWarnings(d).length>0&&!consent.has(d),documentAmountWarnings,structuredClone,say:m=>calls.push(m),saveResult:{replaceChildren(){}},uploadAccordion:{},showBusy(){},updateYearControls(){controlUpdates++;assert.equal(ctx.busy,true);},updateSaveState(){},
@@ -57,7 +57,7 @@ await run();assert.equal(writes,0);consent.set(d1,true);await run();assert.equal
 console.log('PASS: shared review rows, blank vs zero, isolated draft approval, DOM render and year-end save boundary');
 // Actual click/catch/finally path: a failed pre-write attempt remains editable.
 for(const mode of ['prewrite','lock','partial','uncertain','completed']){
- const approved={...a};const edit={draft:approved};const map=new Map([['one',edit]]);
+ const approved={...a};const edit={draft:approved,expectedRevision:1};const map=new Map([['one',edit]]);
  const f={...ctx,busy:false,savingDocuments:false,saveAll:{disabled:false},data:{documents:[{id:'one',revision:1}]},savedEdits:map,pendingDeletions:new Map(),fileQueue:[],
   requiresAmountApproval:()=>false,saveRecoveryRequired:null,saveRecovery:{hidden:true},saveRecoveryStatus:{setAttribute(k,v){this[k]=v;}},saveReload:{},
   updateYearControls(){},updateDrafts(){f.updateSaveState();},updateSaveState(){f.saveAll.disabled=f.busy||Boolean(f.saveRecoveryRequired);},repo:{async saveDocumentsBatch(...args){const state=args[7];assert.ok(state);if(mode==='lock')state.lock='unknown';if(['partial','uncertain','completed'].includes(mode)){state.attempted=true;state.lock='held';state.uncertain=mode==='uncertain';state.completed=mode==='completed';}throw Error('synthetic failure');}}};

@@ -13,6 +13,7 @@ let revision=0,makeIndexDeleting=false,makeProfileMoved=false,changeGeneration=f
 const stableKey={},rootPath=root.join('/');
 const graph={
  async withWriteLock(operation){return operation();},
+ async markUploadCheckpoint(){},
  async read(path,name){
   const key=k(path,name),v=data.get(key);
   if(name==='index.enc'&&path.join('/')===rootPath)calls.indexRead++;
@@ -47,7 +48,7 @@ const sandbox={crypto:webcrypto,Blob,TextEncoder,TextDecoder,Uint8Array,Map,Set,
  cloudVault:async()=>({yearEndAccess:async()=>changeGeneration&&++generationCalls>1?{...access,path:[...root,'changed']}:access}),
  encryptJson:async(_,value)=>JSON.stringify(value),decryptJson:async(_,text)=>JSON.parse(text),
  encryptBytes:async()=>'',decryptBytes:async()=>new Uint8Array(),isCollision:e=>/collision/.test(e.message)};
-const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,bonusEstimatePreview,parseYen})',sandbox);
+const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/storage/fileNaming.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,bonusEstimatePreview,parseYen,documentAmountWarnings,normalizeDetectedName,inconsistentDetectedNames,validDate,yearEndVisiblePdfName,yearEndPdfName})',sandbox);
 const id=api.randomPersonId(),yearId=api.randomDocumentId(),timestamp='2026-11-20T00:00:00Z';
 const indexPath=root,profilePath=[...root,'persons',id],yearPath=[...profilePath,'years'];
 put(indexPath,'index.enc',{format:'payroll-year-end-index-v1',persons:[{id,state:'active',createdAt:timestamp,updatedAt:timestamp}]});
@@ -156,6 +157,73 @@ memoEditor.memoReview.handlers.click();memoEditor.memoButton.handlers.click();aw
 assert.equal((await repo.year(id,2026)).memo,'my synthetic draft');assert.equal(calls.yearWrites,beforeConflict+1);
 assert.equal(memoEditor.memoConflictPanel.hidden,true);assert.equal(memoEditor.memoLatest.value,'');
 console.log('PASS: actual editor/Repository conflict after memo or document refresh, bonus removal, repeated memo review without automatic write');
+
+// PR-06: exercise real input, workspace rendering, memo/forecast save and
+// document save handlers against the same real Repository and synthetic Graph.
+class Field {
+ constructor(value=''){this.value=value;this.dataset={};this.validity={badInput:false};this.children=[];this.handlers={};this.classList={toggle(){},add(){},remove(){}};}
+ addEventListener(n,fn){this.handlers[n]=fn;}
+ append(...children){this.children.push(...children);}
+ replaceChildren(...children){this.children=children;}
+ setAttribute(){} removeAttribute(){} querySelector(){return null;} querySelectorAll(){return [];}
+}
+const documentId=api.randomDocumentId();
+const original={id:documentId,personId:id,kind:'salary',paymentDate:'2026-10-25',targetMonth:'2026-10',taxable:250000,gross:null,transportation:5000,nonTaxable:null,healthInsurance:null,pension:null,employmentInsurance:null,incomeTax:null,residentTax:null,detectedName:null,fileName:'synthetic.pdf',pdfSize:10,fileHash:'a'.repeat(64),confirmedAt:timestamp,updatedAt:timestamp,source:'pdf-reviewed',revision:1};
+const seedDocuments=()=>({...initial(),documents:[original]});
+function attachDocumentEditor(ctx){
+ const dom=new Map(),$=id=>{if(!dom.has(id))dom.set(id,new Field());return dom.get(id);};
+ const reviewFields=['kind','paymentDate','targetMonth','taxable','gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'];
+ const fields=new Map(reviewFields.map(key=>{const f=new Field();f.dataset.field=key;return [key,f];}));
+ const reviewForm=$('yea-review-form');reviewForm.querySelector=s=>fields.get(s.match(/data-field="([^"]+)"/)?.[1])??null;reviewForm.querySelectorAll=()=>[...fields.values()];
+ const notices=[];
+ Object.assign(ctx,{$,reviewFields,reviewForm,reviewValidation:$('yea-review-validation'),reviewConfirm:$('yea-review-confirm'),reviewConfirmation:$('yea-review-confirmation'),
+  HTMLInputElement:Field,HTMLSelectElement:Field,amountConsent:{set(){},has(){return true;}},renderReviewConfirmation(){},yearEndReviewRows:()=>[],otherYearNames:[],activeSavedId:documentId,
+  drafts:$('yea-drafts'),saveAll:$('yea-save-all'),saveRecheck:$('yea-save-recheck'),saveResult:$('yea-save-result'),saveRecovery:$('yea-save-recovery'),saveRecoveryStatus:$('yea-save-recovery-status'),
+  savingDocuments:false,documentSaveError:'',recoveryNoticeTarget:undefined,formatBytes:String,uploadIcon:()=>new Field(),el:(tag,klass,label)=>Object.assign(new Field(),{tag,klass,textContent:label??''}),
+  appStatus:{begin:()=>({}),show(){},clear(){}},recordNotification(){},noticeReason(){},say:m=>notices.push(m),showBusy(){},updateYearControls(){},updateDirectoryControls(){},
+  setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(f,0),structuredClone,resetSaveRecoveryStateAfterSuccess(){},Error});
+ const handlers=section(" $<HTMLButtonElement>('yea-discard-edit').addEventListener", " $<HTMLButtonElement>('yea-clear-all').addEventListener")+section(" reviewForm.addEventListener('input'", " saveRecheck.addEventListener");
+ runInNewContext(strip(section('const selectedQueueItem=', 'function planDocumentRecovery(')+section('function pendingEdits()', 'async function action(')+section('async function saveAllDocuments()', 'async function recoverDocuments()')+handlers)+'\nObject.assign(globalThis,{updateDrafts,saveAllDocuments,pendingEdits});updateDrafts();',ctx);
+ return {ctx,dom,fields,edit(key,value){const f=fields.get(key);f.value=value;reviewForm.handlers.input({target:f});},discard(){ $('yea-discard-edit').handlers.click();}};
+}
+for(const refresh of ['memo','forecast']){
+ put(yearPath,annualName,seedDocuments());const editor=makeEditor(await repo.year(id,2026)),workspace=attachDocumentEditor(editor);
+ workspace.edit('transportation','8000');const draft=editor.savedEdits.get(documentId);assert.equal(draft.expectedRevision,1);assert.equal(draft.baseline.transportation,5000);assert.equal(draft.draft.transportation,8000);
+ // Another device saves the same statement while the first device edits it.
+ const latest={...seedDocuments(),documents:[{...original,taxable:280000,revision:2}]};put(yearPath,annualName,latest);
+ if(refresh==='memo'){editor.memoInput.value='updated synthetic memo';editor.memoInput.handlers.input();editor.memoButton.handlers.click();await editor.pending;}
+ else {editor.bonusMonthInput.value='2026-12';editor.bonusValueInput.value='120000';editor.markBonusDirty();editor.saveForecast();await editor.pending;}
+ assert.equal(editor.data.documents[0].revision,2);assert.equal(editor.savedEdits.get(documentId),draft);assert.equal(draft.expectedRevision,1);
+ assert.equal(workspace.fields.get('taxable').value,'250000');assert.equal(workspace.fields.get('transportation').value,'8000');assert.equal(editor.saveAll.disabled,true);
+ const writes=calls.yearWrites;await editor.saveAllDocuments();assert.equal(calls.yearWrites,writes);assert.equal((await repo.year(id,2026)).documents[0].taxable,280000);
+ workspace.discard();assert.equal(editor.savedEdits.size,0);assert.equal(workspace.fields.get('taxable').value,'280000');
+ workspace.edit('transportation','9000');assert.equal(editor.savedEdits.get(documentId).expectedRevision,2);await editor.saveAllDocuments();
+ assert.equal((await repo.year(id,2026)).documents[0].transportation,9000);assert.equal((await repo.year(id,2026)).documents[0].taxable,280000);
+}
+// No refresh: Repository must receive the original revision and reject the write.
+put(yearPath,annualName,seedDocuments());{
+ const editor=makeEditor(await repo.year(id,2026)),workspace=attachDocumentEditor(editor);workspace.edit('transportation','8000');
+ put(yearPath,annualName,{...seedDocuments(),documents:[{...original,taxable:280000,revision:2}]});const writes=calls.yearWrites;
+ await editor.saveAllDocuments();assert.equal(calls.yearWrites,writes);assert.match(editor.documentSaveError,/他の画面で明細が更新/);assert.equal(editor.savedEdits.get(documentId).expectedRevision,1);
+}
+// Remote deletion: selected draft remains visible and dirty, even when unrelated
+// new records are staged. It cannot be saved or silently removed by batch save.
+put(yearPath,annualName,seedDocuments());{
+ const editor=makeEditor(await repo.year(id,2026)),workspace=attachDocumentEditor(editor);workspace.edit('transportation','8000');
+ put(yearPath,annualName,initial());editor.memoInput.value='memo after deletion';editor.memoInput.handlers.input();editor.memoButton.handlers.click();await editor.pending;
+ assert.equal(editor.savedEdits.size,1);assert.equal(editor.pendingEdits(),true);assert.equal(editor.activeSavedId,documentId);
+ assert.equal(workspace.dom.get('yea-review-content').hidden,false);assert.equal(workspace.fields.get('transportation').value,'8000');assert.equal(workspace.fields.get('transportation').disabled,true);
+ assert.equal(workspace.dom.get('yea-discard-edit').hidden,false);assert.equal(editor.saveAll.disabled,true);assert.match(workspace.dom.get('yea-upload-progress').textContent,/削除/);
+ editor.fileQueue.push({id:99,status:'ready',draft:{...original,paymentDate:'2026-09-25',targetMonth:'2026-09'},file:{name:'synthetic-next.pdf',size:12},hash:'b'.repeat(64),fieldErrors:new Set(),personId:id,year:2026});editor.updateDrafts();assert.equal(editor.saveAll.disabled,true);
+ const writes=calls.yearWrites;editor.saveAll.disabled=false;await editor.saveAllDocuments();assert.equal(calls.yearWrites,writes);assert.equal(editor.savedEdits.size,1);assert.equal(editor.fileQueue.length,1);
+ editor.fileQueue=[];workspace.discard();assert.equal(editor.savedEdits.size,0);assert.equal(editor.pendingEdits(),false);assert.equal(workspace.dom.get('yea-review-content').hidden,true);
+}
+// Returning to the original value is not a pending edit and must not pin a
+// stale revision on a subsequent refresh.
+put(yearPath,annualName,seedDocuments());{
+ const editor=makeEditor(await repo.year(id,2026)),workspace=attachDocumentEditor(editor);workspace.edit('transportation','8000');workspace.edit('transportation','5000');assert.equal(editor.savedEdits.size,0);assert.equal(editor.pendingEdits(),false);
+}
+console.log('PASS PR-06: real input and Repository across memo/forecast save, stale write rejection, remote deletion retained until explicit discard, clean re-edit');
 
 // Extract the real worker body and run it with deterministic synthetic PDFs.
 const main=read('src/main.ts');

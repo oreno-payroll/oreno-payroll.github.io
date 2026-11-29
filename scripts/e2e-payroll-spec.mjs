@@ -1666,24 +1666,26 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
 test('upload hides routine extraction notices and keeps actionable warnings across selections', async ({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  const source=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
- const start=source.indexOf('function renderReview(): void {'),end=source.indexOf('function render(): void {',start+1);
+ const start=source.indexOf('function renderIssues(entry: Entry): void {'),end=source.indexOf('function render(): void {',start+1);
  if(start<0||end<=start)throw Error('upload review fixture boundary changed');
  const fixture=stripTypeScriptTypes(`
  const $=id=>document.getElementById(id);
  const reviewEmpty=$('review-empty'),reviewContent=$('review-content'),readResult=$('read-result'),reviewForm=$('review-form'),employerInput=$('employer-id');
+ const analysisIssues=$('analysis-issues'),analysisIssuesList=$('analysis-issues-list'),analysisIssuesCount=$('analysis-issues-count');
  const FIELDS=['job','kind','targetMonth'];
  const employerDirectory=[]; const saving=false,employerLoading=false;
- let entry,duplicate=false,approved=false;
- const selectedEntry=()=>entry,duplicated=()=>duplicate?new Set([1]):new Set(),isReviewed=()=>approved;
+ let entry,duplicate=false;
+ const entries=[{id:2,file:{name:'synthetic-original.pdf'}}];
+ const selectedEntry=()=>entry,duplicated=()=>duplicate?new Map([[1,2]]):new Map();
  const formatBytes=n=>String(n)+' B';
- const renderEmployerSelect=()=>{},updateConditionalFields=()=>{},renderIssues=()=>{};
+ const renderEmployerSelect=()=>{};
  `+source.slice(start,end)+`
  document.querySelector('.workspace').classList.remove('is-empty');
  window.reviewFixture=(state={})=>{
-   duplicate=Boolean(state.duplicate);approved=Boolean(state.approved);
+   duplicate=Boolean(state.duplicate);
    entry=state.empty?undefined:{id:1,file:{name:'synthetic-review.pdf',size:123},pages:1,textCount:16,currentPage:1,
-     status:state.status??'ready',form:{job:state.job??'main',kind:state.kind??'salary',targetMonth:'2026-12'},
-     parsed:state.unknown?{warnings:['合成未対応書式']}: {profile:state.job??'main',layout:{status:state.suspect?'suspect':'ok'},fields:{kind:state.kind??'salary'},warnings:state.warnings??[],sourcePage:1},
+     status:state.status??'ready',form:{...Object.fromEntries(Array.from(reviewForm.querySelectorAll('input[name],select[name]'),control=>[control.name,''])),job:state.job??'main',kind:state.kind??'salary',targetMonth:state.targetMonth??'2026-12'},
+     parsed:state.unknown?{warnings:state.warnings??['合成未対応書式'],missingFields:[]}: {profile:state.job??'main',layout:{status:state.suspect?'suspect':'ok'},fields:{kind:state.kind??'salary'},warnings:state.warnings??[],missingFields:state.missingFields??[],sourcePage:1},
      error:'合成読取エラー'};
    renderReview();
  };
@@ -1691,11 +1693,12 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
  await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
  await page.goto('/upload/index.html');
  await expect.poll(()=>page.evaluate(()=>typeof window.reviewFixture)).toBe('function');
- const result=page.locator('#read-result');
+ const result=page.locator('#read-result'),issues=page.locator('#analysis-issues'),issueList=page.locator('#analysis-issues-list > li');
  const show=state=>page.evaluate(s=>window.reviewFixture(s),state);
  const quiet=async(state={})=>{
    await show(state);await expect(result).toHaveJSProperty('hidden',true);await expect(result).toHaveText('');await expect(result).toBeHidden();
    expect(await result.evaluate(e=>({height:e.getBoundingClientRect().height,display:getComputedStyle(e).display}))).toEqual({height:0,display:'none'});
+   await expect(issues).toBeHidden();await expect(issueList).toHaveCount(0);
  };
  await expect(page.locator('.field-source-note')).toHaveCount(0);
  await quiet();
@@ -1707,10 +1710,10 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
  for(const theme of ['light','dark']){
    await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
    for(const [state,word,css] of [
-     [{warnings:['合成警告']},'要確認：合成警告','read-result--warning'],
-     [{warnings:['合成警告'],approved:true},'確認済み：合成警告','read-result--warning'],
+     [{warnings:['合成警告','合成警告その二']},'PDFの読み取り結果に確認事項があります。','read-result--warning'],
      [{suspect:true,warnings:['合成書式変更']},'自動入力を停止しました','read-result--warning'],
-     [{unknown:true},'合成未対応書式','read-result--warning'],
+     [{unknown:true},'明細の書式を判定できませんでした','read-result--warning'],
+     [{unknown:true,warnings:[]},'明細の書式を判定できませんでした','read-result--warning'],
      [{status:'no-text'},'文字情報を取得できませんでした','read-result--warning'],
      [{duplicate:true},'保存対象外','read-result--warning'],
      [{status:'duplicate'},'二重登録','read-result--warning'],
@@ -1721,8 +1724,22 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
      await show(state);await expect(result).toBeVisible();await expect(result).toContainText(word);
      await expect(result).toHaveClass(css==='read-result'?'read-result':`read-result ${css}`);
      await expect(result).not.toContainText('項目を自動入力しました');
+     const warnings=state.warnings??(state.unknown?['合成未対応書式']:[]);
+     if(warnings.length){
+       await expect(issues).toBeVisible();
+       await expect(issueList).toHaveText(warnings);
+       await expect(page.locator('#analysis-issues-count')).toHaveText(`${warnings.length}件`);
+       for(const warning of warnings)await expect(result).not.toContainText(warning);
+     }
+     if(state.unknown&&!warnings.length){await expect(issues).toBeHidden();await expect(issueList).toHaveCount(0);}
      await quiet();await expect(result).toHaveClass('read-result');
    }
  }
- await show({empty:true});await expect(result).toBeHidden();
+ // Missing-only cases retain their actionable details without a redundant summary.
+ await show({targetMonth:'',missingFields:[{field:'targetMonth',label:'対象年月',reason:'absent'}]});
+ await expect(result).toBeHidden();await expect(issues).toBeVisible();
+ await expect(issueList).toHaveText(['想定した「対象年月」欄がPDF内に見つかりませんでした。 原本をご確認ください。']);
+ await expect(page.locator('.field:has([name="targetMonth"])')).toHaveClass(/field--missing/);
+ await quiet();
+ await show({empty:true});await expect(result).toBeHidden();await expect(issues).toBeHidden();
 });

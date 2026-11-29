@@ -497,14 +497,14 @@ function renderReview(): void {
     const parsed = entry.parsed;
     if (parsed?.profile) {
       if (parsed.layout?.status === "suspect") {
-        readResult.textContent = `PDFの書式変更が疑われるため、自動入力を停止しました。原本を確認し、各欄を手動入力してください。${parsed.warnings.join(" / ")}`;
+        readResult.textContent = "PDFの書式変更が疑われるため、自動入力を停止しました。原本を確認し、各欄を手動入力してください。";
         readResult.classList.add("read-result--warning");
       } else if (parsed.warnings.length) {
         readResult.classList.add("read-result--warning");
-        readResult.textContent = `${isReviewed(entry) ? "確認済み" : "要確認"}：${parsed.warnings.join(" / ")}`;
+        readResult.textContent = "PDFの読み取り結果に確認事項があります。";
       }
     } else {
-      readResult.textContent = `${entry.pages}ページ / ${entry.textCount}件の文字を取得しました。${parsed?.warnings.join(" / ") ?? "項目を手動で確認してください。"}`;
+      readResult.textContent = `${entry.pages}ページ / ${entry.textCount}件の文字を取得しました。明細の書式を判定できませんでした。原本をご確認ください。`;
       readResult.classList.add("read-result--warning");
     }
   } else if (entry.status === "no-text") {

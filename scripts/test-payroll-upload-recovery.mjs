@@ -105,7 +105,7 @@ assert.doesNotMatch(upload,/uploadRecoveryReload|window\.location\.reload\(\)/,'
 assert.match(html,/id="upload-save-recovery"/);
 assert.match(html,/id="upload-save-recheck"/);
 assert.doesNotMatch(html,/id="upload-save-reload"/);
-assert.match(html,/id="clear-files" hidden>すべて外す/);
+assert.match(html,/id="clear-files" hidden>すべて削除/);
 assert.match(read('public/year-end-assist/index.html'),/id="yea-download-pdfs"[^>]*>PDFをZIP保存/);
 assert.doesNotMatch(main,/window\.alert\(`明細の削除は完了していますが/);
 assert.doesNotMatch(edit,/window\.alert\(`給与明細の削除は完了しました/);

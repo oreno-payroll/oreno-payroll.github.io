@@ -10,9 +10,9 @@ import {YearEndRepository,YearMemoConflictError,type DirectoryPerson} from './ye
 import {parseAssistedPdf} from './yearEnd/pdf';
 import {openYearEndPdf} from './pdf/yearEndHandoff';
 import {asVerifiedPdfBlob} from './pdf/safePdf';
-import {yearEndPdfName,yearEndVisiblePdfName} from './storage/fileNaming';
+import {yearEndPdfName,yearEndVisiblePdfName,yearEndUpdatedPdfName} from './storage/fileNaming';
 import {createYearEndPdfZip} from './yearEnd/pdfExport';
-import {calculateYear,monthOf,parseYen,yearMonth,validYear,validDate,forecastPreview,bonusEstimatePreview,documentAmountWarnings,inconsistentDetectedNames,normalizeDetectedName,
+import {calculateYear,monthOf,parseYen,yearMonth,validYear,validDate,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,bonusEstimatePreview,documentAmountWarnings,inconsistentDetectedNames,normalizeDetectedName,
  type PersonId,type PersonProfile,type YearData,type DocumentRecord,type DraftDocument,type EstimateMethod} from './yearEnd/model';
 const repo=new YearEndRepository();
 const $=<T extends HTMLElement>(id:string):T=>{const e=document.getElementById(id);if(!e)throw new Error('画面構成が不正です。');return e as T;};
@@ -26,8 +26,9 @@ const drafts=$<HTMLUListElement>('yea-drafts');
 const commit=$<HTMLButtonElement>('yea-commit');
 const forecastError=$<HTMLElement>('yea-forecast-error');
 const forecastState=$<HTMLElement>('yea-forecast-state');
-const bonusMonthInput=$<HTMLInputElement>('yea-bonus-month');
-const bonusValueInput=$<HTMLInputElement>('yea-bonus-value');
+const bonusList=$<HTMLElement>('yea-bonus-rows');
+const bonusAdd=$<HTMLButtonElement>('yea-bonus-add');
+const bonusTotal=$<HTMLElement>('yea-bonus-total');
 const bonusError=$<HTMLElement>('yea-bonus-error');
 const estimateMonths=$<HTMLElement>('yea-estimate-months');
 const methodChoices=$<HTMLElement>('yea-method');
@@ -45,9 +46,7 @@ let forecastDirty=false;
 let bonusDirty=false;
 /** Keep the same comparison base as the unsaved editor, even when another save reloads data. */
 let forecastBaseline:YearData|null=null;
-/** Only remembers a saved bonus month explicitly cleared in the editor. */
-let bonusClearedMonth='';
-let bonusLastMonth='';
+
 let busy=false;
 /** OneDriveへの明細保存操作だけを表す。PDF解析や読み込みには使わない。 */
 let savingDocuments=false;
@@ -179,7 +178,7 @@ function proposedForecastChanged():boolean{
  const proposal=months.filter(x=>x.value.trim()).map(x=>({month:x.dataset.override!,amount:parseYen(x.value)}));
  if(proposal.length!==data.estimates.length)return true;
  const method=selectedMethod();
- return proposal.some(e=>!data!.estimates.some(old=>old.month===e.month&&old.amount===e.amount&&(!forecastDirty||old.method===method)));
+ return proposal.some(e=>!data!.estimates.some(old=>old.month===e.month&&old.amount===e.amount&&(!forecastDirty||!isAutomaticSalaryMonth(e.month)||old.method===method)));
 }
 function salaryUpdateRequested():boolean{
  // A bonus-only edit must never rebuild salary estimates merely because the
@@ -190,33 +189,19 @@ function salaryUpdateRequested():boolean{
  * Keep per-month errors visible and reject number-input badInput/overflow. */
 function validateForecastEditor():boolean{
  if(!data)return true;
- let salaryMessage='';
+ let salaryInvalid=false;
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   const raw=input.value.trim();
   const invalid=input.validity.badInput||!input.validity.valid||(raw!==''&&parseYen(raw)===null);
   input.setAttribute('aria-invalid',String(invalid));
   const monthError=input.closest('.yea-month')?.querySelector<HTMLElement>('[data-month-error]');
-  if(monthError){monthError.hidden=!invalid;monthError.textContent=invalid?'0円以上の整数を入力してください。':'';}
-  if(invalid&&!salaryMessage)salaryMessage=`${Number(input.dataset.override?.slice(5))}月の給与見込み額が不正です。`;
+  if(monthError)setLocalError(monthError,invalid?'0円以上の整数を入力してください。':'');
+  if(invalid)salaryInvalid=true;
  }
- if(salaryMessage)setLocalError(forecastError,salaryMessage);
- else if(!busy&&forecastError.textContent?.includes('給与見込み額が不正です'))setLocalError(forecastError);
- let bonusMessage='';
- if(bonusDirty){
-  const month=bonusMonthInput.value,raw=bonusValueInput.value.trim();
-  if(bonusValueInput.validity.badInput||!bonusValueInput.validity.valid||(raw!==''&&parseYen(raw)===null))
-   bonusMessage='賞与の見込み額は0円以上の整数で入力してください。';
-  else if(month&&(!month.startsWith(String(activeYear)+'-')||data.documents.some(d=>d.kind==='bonus'&&monthOf(d.paymentDate)===month)))
-   bonusMessage='賞与見込みの支給月が不正、または登録済みです。';
-  else if(month&&!raw&&!data.bonusEstimates.some(e=>e.month===month))
-   bonusMessage='賞与の見込み額を入力してください。';
-  else if(!month&&raw)bonusMessage='賞与の支給予定月を選択してください。';
- }
- bonusValueInput.setAttribute('aria-invalid',String(Boolean(bonusMessage)));
- bonusMonthInput.setAttribute('aria-invalid',String(Boolean(bonusMessage)));
+ const bonusMessage=bonusInputError();
  if(bonusMessage)setLocalError(bonusError,bonusMessage);
- else if(bonusError.textContent?.includes('見込み額')||bonusError.textContent?.includes('支給予定月')||bonusError.textContent?.includes('支給月が不正'))setLocalError(bonusError);
- return !salaryMessage&&!bonusMessage;
+ else if(!busy)setLocalError(bonusError);
+ return !salaryInvalid&&!bonusMessage;
 }
 function updateForecastSaveState(){
  const valid=validateForecastEditor();
@@ -226,8 +211,10 @@ function updateForecastSaveState(){
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   input.disabled=busy||!data;
  }
- bonusMonthInput.disabled=busy||!data;
- bonusValueInput.disabled=busy||!data;
+ for(const field of Array.from(bonusList.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button')))field.disabled=busy||!data;
+ bonusAdd.disabled=busy||!data||bonusList.childElementCount>=12;
+ const bonusRows=captureBonusInput();
+ bonusTotal.textContent=bonusInputError()?'—':yen(bonusRows.reduce((sum,row)=>sum+(parseYen(row.amount)??0),0));
 }
 /** Read-only arithmetic: never publish unsaved figures as the annual taxable total. */
 function updateUnsavedForecastPreview():void {
@@ -242,61 +229,73 @@ function updateUnsavedForecastPreview():void {
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   const raw=input.value.trim();
   if(!salaryDraft)continue;
+  if(input.validity.badInput||!input.validity.valid){valid=false;break;}
   if(!raw)continue;
   const amount=parseYen(raw);
   if(amount===null){valid=false;break;}
   proposedSalary+=amount;
  }
- const bonuses=new Map<string,number>(data.bonusEstimates.map(e=>[e.month,e.amount]));
- if(bonusDirty){
-  if(bonusClearedMonth)bonuses.delete(bonusClearedMonth);
-  const month=bonusMonthInput.value,raw=bonusValueInput.value.trim();
-  if(month){
-   if(!month.startsWith(String(activeYear)+'-')||data.documents.some(d=>d.kind==='bonus'&&monthOf(d.paymentDate)===month))valid=false;
-   else if(raw){
-    const amount=parseYen(raw);
-    if(amount===null)valid=false;
-    else bonuses.set(month,amount);
-   }else if(bonuses.has(month))bonuses.delete(month);
-  }else if(raw)valid=false;
- }
+ const bonusRows=captureBonusInput();
+ if(bonusInputError())valid=false;
  if(!valid){
-  salaryNote.textContent='試算額を確認できません。入力内容を確認してください。';
-  salaryNote.hidden=false;
   return;
  }
- const proposedForecast=proposedSalary+[...bonuses.values()].reduce((sum,n)=>sum+n,0);
+ const proposedForecast=proposedSalary+bonusRows.reduce((sum,row)=>sum+(parseYen(row.amount)??0),0);
  if(proposedForecast===saved.forecast&&!salaryDraft&&!bonusDirty)return;
  salaryNote.textContent=`未保存の試算：${yen(proposedForecast)}${proposedForecast===saved.forecast?'（月別内訳・計算根拠に変更あり）':''}`;
  annualNote.textContent=proposedForecast===saved.forecast?'年間合計は同額ですが、月別内訳・計算根拠は未保存です。':`保存すると ${yen(saved.actual+proposedForecast)}（現在の年間合計には未反映）`;
  salaryNote.hidden=false;annualNote.hidden=false;
 }
 function markForecastDirty(){forecastDirty=true;setLocalError(forecastError);updateForecastSaveState();}
-function markBonusDirty(){bonusDirty=true;setLocalError(bonusError);updateForecastSaveState();}
-function resetBonusForm(){bonusDirty=false;bonusClearedMonth='';bonusLastMonth='';bonusMonthInput.value='';bonusValueInput.value='';setLocalError(bonusError);updateForecastSaveState();}
-type BonusInputSnapshot={month:string;amount:string;clearedMonth:string;lastMonth:string};
+type BonusInputRow={month:string;amount:string;invalid:boolean};
+type BonusInputSnapshot=BonusInputRow[];
 function captureBonusInput():BonusInputSnapshot{
- return {month:bonusMonthInput.value,amount:bonusValueInput.value,clearedMonth:bonusClearedMonth,lastMonth:bonusLastMonth};
+ return Array.from(bonusList.querySelectorAll<HTMLElement>('[data-bonus-row]')).map(row=>{
+  const month=row.querySelector<HTMLSelectElement>('select')!,amount=row.querySelector<HTMLInputElement>('input')!;
+  return {month:month.value,amount:amount.value,invalid:amount.validity.badInput||!amount.validity.valid||amount.dataset.invalid==='true'};
+ });
 }
-function restoreBonusInput(snapshot:BonusInputSnapshot){
- bonusMonthInput.value=snapshot.month;bonusValueInput.value=snapshot.amount;
- bonusClearedMonth=snapshot.clearedMonth;bonusLastMonth=snapshot.lastMonth;
- bonusDirty=true;updateForecastSaveState();
+function bonusInputError():string{
+ if(!data)return '';
+ const seen=new Set<string>();let message='';
+ const rows=captureBonusInput();
+ Array.from(bonusList.querySelectorAll<HTMLElement>('[data-bonus-row]')).forEach((row,i)=>{
+  const {month,amount,invalid}=rows[i];
+  const badMonth=!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)||!month.startsWith(String(activeYear)+'-')||seen.has(month)||data!.documents.some(d=>d.kind==='bonus'&&monthOf(d.paymentDate)===month);
+  const badAmount=invalid||parseYen(amount)===null;
+  row.querySelector('select')!.setAttribute('aria-invalid',String(badMonth));
+  row.querySelector('input')!.setAttribute('aria-invalid',String(badAmount));
+  seen.add(month);
+  if(!message)message=badMonth?'賞与の支給予定月が未選択、重複、または登録済みです。':badAmount?'賞与の見込み額は0円以上の整数で入力してください。':'';
+ });
+ return message;
 }
+function appendBonusRow(value:BonusInputRow){
+ const row=el('div','yea-bonus-fields');row.dataset.bonusRow='';
+ const monthLabel=el('label','', '支給予定月'),month=el('select','select');
+ month.setAttribute('aria-label','賞与の支給予定月');
+ const blank=el('option','','選択');blank.value='';month.append(blank);
+ for(let n=1;n<=12;n++){const opt=el('option','',`${n}月`);opt.value=yearMonth(activeYear,n);month.append(opt);}
+ month.value=value.month;monthLabel.append(month);
+ const amountLabel=el('label','','課税支給見込み'),unit=el('span','unit-field'),amount=el('input','input');
+ amount.type='number';amount.inputMode='numeric';amount.min='0';amount.max='999999999';amount.step='1';amount.value=value.amount;amount.dataset.invalid=String(value.invalid);amount.setAttribute('aria-label','賞与の見込み額');
+ unit.append(amount,el('span','','円'));amountLabel.append(unit);
+ const remove=el('button','btn btn--ghost');remove.type='button';remove.setAttribute('aria-label','賞与見込みを削除');remove.append(uploadIcon('close'));
+ row.append(monthLabel,amountLabel,remove);bonusList.append(row);
+ month.addEventListener('change',markBonusDirty);
+ amount.addEventListener('input',()=>{amount.dataset.invalid='false';markBonusDirty();});
+ remove.addEventListener('click',()=>{if(busy)return;row.remove();markBonusDirty();});
+}
+function renderBonusRows(rows:BonusInputSnapshot){bonusList.replaceChildren();for(const row of rows)appendBonusRow(row);}
+function markBonusDirty(){bonusDirty=true;setLocalError(bonusError);updateForecastSaveState();}
+function resetBonusForm(){bonusDirty=false;renderBonusRows([]);setLocalError(bonusError);updateForecastSaveState();}
+function restoreBonusInput(snapshot:BonusInputSnapshot){renderBonusRows(snapshot);bonusDirty=true;updateForecastSaveState();}
 type BonusForecastChange={month:string;amount:number}|{month:string;remove:true};
-function requestedBonusChange():BonusForecastChange|undefined{
- const month=bonusMonthInput.value,raw=bonusValueInput.value.trim();
- if(!month){
-  if(raw)throw new Error('賞与の支給予定月を選択してください。');
-  return bonusClearedMonth?{month:bonusClearedMonth,remove:true}:undefined;
- }
- if(!raw){
-  if(data?.bonusEstimates.some(e=>e.month===month))return {month,remove:true};
-  throw new Error('賞与の見込み額を入力してください。');
- }
- const amount=parseYen(raw);
- if(amount===null)throw new Error('賞与の見込み額は0円以上の整数で入力してください。');
- return {month,amount};
+function requestedBonusChanges():BonusForecastChange[]{
+ if(bonusInputError())throw new Error('賞与見込みの入力内容を確認してください。');
+ const rows=captureBonusInput(),months=new Set(rows.map(row=>row.month));
+ return [...(forecastBaseline?.bonusEstimates??[]).filter(e=>!months.has(e.month)).map(e=>({month:e.month,remove:true as const})),
+  ...rows.map(row=>({month:row.month,amount:parseYen(row.amount)!}))];
 }
 function resetForecastForm(){
  forecastDirty=false;forecastBaseline=null;setLocalError(forecastError);
@@ -355,7 +354,7 @@ async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,
 function captureDetailConsent():()=>boolean{
  const authorized=captureOperationAuthorization(),id=selected,year=activeYear,loaded=data;
  const files=fileQueue.map(q=>q.file);
- const state=()=>JSON.stringify({memo:memoInput.value,memoDirty,forecastDirty,bonusDirty,forecast:captureForecastInput(),bonus:[bonusMonthInput.value,bonusValueInput.value],
+ const state=()=>JSON.stringify({memo:memoInput.value,memoDirty,forecastDirty,bonusDirty,forecast:captureForecastInput(),bonus:captureBonusInput(),
   queue:fileQueue.map(q=>[q.id,q.personId,q.year,q.hash,q.status,q.draft,q.error,[...q.fieldErrors]]),edits:[...savedEdits].map(([id,e])=>[id,e.expectedRevision,e.draft,[...e.fieldErrors]]),deletions:[...pendingDeletions]});
  const snapshot=state();
  return ()=>authorized()&&!busy&&selected===id&&activeYear===year&&data===loaded&&files.length===fileQueue.length&&files.every((file,i)=>fileQueue[i].file===file)&&state()===snapshot;
@@ -369,6 +368,21 @@ async function checkDetailExit(guard:()=>boolean):Promise<boolean>{
  if(forecastDirty||bonusDirty)unsaved.push('給与・賞与の見込み');
  if(memoDirty)unsaved.push('年別メモ');
  return guard()&&(unsaved.length===0||await approveYearEnd({title:'未保存の変更を破棄',subject:`対象：${unsaved.join('・')}`,details:['未保存の変更を破棄して移動します。'],tone:'warning',acceptLabel:'破棄して移動'},guard));
+}
+function canKeepQueuedPdfs(year:number):boolean{
+ return Boolean(selected&&fileQueue.length&&!saveRecoveryRequired&&!savedEdits.size&&!pendingDeletions.size&&!forecastDirty&&!bonusDirty&&!memoDirty&&
+  fileQueue.every(q=>q.personId===selected&&q.status==='ready'&&q.draft&&validDate(q.draft.paymentDate)&&Number(q.draft.paymentDate.slice(0,4))===year));
+}
+async function changeActiveYear(){
+ const y=Number(yearSelect.value);
+ if(busy||!selected||!validYear(y)||y===activeYear){yearSelect.value=String(activeYear);return;}
+ const current=captureDetailConsent(),guard=()=>current()&&yearSelect.value===String(y);
+ const keep=canKeepQueuedPdfs(y);
+ if((!keep&&!await checkDetailExit(guard))||!guard()){yearSelect.value=String(activeYear);return;}
+ resetSaveRecovery();activeYear=y;clearMemo();data=null;
+ if(keep){for(const q of fileQueue)q.year=y;activeSavedId=null;}
+ else clearDrafts();
+ resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);
 }
 const displayPerson=(p:PersonProfile):string=>p.alias?`${p.displayName}（${p.alias}）`:p.displayName;
 function clearMemo(){memoKey='';memoBaseline='';memoDirty=false;clearMemoConflict();memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
@@ -429,7 +443,8 @@ function renderPeople(){
 }
 function person(){const p=people.find(x=>x.id===selected&&x.state==='active');if(!p)throw new Error('従業員を選択してください。');return p;}
 function renderYearOptions(){
- const p=person();const min=Math.max(1990,Math.min(currentYear-5,activeYear,...Object.keys(p.yearFiles).map(Number)));const max=Math.min(2120,Math.max(currentYear+2,activeYear,...Object.keys(p.yearFiles).map(Number)));
+ const p=person();const pdfYears=fileQueue.flatMap(q=>q.draft&&validDate(q.draft.paymentDate)&&validYear(Number(q.draft.paymentDate.slice(0,4)))?[Number(q.draft.paymentDate.slice(0,4))]:[]);
+ const min=Math.max(1990,Math.min(currentYear-5,activeYear,...Object.keys(p.yearFiles).map(Number),...pdfYears));const max=Math.min(2120,Math.max(currentYear+2,activeYear,...Object.keys(p.yearFiles).map(Number),...pdfYears));
  yearSelect.replaceChildren();for(let y=max;y>=min;y--){const opt=el('option','',`${y}年`);opt.value=String(y);yearSelect.append(opt);}
  if(activeYear<min||activeYear>max)activeYear=currentYear;yearSelect.value=String(activeYear);
 }
@@ -474,21 +489,21 @@ function showYearPlaceholders(){
  if(fileHelp)fileHelp.textContent='読み込みが終わると明細が表示されます。';
  $('yea-files-empty').hidden=false;drafts.hidden=true;
  $('yea-review-empty').hidden=false;$('yea-review-content').hidden=true;
- $('yea-bonus-result').hidden=true;
+
  estimateMonths.replaceChildren();
  for(let m=1;m<=12;m++){
   const card=el('div','yea-month');card.dataset.state='loading';
   card.append(el('strong','',`${m}月`),el('span','yea-month__amount','—'));estimateMonths.append(card);
  }
  memoInput.value='';memoInput.disabled=true;memoButton.disabled=true;
- bonusMonthInput.value='';bonusValueInput.value='';
+ renderBonusRows([]);
  updateForecastSaveState();
 }
 async function loadYear(){
  if(!selected)return;
  const editSnapshot=forecastDirty&&data?captureForecastInput():null;
  const bonusSnapshot=bonusDirty?captureBonusInput():null;
- uploadAccordion.open=false;data=null;otherYearNames=[];loadOtherYearNames=undefined;uiPdf.disabled=true;
+ data=null;otherYearNames=[];loadOtherYearNames=undefined;uiPdf.disabled=true;
  showYearPlaceholders();
  try{
   const id=selected,year=activeYear,displayed=person(),authorized=captureOperationAuthorization();
@@ -504,6 +519,11 @@ async function loadYear(){
   renderYear();
   // The verified reader is lazy: browsing and estimate/memo edits never read other years.
   loadOtherYearNames=view.otherYearNames;
+  if(fileQueue.some(q=>q.status==='ready')&&loadOtherYearNames){
+   otherYearNames=await loadOtherYearNames();
+   if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。読み直してください。');
+   updateDrafts();
+  }
   if(editSnapshot)restoreForecastInput(editSnapshot);
   if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
  }catch(error){
@@ -527,12 +547,12 @@ function renderYear(){
  yearContent.dataset.empty=data.documents.length===0?'true':'false';
  const contextKey=`${selected}/${activeYear}`;
  if(uploadContext!==contextKey){
-  uploadContext=contextKey;uploadAccordion.open=data.documents.length===0;
-  const savedMethod=data.estimates[0]?.method;
+  uploadContext=contextKey;uploadAccordion.open=data.documents.length===0||fileQueue.length>0;
+  const savedMethod=data.estimates.find(e=>isAutomaticSalaryMonth(e.month)&&e.method!=='manual')?.method??data.estimates.find(e=>isAutomaticSalaryMonth(e.month))?.method;
   const radio=savedMethod?methodChoices.querySelector<HTMLInputElement>(`input[value="${savedMethod}"]`):null;
   if(radio)radio.checked=true;
  }
- if(data.documents.length===0)uploadAccordion.open=true;
+
  const totals=calculateYear(data);
  const nextMemoKey=`${selected}/${activeYear}`;
  if(memoKey!==nextMemoKey){memoKey=nextMemoKey;memoDirty=false;clearMemoConflict();}
@@ -549,9 +569,7 @@ function renderYear(){
   missing.title='未取得月の金額は年間課税支給額に含まれていません。';
   missingNote.hidden=true;missingNote.textContent='';
  }else{missing.textContent='';missingNote.textContent='';}
- const bonusRows=data.bonusEstimates.map(x=>`${displayDate(x.month)}: ${yen(x.amount)}`).join(' / ');
- const bonusHeadline=$<HTMLElement>('yea-bonus-result');
- bonusHeadline.hidden=!bonusRows;bonusHeadline.textContent=bonusRows?`保存済みの賞与見込み：${bonusRows}`:'';
+ if(!bonusDirty)renderBonusRows([...data.bonusEstimates].sort((a,b)=>a.month.localeCompare(b.month)).map(e=>({month:e.month,amount:String(e.amount),invalid:false})));
  if(!forecastDirty&&!bonusDirty)forecastBaseline=data;
  forecastDirty=false;renderEstimateMonths();updateDrafts();
 }
@@ -590,7 +608,10 @@ function syncForecastAmounts(methodChanged=false){
  if(!data)return;
  const method=selectedMethod();
  const fields=Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'));
- const months=fields.map(x=>x.dataset.override!);
+ const months=fields.filter(input=>{
+  const month=input.dataset.override!,existing=data!.estimates.find(e=>e.month===month);
+  return isAutomaticSalaryMonth(month)&&input.dataset.userEdited!=='true'&&!data!.noPaymentMonths.includes(month)&&!(existing&&isManualSalaryEstimate(data!,existing));
+ }).map(x=>x.dataset.override!);
  let calculated=new Map<string,number>();
  if(method!=='manual'&&months.length){
   try{
@@ -606,12 +627,13 @@ function syncForecastAmounts(methodChanged=false){
   if(input.dataset.userEdited==='true')continue;
   const existing=data.estimates.find(e=>e.month===month);
   const oldZero=data.noPaymentMonths.includes(month);
-  // The old method may have supplied this value, but the amount belongs to
-  // the saved month, not to the selector. Manual editing must retain it.
-  if(method==='manual')input.value=oldZero?'0':existing?String(existing.amount):methodChanged?'':input.value;
-  else if(calculated.has(month))input.value=oldZero?'0':existing?String(existing.amount):String(calculated.get(month)!);
-  else input.value='';
-  input.placeholder=method==='manual'?'金額を入力':'推定できません';
+  // Keep saved values on initial render; only an explicit switch recalculates
+  // automatic estimates. Manual overrides and confirmed zero are independent.
+  if(oldZero)input.value='0';
+  else if(existing&&(!isAutomaticSalaryMonth(month)||!methodChanged||method==='manual'||isManualSalaryEstimate(data,existing)))input.value=String(existing.amount);
+  else if(method==='manual'||!isAutomaticSalaryMonth(month))input.value=methodChanged?'':input.value;
+  else input.value=calculated.has(month)?String(calculated.get(month)!):'';
+  input.placeholder=method==='manual'||!isAutomaticSalaryMonth(month)?'金額を入力':'推定できません';
  }
  updateForecastSaveState();
 }
@@ -645,35 +667,39 @@ function renderEstimateMonths(){
  }
  syncForecastAmounts();
 }
-function forecastSelection():{months:string[];overrides:Record<string,number>}{
- const months:string[]=[],overrides:Record<string,number>={};
+function forecastSelection():{months:string[];overrides:Record<string,number>;manualMonths:string[];retainedMonths:string[]}{
+ const months:string[]=[],overrides:Record<string,number>={},manualMonths:string[]=[],retainedMonths:string[]=[];
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   if(!input.value.trim())continue;
   const amount=parseYen(input.value);
   if(amount===null)throw new Error('見込み額は0円以上の整数で入力してください。');
   const month=input.dataset.override!;months.push(month);overrides[month]=amount;
+  const existing=data?.estimates.find(e=>e.month===month);
+  const edited=input.dataset.userEdited==='true';
+  if(existing&&!edited&&existing.amount===amount&&(!isAutomaticSalaryMonth(month)||selectedMethod()==='manual'||(data&&isManualSalaryEstimate(data,existing))))retainedMonths.push(month);
+  if(edited||amount===0||!isAutomaticSalaryMonth(month)||(existing&&data&&isManualSalaryEstimate(data,existing)))manualMonths.push(month);
  }
- return {months,overrides};
+ return {months,overrides,manualMonths,retainedMonths};
 }
 function saveForecast(){
  if(!selected||!data||busy||commit.disabled)return;
  try{
    if(!validateForecastEditor())return;
    const salaryUpdate=salaryUpdateRequested();
-   const {months,overrides}=salaryUpdate?forecastSelection():{months:[] as string[],overrides:{} as Record<string,number>};
+   const {months,overrides,manualMonths,retainedMonths}=salaryUpdate?forecastSelection():{months:[] as string[],overrides:{} as Record<string,number>,manualMonths:[] as string[],retainedMonths:[] as string[]};
    const method=selectedMethod();
-  const bonusChange=bonusDirty?requestedBonusChange():undefined;
+  const bonusChange=bonusDirty?requestedBonusChanges():undefined;
   if(!forecastBaseline)throw new Error('見込みの編集開始時点を確認できません。再読み込みしてください。');
   const clean={...data,noPaymentMonths:[]};
-   const snapshot=salaryUpdate&&months.length?forecastPreview({...forecastBaseline,noPaymentMonths:[]},method,months,overrides):null;
-  if(bonusChange&&'amount' in bonusChange)bonusEstimatePreview(clean,bonusChange.month,bonusChange.amount);
+   const snapshot=salaryUpdate&&months.length?editorForecastPreview({...forecastBaseline,noPaymentMonths:[]},method,months,overrides,manualMonths,retainedMonths):null;
+  for(const change of bonusChange??[])if('amount' in change)bonusEstimatePreview(clean,change.month,change.amount);
   const id=selected,year=activeYear,authorized=captureOperationAuthorization();
   setLocalError(forecastError);setLocalError(bonusError);
   const oldEstimates=forecastBaseline.estimates,oldNoPay=forecastBaseline.noPaymentMonths,oldBonus=forecastBaseline.bonusEstimates;
   const previousInput=captureForecastInput();
   void action('給与・賞与の見込みを保存中',async()=>{
     const saved=await repo.replaceIncomeForecasts(id,year,method,months,overrides,oldEstimates,oldNoPay,snapshot?.references??[],oldBonus,
-     bonusChange,salaryUpdate);
+     bonusChange,salaryUpdate,manualMonths,retainedMonths);
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('認証状態または表示年度が変更されました。');
    forecastDirty=false;bonusDirty=false;
    data=saved;renderYear();
@@ -682,7 +708,7 @@ function saveForecast(){
     const radio=methodChoices.querySelector<HTMLInputElement>(`input[value="${previousInput.method}"]`);if(radio)radio.checked=true;
     renderEstimateMonths();
    }
-   bonusMonthInput.value='';bonusValueInput.value='';bonusClearedMonth='';bonusLastMonth='';updateForecastSaveState();
+   updateForecastSaveState();
   },true,'ye-forecast-save');
  }catch(err){setLocalError(forecastError,err instanceof Error?err.message:'見込み額の入力内容を確認してください。');}
 }
@@ -745,7 +771,9 @@ function validateQueueItem(item:QueueItem):string|null{
  if(item.status!=='ready'||!d)return 'PDFを正常に読み取れていません。';
  if(item.fieldErrors.size)return '金額は円単位の整数で入力してください。';
  if(!['salary','bonus'].includes(d.kind))return '給与・賞与の区分を確認してください。';
- if(!validDate(d.paymentDate)||Number(d.paymentDate.slice(0,4))!==item.year)return '支給日が対象年と一致しません。';
+ if(!validDate(d.paymentDate))return '支給日を確認してください。';
+ const paymentYear=Number(d.paymentDate.slice(0,4));
+ if(paymentYear!==item.year)return `支給日は${paymentYear}年です。対象年を${paymentYear}年に変更してください。`;
  if(!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(d.targetMonth))return '対象年月を入力してください。';
  if(d.taxable===null)return '課税支給額を原本から確認してください。';
  if(data?.documents.some(record=>!pendingDeletions.has(record.id)&&record.fileHash===item.hash))return 'このPDFは保存済みです。';
@@ -828,7 +856,7 @@ function renderSelectedReview(){
  const visible=Boolean(queue||record||missing);
  $('yea-review-empty').hidden=visible;$('yea-review-content').hidden=!visible;
  if(!visible)return;
- $('yea-selected-name').textContent=missing&&saved?`${saved.draft.targetMonth} ${saved.draft.kind==='bonus'?'賞与':'給与'}（削除済み）`:record?yearEndVisiblePdfName(record.kind,record.paymentDate,record.fileName):queue?.draft?yearEndPdfName(queue.draft.kind,queue.draft.paymentDate,queue.file.name):queue?.file.name??'';
+ $('yea-selected-name').textContent=missing&&saved?`${saved.draft.targetMonth} ${saved.draft.kind==='bonus'?'賞与':'給与'}（削除済み）`:record?yearEndUpdatedPdfName(record.kind,record.paymentDate,record.fileName,d?.kind??record.kind,d?.paymentDate??record.paymentDate):queue?.draft?yearEndPdfName(queue.draft.kind,queue.draft.paymentDate,queue.file.name):queue?.file.name??'';
  $('yea-selected-meta').textContent=missing?'別端末で削除済み・未保存':record?(saved&&isChanged(record,saved)?'変更あり':'保存済み'):
   queue?.status==='ready'?'新規・保存待ち':queue?.status==='reading'?'読み取り中':queue?.status==='duplicate'?'重複・保存対象外':'読み取りエラー';
  const warningAmounts=d?documentAmountWarnings(d):[];
@@ -874,19 +902,18 @@ function updateDrafts(preserveReview=false){
   const chosen=r.id===activeSavedId;
   const li=el('li','file-list__item is-saved');li.classList.toggle('is-selected',chosen);
   const choose=el('button','file-list__select');choose.type='button';
-  const displayName=yearEndVisiblePdfName(r.kind,r.paymentDate,r.fileName);
+  const edited=savedEdits.get(r.id),d=edited?.draft??r;
+  const displayName=yearEndUpdatedPdfName(r.kind,r.paymentDate,r.fileName,d.kind,d.paymentDate);
   choose.setAttribute('aria-label',`${displayName} の内容を確認`);
   choose.setAttribute('aria-pressed',String(chosen));
   const icon=el('span','file-list__icon');icon.append(uploadIcon('file'));
   const info=el('span','file-list__text');
   const fileName=el('span','file-name',displayName);fileName.title=displayName;
-  const edited=savedEdits.get(r.id),d=edited?.draft??r;
   const detail=el('span','file-caption',formatBytes(r.pdfSize));
   const failed=edited&&validateSavedEdit(r,edited),changed=edited&&isChanged(r,edited);
   const unreviewed=Boolean(changed&&edited&&requiresAmountApproval(edited.draft));
   const state=el('span',`file-status file-status--${failed?'error':changed?'warning':'confirmed'}`,failed?'要修正':unreviewed?'要確認':changed?'変更あり':'保存済み');
   info.append(fileName,detail,state);choose.append(icon,info);
-  if(chosen){const current=el('span','file-list__current','表示中');choose.append(current);}
   choose.addEventListener('click',()=>{activeSavedId=r.id;activeDraft=null;updateDrafts();});
   const remove=el('button','file-list__remove');remove.type='button';remove.disabled=busy||Boolean(edited&&r.revision!==edited.expectedRevision);
   remove.title='保存済み明細を削除';remove.setAttribute('aria-label',`${displayName} の保存済み明細を削除`);
@@ -898,7 +925,7 @@ function updateDrafts(preserveReview=false){
    saveResult.hidden=true;saveResult.replaceChildren();
    updateDrafts();
   });
-  li.append(choose,remove);orderedItems.push({month:r.targetMonth,date:r.paymentDate,node:li});
+  li.append(choose,remove);orderedItems.push({month:d.targetMonth,date:d.paymentDate,node:li});
  }
  for(const item of fileQueue){
   const chosen=item.id===activeDraft;
@@ -918,7 +945,6 @@ function updateDrafts(preserveReview=false){
   const status=el('span',`file-status file-status--${item.status==='duplicate'?'warning':failed?'error':item.status==='reading'?'pending':valid&&!unreviewed?'ready':'warning'}`,label);
   if(item.status==='duplicate')detail.textContent=`${formatBytes(item.file.size)} · ${item.error||'同一PDF'}`;
   info.append(name,detail,status);choose.append(icon,info);
-  if(chosen){const current=el('span','file-list__current','表示中');choose.append(current);}
   choose.addEventListener('click',()=>{activeDraft=item.id;activeSavedId=null;updateDrafts();});
   const remove=el('button','file-list__remove');remove.type='button';
   remove.title='一覧から削除';remove.setAttribute('aria-label',`${item.file.name} を一覧から削除`);
@@ -940,7 +966,6 @@ function updateDrafts(preserveReview=false){
   const choose=el('button','file-list__select');choose.type='button';choose.setAttribute('aria-pressed',String(id===activeSavedId));
   const info=el('span','file-list__text');info.append(el('span','file-name',`${edit.draft.targetMonth} ${edit.draft.kind==='bonus'?'賞与':'給与'}`),el('span','file-status file-status--error','削除済み・未保存の編集'));
   const icon=el('span','file-list__icon');icon.append(uploadIcon('file'));choose.append(icon,info);
-  if(id===activeSavedId)choose.append(el('span','file-list__current','表示中'));
   choose.addEventListener('click',()=>{activeSavedId=id;activeDraft=null;updateDrafts();});li.append(choose);drafts.append(li);
  }
  for(const id of missingDeletes){
@@ -1066,12 +1091,10 @@ async function saveAllDocuments(){
   showSkippedResult(additions.length,updates.length,excluded);
   if(forecastSnapshot)restoreForecastInput(forecastSnapshot);
   if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
-  if(result.data.documents.length)uploadAccordion.open=excluded.length>0;
   appStatus.show('success',result.cleanupPending?`明細を保存しました。暗号化PDF原本${result.cleanupPending}件は保全しています。`:excluded.length?`明細を保存しました。重複${excluded.length}件は除外しました。`:'明細を保存しました',false,{scope:noticeScope});
   recoveryNoticeTarget=undefined;
   resetSaveRecoveryStateAfterSuccess();
  }catch(error){
-  uploadAccordion.open=true;
   saveRecoveryRequired=(writeState.attempted||writeState.uncertain||writeState.completed||writeState.lock==='held'||writeState.lock==='unknown')?writeState:null;
   saveRecovery.hidden=!saveRecoveryRequired;
   const detail=authorized()?(error instanceof Error?error.message:'通信エラー'):'接続状態が変更されました。';
@@ -1110,7 +1133,7 @@ async function recoverDocuments(){
   renderYear();
   if(forecastSnapshot)restoreForecastInput(forecastSnapshot);
   if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
-  resetSaveRecoveryStateAfterSuccess();uploadAccordion.open=true;
+  resetSaveRecoveryStateAfterSuccess();
   appStatus.show('success','保存状態を確認しました。保存済みの変更は反映し、未保存の入力は保持しました。',false,{scope:noticeScope,code:'ye-document-recovery'});recoveryNoticeTarget=undefined;
  }catch(error){saveRecoveryStatus.setAttribute('role','alert');saveRecoveryStatus.textContent=`OneDriveの確認に失敗しました：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`;if(authorized())recordNotification('ye-document-recovery','error',noticeReason(error));}
  finally{busy=false;updateYearControls();updateDrafts();updateForecastSaveState();}
@@ -1143,7 +1166,7 @@ function bind(){
  createDialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  createDialog.addEventListener('close',()=>{createName.value='';resetCreateStatus();});
  window.addEventListener('pagehide',()=>{if(createDialog.open)createDialog.close();const form=personList.querySelector('.yea-person-rename');if(form){const row=form.previousElementSibling;if(row instanceof HTMLElement)row.hidden=false;form.remove();updateDirectoryControls();}});
- yearSelect.addEventListener('change',async()=>{const y=Number(yearSelect.value);if(busy||!selected||!validYear(y)){yearSelect.value=String(activeYear);return;}const current=captureDetailConsent();const guard=()=>current()&&yearSelect.value===String(y);if(!await checkDetailExit(guard)||!guard()){yearSelect.value=String(activeYear);return;}resetSaveRecovery();activeYear=y;clearMemo();data=null;clearDrafts();resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);});
+ yearSelect.addEventListener('change',()=>{void changeActiveYear();});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
  yearRetry.addEventListener('click',()=>{if(!busy&&selected&&!data)void action('暦年データの再読み込み',loadYear,false);});
  memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=Boolean(memoConflict)||memoInput.value!==memoBaseline;updateMemoControls();});
@@ -1181,7 +1204,7 @@ function bind(){
   const id=selected,year=activeYear,authorized=captureOperationAuthorization();
   const items:QueueItem[]=files.map(file=>({id:++draftSerial,file,draft:null,personId:id,year,hash:'',status:'reading',error:'',fieldErrors:new Set<string>()}));
   fileQueue.push(...items);activeDraft=items[0]?.id??null;activeSavedId=null;
-  uploadAccordion.open=false;updateDrafts();
+  updateDrafts();
   void action('PDFを読み取り',async()=>{
    // Keep PDF.js work bounded to two workers to reduce ten-file parsing time
    // without spawning ten decoders at once on a phone.
@@ -1211,6 +1234,7 @@ function bind(){
     }else if(!firstHash.has(item.hash))firstHash.set(item.hash,item);
    }
    if(selected!==id||activeYear!==year||!authorized())throw new Error('読み取り中に従業員や年が変更されました。');
+   renderYearOptions();
    if(items.some(item=>item.status==='ready')&&loadOtherYearNames){
     const reader=loadOtherYearNames;
     try{
@@ -1219,7 +1243,7 @@ function bind(){
     }catch{if(authorized()&&selected===id&&activeYear===year&&loadOtherYearNames===reader)throw new Error('他年度のPDF氏名照合は完了していません。原本を確認してください。');}
    }
    updateDrafts();
-  },false).finally(()=>{if(selected===id&&activeYear===year)uploadAccordion.open=true;});
+  },false);
  };
  uiPdf.addEventListener('change',()=>{const files=Array.from(uiPdf.files??[]);uiPdf.value='';queuePdfFiles(files);});
  const drop=$<HTMLElement>('yea-pdf-dropzone');
@@ -1261,6 +1285,7 @@ function bind(){
   amountConsent.set(draft,false);
   if(key==='kind'||key==='paymentDate'||key==='targetMonth'){
    (draft as unknown as Record<string,string>)[key]=node.value;
+  if(item&&key==='paymentDate'&&validDate(node.value))renderYearOptions();
    if(key==='kind'&&node.value==='bonus'&&draft.taxable===null&&draft.gross!==null&&
      (draft.nonTaxable===null||draft.nonTaxable===0)&&(draft.transportation===null||draft.transportation===0)){
     draft.taxable=draft.gross;
@@ -1285,20 +1310,17 @@ function bind(){
    $<HTMLButtonElement>('yea-discard-edit').hidden=!changed;
    $('yea-selected-meta').textContent=changed?'変更あり':'保存済み';
   }
+  $('yea-selected-name').textContent=record?yearEndUpdatedPdfName(record.kind,record.paymentDate,record.fileName,draft.kind,draft.paymentDate):item?yearEndPdfName(draft.kind,draft.paymentDate,item.file.name):'';
   updateDrafts(true);
  });
  saveRecheck.addEventListener('click',()=>{void recoverDocuments();});
  saveAll.addEventListener('click',()=>{void saveAllDocuments();});
- bonusMonthInput.addEventListener('input',()=>{
-  const month=bonusMonthInput.value;
-  // Clearing the month field after selecting a saved entry removes that entry on Save.
-  bonusClearedMonth=!month&&bonusLastMonth&&data?.bonusEstimates.some(e=>e.month===bonusLastMonth)?bonusLastMonth:'';
-  bonusLastMonth=month;
-  const saved=data?.bonusEstimates.find(e=>e.month===month);
-  bonusValueInput.value=saved?String(saved.amount):'';
-  markBonusDirty();
+ bonusAdd.addEventListener('click',()=>{
+  if(busy||!data||bonusList.childElementCount>=12)return;
+  const used=new Set([...captureBonusInput().map(row=>row.month),...data.documents.filter(d=>d.kind==='bonus').map(d=>monthOf(d.paymentDate))]);
+  const month=Array.from({length:12},(_,i)=>yearMonth(activeYear,i+1)).find(m=>!used.has(m))??'';
+  appendBonusRow({month,amount:'',invalid:false});markBonusDirty();
  });
- bonusValueInput.addEventListener('input',markBonusDirty);
 
 }
 bind();

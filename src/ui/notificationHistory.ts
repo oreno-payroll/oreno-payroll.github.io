@@ -7,8 +7,8 @@ export const NOTICE_LABELS={
  'payroll-income-publish':'Finance連携の更新','payroll-income-cutover':'Finance連携方式の切替','employer-directory-load':'勤務先一覧の確認','employer-inventory-load':'勤務先未設定の明細の確認','employer-directory-save':'勤務先の保存','employer-bulk-save':'勤務先の一括設定',
  'export-button':'バックアップ作成','verify-button':'バックアップ検証','restore-button':'バックアップ復元','restore-add-inspect':'追加復元の確認','restore-add-button':'明細の追加復元',
  'change-passphrase-button':'パスフレーズ変更','cloud-cleanup-check':'旧暗号データ確認','cloud-cleanup-delete':'旧暗号データ整理','orphan-year-check':'年度データ検査','orphan-year-recover':'年度データ復旧',
- 'write-lock-check':'保存状態確認・復旧','detached-original-check':'未参照PDF検査','migrate-legacy-cloud':'旧データ移行','legacy-cleanup-check':'旧データ検査','legacy-cleanup-delete':'旧データ削除','backup-cloud-load':'明細取得',
- 'ye-backup-export':'従業員バックアップ作成','ye-restore-verify':'従業員バックアップ検証','ye-restore-commit':'従業員データ復元','ye-restore-resume':'従業員データ復元再開',
+ 'write-lock-check':'保存状態確認・復旧','detached-original-check':'本人の未参照PDF検査','detached-yearend-check':'年末調整の未参照PDF検査','detached-original-trash':'未参照PDF原本の整理','detached-original-download':'PDF原本の回収','migrate-legacy-cloud':'旧データ移行','legacy-cleanup-check':'旧データ検査','legacy-cleanup-delete':'旧データ削除','backup-cloud-load':'明細取得',
+ 'ye-backup-export':'従業員バックアップ作成','ye-restore-verify':'従業員バックアップ検証','ye-restore-commit':'従業員データ復元','ye-restore-resume':'従業員データ復元再開','ye-restore-recheck':'従業員データの復元状態確認',
  'ye-document-save':'年末調整明細の保存','ye-document-recovery':'年末調整明細の保存状態確認','ye-person-delete':'従業員データの削除','ye-person-rename':'従業員名の変更','ye-person-create':'従業員登録','ye-forecast-save':'年末調整見込みの保存','ye-memo-save':'年別メモの保存',
  'pdf-download':'PDFダウンロード','pdf-zip':'PDFのZIP作成','upload-recovery':'明細保存状態の確認',
 } as const;

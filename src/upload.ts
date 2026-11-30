@@ -1,6 +1,6 @@
 import {sharedNavigationEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
 import {recordNotification,noticeReason} from './ui/notificationHistory';
-import {personalReviewRows,renderReviewConfirmation} from './ui/payrollReview';
+import {personalReviewRows,renderReviewConfirmation,PERSONAL_INPUT_CHECK,PERSONAL_ORIGINAL_CHECK} from './ui/payrollReview';
 import {registerDiagnosticClose} from './ui/recordDiagnostic';
 import {rememberNavigationNotice} from './ui/navigationNotice';
 import {authEpoch} from './cloud/snapshot';
@@ -21,7 +21,7 @@ import { saveRecordsSkippingDuplicates, recordSignature, type SavedPayrollRecord
 import type {PayrollWriteState} from "./cloud/graph";
 import { cloudVault,captureOperationAuthorization,tryResumeCloudVault } from "./cloud/auth";
 import { inspectUploadRecovery, requireSafeUploadRecovery, uploadRecoveryAttempt, uploadRecoveryMessage, type UploadRecoveryAttempt } from "./storage/uploadRecovery";
-import { PAYROLL_FIELDS, validatePayrollForm, normalizeWorkDays, applicablePayrollForm, type PayrollFieldKey } from "./storage/payrollValidation";
+import { PAYROLL_FIELDS, validatePayrollForm, normalizeWorkDays, applicablePayrollForm, invalidPayrollValue, validPayrollDate, validPayrollNumericValue, type PayrollFieldKey } from "./storage/payrollValidation";
 import {createPayrollSemantics} from './storage/payrollSemantics';
 import {validEmployerId} from './storage/employerIdentity';
 import {type EmployerEntry} from './storage/employerDirectory';
@@ -53,6 +53,8 @@ interface Entry {
   /** PDF解析で値が自動転記された欄。手動修正時に解除する。 */
   autoFields?: Set<FieldKey>;
   form: FormValues;
+  /** Browser badInput is not representable by input.value. Keep it per PDF. */
+  invalidNumberFields?: Set<FieldKey>;
   employerId?:string;
   employerChosen?:boolean;
   parsed?: PayrollParseResult;
@@ -150,11 +152,12 @@ const saveButton = $<HTMLButtonElement>("save-all");
 const saveButtonLabel = $<HTMLSpanElement>("save-all-label");
 const zeroApproval = $<HTMLElement>("zero-approval");
 const zeroCheckbox = $<HTMLInputElement>("zero-missing-amounts");
-const zeroCount = $<HTMLElement>("zero-approval-count");
 let zeroConsentFingerprint: string | null = null;
 zeroCheckbox.checked=false; // Never restore a sensitive batch-wide approval from browser form history.
 window.addEventListener('pageshow',()=>{
+  const wasChecked=zeroCheckbox.checked;
   zeroCheckbox.checked=false;zeroConsentFingerprint=null;updateSaveState();
+  if(wasChecked)renderFileList();
 });
 function zeroCandidatesFingerprint(items: readonly Entry[]): string {
   return JSON.stringify(items.map(entry=>[entry.id,entry.hash??'',entry.status,
@@ -164,6 +167,7 @@ zeroCheckbox.addEventListener('change',()=>{
   resetRetryFeedback();
   zeroConsentFingerprint=zeroCheckbox.checked?zeroCandidatesFingerprint(candidates()):null;
   updateSaveState();
+  renderFileList();
 });
 const saveStatus = $<HTMLElement>("save-status");
 const workspace = document.querySelector<HTMLElement>(".workspace")!;
@@ -281,6 +285,7 @@ function activateOrphanDuplicates(): void {
       entry.parsed = undefined;
       entry.autoFields = undefined;
       entry.form = makeForm();
+      entry.invalidNumberFields=undefined;
       entry.cancelled = false;
       requeued = true;
     }
@@ -322,20 +327,21 @@ function icon(name: string): SVGSVGElement {
 function formatBytes(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
-function statusLabel(entry: Entry): { label: string; variant: string } {
+function statusLabel(entry: Entry, zeroConflict=false): { label: string; variant: string } {
   if (duplicated().has(entry.id)) return { label: "同一PDF（保存対象外）", variant: "warning" };
+  if(zeroConflict)return {label:"要確認",variant:"warning"};
   switch (entry.status) {
     case "queued": return { label: "読み取り待ち", variant: "pending" };
     case "reading": return { label: "読み取り中", variant: "pending" };
     case "ready": {
-      if (validatePayrollForm(entry.form).errors.length || hasReviewIssue(entry)) {
-        return isReviewed(entry) && !validatePayrollForm(entry.form).errors.length
+      if (formError(entry) || !validEmployerId(entry.employerId) || hasReviewIssue(entry)) {
+        return isReviewed(entry) && !formError(entry) && validEmployerId(entry.employerId)
           ? { label: "確認済み", variant: "confirmed" }
           : { label: "要確認", variant: "warning" };
       }
       return { label: "自動入力済み", variant: "ready" };
     }
-    case "no-text": return isReviewed(entry)
+    case "no-text": return isReviewed(entry)&&!formError(entry)&&validEmployerId(entry.employerId)
       ? { label: "確認済み", variant: "confirmed" }
       : { label: "要確認", variant: "warning" };
     case "duplicate": return { label: "要確認", variant: "warning" };
@@ -361,6 +367,7 @@ function renderFileList(): void {
     : `${completed} / ${entries.length}`;
   progressFill.style.width = `${hasFiles ? completed * 100 / entries.length : 0}%`;
   fileList.replaceChildren();
+  const previewZeros=zeroCheckbox.checked&&zeroConsentFingerprint===zeroCandidatesFingerprint(candidates());
 
   for (const entry of entries) {
     const item = document.createElement("li");
@@ -388,20 +395,11 @@ function renderFileList(): void {
     const employer=employerDirectory?.find(x=>x.id===entry.employerId);
     size.textContent = `${formatBytes(entry.file.size)}${entry.pages ? ` · ${entry.pages}ページ` : ""}${employer?` · ${employerDisplayName(employerDirectory??[],employer.id)}`:""}`;
     const status = document.createElement("span");
-    const state = statusLabel(entry);
+    const state = statusLabel(entry,previewZeros&&zeroIntroducedWarnings(entry).length>0);
     status.className = `file-status file-status--${state.variant}`;
     status.textContent = state.label;
     label.append(name, size, status);
     select.append(iconBox, label);
-
-    // 「表示中」は選択状態の目印であり、切り替え専用のボタンではない。
-    if (entry.id === selectedId) {
-      const current = document.createElement("span");
-      current.className = "file-list__current";
-      current.textContent = "表示中";
-      current.title = "右側に表示している明細";
-      select.append(current);
-    }
 
     const remove = document.createElement("button");
     remove.type = "button";
@@ -423,6 +421,23 @@ function selectFile(id: number): void {
   render();
   reviewPanel?.scrollTo({ top: 0 });
 }
+/** Keep parser evidence unchanged, but require review only for unresolved items. */
+function hasEnteredPdfField(entry:Entry,key:FieldKey):boolean {
+ const value=entry.form[key]?.trim();
+ if(!value||entry.invalidNumberFields?.has(key))return false;
+ if(key==='targetMonth')return /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+ if(key==='paymentDate')return validPayrollDate(value);
+ if(key==='kind')return value==='salary'||value==='bonus';
+ if(key==='job')return value==='main'||value==='side';
+ return validPayrollNumericValue(key,value);
+}
+function unresolvedPdfFields(entry:Entry){
+ return (entry.parsed?.missingFields??[]).filter(item=>!item.field||!hasEnteredPdfField(entry,item.field));
+}
+function unresolvedPdfWarnings(entry:Entry):string[]{
+ return (entry.parsed?.warnings??[]).filter(w=>w!=='対象月・支給日・支給合計・手取り額の一部が読めませんでした。手動確認してください。'||
+  !(['targetMonth','paymentDate','gross','net'] as const).every(key=>hasEnteredPdfField(entry,key)));
+}
 /** 不足欄や異常の理由を見せる。未検出をゼロとして補完しない。 */
 function renderIssues(entry: Entry): void {
   analysisIssuesList.replaceChildren();
@@ -435,15 +450,20 @@ function renderIssues(entry: Entry): void {
     const original = entries.find(item => item.id === duplicated().get(entry.id));
     items.push({ text: `同じPDFが一覧にあります。「${original?.file.name ?? "先に追加したPDF"}」を優先し、このファイルは保存しません。`, severity: "warning" });
   }
-  for (const missing of entry.parsed?.missingFields ?? []) {
-    const manuallyEntered = missing.field ? entry.form[missing.field].trim() !== "" : false;
+  const unresolvedFields=unresolvedPdfFields(entry),unresolvedWarnings=unresolvedPdfWarnings(entry);
+  for (const missing of unresolvedFields) {
     const description = missing.reason === "absent"
       ? `想定した「${missing.label}」欄がPDF内に見つかりませんでした。`
       : `「${missing.label}」欄はありますが、値を取得できませんでした。`;
-    items.push({ text: description + (manuallyEntered ? "（入力欄は手動入力済み）" : " 原本をご確認ください。"), severity: "warning" });
+    items.push({ text: description + " 原本をご確認ください。", severity: "warning" });
   }
-  for (const warning of entry.parsed?.warnings ?? []) {
+  for (const warning of unresolvedWarnings) {
     items.push({ text: warning, severity: "warning" });
+  }
+  if(entry.status==='ready'&&entry.parsed?.profile&&entry.parsed.layout?.status!=='suspect'&&!duplicated().has(entry.id)){
+    const summary=unresolvedWarnings.length>0;
+    readResult.textContent=summary?'PDFの読み取り結果に確認事項があります。':'';
+    readResult.classList.toggle('read-result--warning',summary);readResult.hidden=!summary;
   }
   analysisIssues.hidden = items.length === 0;
   analysisIssuesCount.textContent = `${items.length}件`;
@@ -456,7 +476,7 @@ function renderIssues(entry: Entry): void {
   for (const field of Array.from(reviewForm.querySelectorAll<HTMLElement>(".field"))) {
     const control = field.querySelector<HTMLInputElement>("input[name], select[name]");
     if (!control) continue;
-    const missing = entry.parsed?.missingFields.some(item => item.field === control.name && entry.form[control.name as FieldKey] === "") ?? false;
+    const missing = unresolvedFields.some(item => item.field === control.name);
     field.classList.toggle("field--missing", missing);
     const automatic = entry.autoFields?.has(control.name as FieldKey) ?? false;
     field.classList.toggle("field--auto", automatic && entry.form[control.name as FieldKey] !== "");
@@ -498,7 +518,7 @@ function renderReview(): void {
       if (parsed.layout?.status === "suspect") {
         readResult.textContent = "PDFの書式変更が疑われるため、自動入力を停止しました。原本を確認し、各欄を手動入力してください。";
         readResult.classList.add("read-result--warning");
-      } else if (parsed.warnings.length) {
+      } else if (unresolvedPdfWarnings(entry).length) {
         readResult.classList.add("read-result--warning");
         readResult.textContent = "PDFの読み取り結果に確認事項があります。";
       }
@@ -514,7 +534,7 @@ function renderReview(): void {
     readResult.textContent = "この選択内に内容が同じPDFがすでにあります。二重登録を防ぐため、後の登録処理では確認が必要です。";
   } else {
     readResult.classList.add("read-result--error");
-    readResult.textContent = `PDFを読み取れませんでした。${entry.error ?? "ファイル形式をご確認ください。"}`;
+    readResult.textContent = `PDFを読み取れませんでした。${entry.error ?? "ファイル形式をご確認ください。"} 一覧から削除して再追加してください。`;
   }
   readResult.hidden = !readResult.textContent;
   for (const key of FIELDS) {
@@ -527,6 +547,11 @@ function renderReview(): void {
       const element = reviewForm.elements.namedItem(key);
       if (element instanceof HTMLInputElement || element instanceof HTMLSelectElement) {
         element.value = entry.form[key];
+        if(element instanceof HTMLInputElement&&element.type==='number'){
+          const invalid=entry.invalidNumberFields?.has(key)??false;
+          element.setAttribute('aria-invalid',String(invalid));
+          element.placeholder=invalid?'入力し直してください':'未入力';
+        }
       }
     }
   }
@@ -788,7 +813,16 @@ reviewForm.addEventListener("input", event => {
   const entry = selectedEntry();
   if (!entry || !(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
   const key = target.name as FieldKey;
-  if (!FIELDS.includes(key) || entry.form[key] === target.value) return;
+  if (!FIELDS.includes(key)) return;
+  const invalid=target instanceof HTMLInputElement&&target.type==='number'&&target.validity.badInput;
+  const wasInvalid=entry.invalidNumberFields?.has(key)??false;
+  if(invalid)(entry.invalidNumberFields??=new Set()).add(key);
+  else entry.invalidNumberFields?.delete(key);
+  if(target instanceof HTMLInputElement&&target.type==='number'){
+    target.setAttribute('aria-invalid',String(invalid));
+    target.placeholder=invalid?'入力し直してください':'未入力';
+  }
+  if(entry.form[key]===target.value&&invalid===wasInvalid)return;
   resetRetryFeedback();
   entry.form[key] = target.value;
   if(key==="job"){entry.employerChosen=false;entry.employerId=undefined;defaultEmployer(entry);renderEmployerSelect(employerInput,employerDirectory??[],entry.form.job,entry.employerId);}
@@ -805,6 +839,7 @@ reviewForm.addEventListener("change", event => {
   const input = event.target;
   const entry = selectedEntry();
   if (!(input instanceof HTMLInputElement) || input.name !== "workDays" || !entry) return;
+  if(input.validity.badInput)return;
   const rounded = ceilWorkDays(input.value);
   input.value = rounded;
   if (entry.form.workDays !== rounded) {
@@ -842,10 +877,13 @@ reviewConfirm.addEventListener("change", () => {
 /** 検算差異もチェック対象。破損PDFは確認に関係なく保存不可。 */
 function hasReviewIssue(entry: Entry): boolean {
   return entry.status === "no-text" || (entry.status === "ready" && (!entry.parsed?.profile
-    || Boolean(entry.parsed.warnings.length || entry.parsed.missingFields.length)))
+    || Boolean(unresolvedPdfWarnings(entry).length || unresolvedPdfFields(entry).length)))
     || validatePayrollForm(entry.form).warnings.length > 0;
 }
 function formError(entry: Entry): string | null {
+  // An invalid draft remains a blocking error even when another PDF is selected.
+  const invalid=Array.from(entry.invalidNumberFields??[]).find(key=>applicablePayrollForm({kind:entry.form.kind,[key]:'invalid'})[key]==='invalid');
+  if(invalid)return invalidPayrollValue(invalid);
   return validatePayrollForm(entry.form).errors[0] ?? null;
 }
 /** A missing-to-zero opt-in is not permission to ignore NEW arithmetic warnings. */
@@ -889,20 +927,26 @@ function updateSaveState(): void {
   renderReviewConfirmation(reviewConfirmation,reviewConfirm,{
     required:Boolean(current&&(current.status==="ready"||current.status==="no-text")&&!duplicated().has(current.id)&&hasReviewIssue(current)),
     approved:Boolean(current&&isReviewed(current)),disabled:!editable||Boolean(formIssue),
-    warnings:current?[...validatePayrollForm(current.form).warnings,...(current.status==="no-text"||!current.parsed?.profile||current.parsed.warnings.length||current.parsed.missingFields.length?["PDF読み取り時の確認事項も原本と照合してください。"]:[])]:[],rows:current?personalReviewRows(current.form):[],
+    warnings:current?[...validatePayrollForm(current.form).warnings,...(current.status==="no-text"||!current.parsed?.profile||unresolvedPdfWarnings(current).length||unresolvedPdfFields(current).length?["PDF読み取り時の確認事項も原本と照合してください。"]:[])]:[],rows:current?personalReviewRows(current.form):[],
   });
   // Consent is only valid for the exact current batch and field values. Changing
   // any PDF/form/status after checking resets it, never silently extends consent.
   const fingerprint=zeroCandidatesFingerprint(uploadable);
   if(zeroCheckbox.checked&&(zeroConsentFingerprint!==fingerprint||unreviewed.length>0||Boolean(invalidEntry)||Boolean(badPdf)||pending)){
     zeroCheckbox.checked=false;zeroConsentFingerprint=null;
+    renderFileList();
   }
-  const zeroCounts=uploadable.map(entry=>emptyOptionalAmounts(entry.form).length).filter(count=>count>0);
-  const blankCount=zeroCounts.reduce((sum,count)=>sum+count,0);
-  zeroApproval.hidden=blankCount===0||saving||uploadSaveRecoveryRequired;
+  const hasBlankAmounts=uploadable.some(entry=>emptyOptionalAmounts(entry.form).length>0);
+  zeroApproval.hidden=!hasBlankAmounts||saving||uploadSaveRecoveryRequired;
   zeroCheckbox.disabled=saving||pending||Boolean(badPdf)||Boolean(invalidEntry)||unreviewed.length>0;
   const zeroContradictions=zeroCheckbox.checked?uploadable.filter(entry=>zeroIntroducedWarnings(entry).length>0):[];
-  zeroCount.textContent=`${zeroCounts.length}件・${blankCount}項目（未選択時は空欄）`;
+  // The footer is a summary, not a second validation panel. Keep the specific
+  // zero-conversion warning with the selected draft, and never approve it implicitly.
+  if(current&&zeroContradictions.includes(current)&&!formIssue){
+    validationMessage.hidden=false;
+    validationMessage.textContent=`未入力の金額を0円にすると検算が一致しません。${zeroIntroducedWarnings(current).join(' ')} 金額を確認するか、0円にするチェックを外してください。`;
+    validationMessage.classList.add('is-error');
+  }
   saveButton.disabled = saving || uploadSaveRecoveryRequired || uploadSaveRecoveryChecking || employerLoading || entries.length === 0 || pending || Boolean(badPdf) || Boolean(invalidEntry) || unreviewed.length > 0 || zeroContradictions.length > 0;
   saveButtonLabel.textContent = "すべて保存";
   saveButton.setAttribute('aria-busy',String(saving));
@@ -910,6 +954,7 @@ function updateSaveState(): void {
   workspace.classList.toggle('is-empty',isEmpty);
   saveBar.classList.toggle('is-empty',isEmpty&&!saving&&!uploadSaveRecoveryRequired);
   saveStatus.hidden=isEmpty||saving||uploadSaveRecoveryRequired;
+  saveStatus.toggleAttribute('data-compact',!isEmpty&&!saving&&!uploadSaveRecoveryRequired&&!saveFeedback.classList.contains('is-failed'));
   if(!uploadSaveRecoveryRequired&&!saveFeedback.classList.contains('is-failed'))saveStatus.setAttribute('role','status');
   saveBar.classList.toggle('is-recovering',uploadSaveRecoveryRequired);
   if (saving) {
@@ -923,18 +968,15 @@ function updateSaveState(): void {
   } else if (employerLoading) {
     saveStatus.textContent = "勤務先一覧を確認しています…";
   } else if (pending) {
-    saveStatus.textContent = `PDFの読み取り完了後に保存できます（全${entries.length}件）。`;
+    saveStatus.textContent = "PDFを読み取り中…";
   } else if (badPdf) {
-    saveStatus.textContent = `「${badPdf.file.name}」はPDFとして正常に読めないため保存できません。一覧から外して再追加してください。`;
-  } else if (invalidEntry) {
-    saveStatus.textContent = `「${invalidEntry.file.name}」：${!validEmployerId(invalidEntry.employerId)?'勤務先の選択が不正です。':formError(invalidEntry)}`;
+    saveStatus.textContent = "PDFを確認してください。";
+  } else if (invalidEntry || zeroContradictions.length) {
+    saveStatus.textContent = PERSONAL_INPUT_CHECK;
   } else if (unreviewed.length) {
-    saveStatus.textContent = `${unreviewed.length}件が未確認です。未確認の明細を選び、原本と照合してください。`;
-  } else if (zeroContradictions.length) {
-    saveStatus.textContent = `未入力の金額を0円にすると${zeroContradictions.length}件で検算不一致になります。確認して手動入力するか、チェックを外してください。`;
+    saveStatus.textContent = PERSONAL_ORIGINAL_CHECK;
   } else {
-    const duplicateCount = entries.length - uploadable.length;
-    saveStatus.textContent = `${uploadable.length}件を保存できます。${duplicateCount ? `同一PDF ${duplicateCount}件を除外。` : ""}`;
+    saveStatus.textContent = `${uploadable.length}件を保存できます。`;
   }
 }
 uploadRecoveryRecheck.addEventListener('click',()=>{void(async()=>{
@@ -985,6 +1027,7 @@ saveButton.addEventListener("click", async () => {
   clearInlineError(saveStatus);
   beginSaveFeedback();
   updateSaveState();
+  if(window.matchMedia("(max-width:680px) and (min-height:400px)").matches)saveFeedback.scrollIntoView({block:"end"});
   try {
     await yieldSavePaint();
     showSaveProgress({phase:0,title:'OneDriveへの接続を確認中…',count:'',percent:null});
@@ -1036,8 +1079,8 @@ saveButton.addEventListener("click", async () => {
       pages: entry.pages,
       warningsAcknowledged: hasReviewIssue(entry) && isReviewed(entry),
       ...(hasReviewIssue(entry) ? { reviewedIssues: [
-        ...(entry.parsed?.warnings ?? []),
-        ...(entry.parsed?.missingFields.map(m => `${m.label}: ${m.reason}`) ?? []),
+        ...unresolvedPdfWarnings(entry),
+        ...unresolvedPdfFields(entry).map(m => `${m.label}: ${m.reason}`),
         ...validatePayrollForm(entry.form).warnings,
       ], reviewedAt: new Date().toISOString() } : {}),
       };
@@ -1123,6 +1166,7 @@ saveButton.addEventListener("click", async () => {
     }
     saving = false;
     updateSaveState();
+    if(window.matchMedia("(max-width:680px) and (min-height:400px)").matches)(uploadSaveRecoveryRequired?uploadRecovery:saveStatus).scrollIntoView({block:"end"});
     if(authorized())recordNotification('upload-saved',writeState.payrollSaved||writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
     appStatus.clear();
   }

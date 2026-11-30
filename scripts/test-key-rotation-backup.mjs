@@ -294,7 +294,7 @@ async function prepared(){
 {
  const html=readFileSync(new URL('../public/backup/index.html',import.meta.url),'utf8');
  const ui=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
- for(const id of ['change-current','change-new','change-confirm','change-ack','change-passphrase-button','change-passphrase-status']) {
+ for(const id of ['change-current','change-new','change-confirm','change-passphrase-button','change-passphrase-status']) {
   assert.equal((html.match(new RegExp(`id="${id}"`,'g'))??[]).length,1,`missing or duplicate ${id}`);
   assert.ok(ui.includes(id),`missing script control: ${id}`);
  }

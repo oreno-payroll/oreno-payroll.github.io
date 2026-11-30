@@ -54,7 +54,7 @@ async function start(): Promise<void> {
   if(ambiguous)throw new Error('PDF原本のIDが不正です。');
   const yearEndId=params.get('yearend');
   if(yearEndId!==null){
-   if(!ticket)throw new Error('年末調整画面からPDFを開いてください。');
+   if(!ticket)throw new Error('元の画面からPDFを開いてください。');
     const payload=await receiveYearEndPdf(yearEndId,ticket);
     requirePdfMime(payload.pdf);
     const verifiedPdf=await asVerifiedPdfBlob(payload.pdf);

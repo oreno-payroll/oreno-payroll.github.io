@@ -15,16 +15,21 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  const messageNode=document.createElement('span');messageNode.className='app-status__message';
  const dismiss=document.createElement('button');dismiss.type='button';dismiss.className='app-status__dismiss';dismiss.textContent='×';dismiss.setAttribute('aria-label','通知を閉じる');
  element.replaceChildren(messageNode,dismiss);
- // Keep every notice at the visible viewport's bottom-right, independent
- // of page actions and focus. Only the viewport limits its dimensions.
+ // Keep notices at the visible viewport bottom-right. On phone editors,
+ // leave the complete sticky save surface accessible.
  const win=element.ownerDocument?.defaultView;
+ const saveSurface=element.ownerDocument?.querySelector<HTMLElement>('body.payroll-upload-viewport .upload-page .save-bar, body.payroll-edit-viewport .edit-page .vault-bottom');
  let scheduled=false;
  const position=()=>{
   if(!win||element.hidden)return;
   const viewport=win.visualViewport;
   const margin=win.innerWidth<=680?12:14;
   const top=(viewport?.offsetTop??0)+margin;
-  const bottom=Math.min(win.innerHeight,(viewport?.offsetTop??0)+(viewport?.height??win.innerHeight))-margin;
+  let bottom=Math.min(win.innerHeight,(viewport?.offsetTop??0)+(viewport?.height??win.innerHeight))-margin;
+  if(saveSurface&&win.getComputedStyle(saveSurface).position==='sticky'){
+   const rect=saveSurface.getBoundingClientRect();
+   if(rect.height>0&&rect.top<bottom&&rect.bottom>top)bottom=Math.max(top+1,Math.min(bottom,rect.top-8));
+  }
   const right=Math.min(win.innerWidth,(viewport?.offsetLeft??0)+(viewport?.width??win.innerWidth));
   const width=Math.max(1,right-(viewport?.offsetLeft??0)-2*margin);
   element.style.setProperty('--status-right',`${Math.max(0,win.innerWidth-right)+margin}px`);
@@ -41,6 +46,10 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  };
  if(win){
   win.addEventListener('resize',schedule);
+  if(saveSurface){
+   win.addEventListener('scroll',schedule,{passive:true});
+   if(typeof ResizeObserver!=='undefined')new ResizeObserver(schedule).observe(saveSurface);
+  }
   win.visualViewport?.addEventListener('resize',schedule);win.visualViewport?.addEventListener('scroll',schedule);
  }
  let timer: ReturnType<typeof setTimeout>|undefined;

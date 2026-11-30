@@ -74,7 +74,7 @@
               <input id="yea-pdfs" type="file" accept=".pdf,application/pdf" multiple hidden>
             </section>
             <section class="card file-panel" aria-labelledby="yea-files-heading">
-              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools"><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて外す</button></div></div>
+              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools"><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて削除</button></div></div>
               <div class="file-list-empty" id="yea-files-empty"><span class="file-list-empty__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/></svg></span><strong>明細はまだありません</strong><p>PDFを追加してください。</p></div>
               <ul class="file-list" id="yea-drafts" aria-label="保存済み・追加予定の明細一覧" hidden></ul>
               <div class="file-panel__foot"><span class="status-dot"></span><span id="yea-parse-state" role="status" aria-live="polite">PDF追加待ち</span></div>
@@ -83,7 +83,7 @@
           <section class="card review-panel" aria-label="明細の確認・修正">
             <div class="review-empty" id="yea-review-empty"><span class="review-empty__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg></span><strong>明細を選ぶと、ここで内容を確認できます</strong><p>PDFから読み取った給与の項目を入力・修正できます。</p></div>
             <div id="yea-review-content" hidden>
-              <div class="selected-file"><div class="selected-file__icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></svg></div><div class="selected-file__name-wrap"><strong id="yea-selected-name"></strong><span id="yea-selected-meta"></span></div><div class="selected-file__actions"><button type="button" class="btn btn--soft btn--small" id="yea-open-draft-pdf"><svg class="icon" aria-hidden="true"><use href="#icon-external"></use></svg>原本を見る</button></div></div>
+              <div class="selected-file"><div class="selected-file__icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></svg></div><div class="selected-file__name-wrap"><strong id="yea-selected-name"></strong><span id="yea-selected-meta"></span></div><div class="selected-file__actions"><button type="button" class="btn btn--soft btn--small btn--square" id="yea-open-draft-pdf" title="原本を見る" aria-label="原本を見る"><svg class="icon" aria-hidden="true"><use href="#icon-external"></use></svg></button></div></div>
               <p class="read-result" id="yea-review-notice" role="status" hidden></p>
               <div class="yea-review-edit-actions"><button type="button" class="btn btn--ghost btn--small" id="yea-discard-edit" hidden>変更を取り消す</button></div>
               <form id="yea-review-form" novalidate>
@@ -153,9 +153,9 @@
           </fieldset>
           <div id="yea-estimate-months" class="yea-month-grid"></div>
           <div class="yea-forecast-bonus">
-            <h3>未支給賞与</h3>
-            <div class="yea-bonus-fields"><label for="yea-bonus-month">支給予定月<input class="input" id="yea-bonus-month" type="month"></label><label for="yea-bonus-value">課税支給見込み<span class="unit-field"><input class="input" id="yea-bonus-value" type="number" inputmode="numeric" min="0" max="999999999" step="1"><span>円</span></span></label></div>
-            <p class="yea-saved-note" id="yea-bonus-result" hidden></p>
+            <div class="yea-bonus-heading"><h3>未支給賞与</h3><button type="button" class="btn btn--secondary" id="yea-bonus-add" disabled>追加</button></div>
+            <div id="yea-bonus-rows"></div>
+            <div class="yea-bonus-total"><span>賞与見込み合計</span><strong id="yea-bonus-total">0円</strong></div>
           </div>
           <p class="validation-message is-error" id="yea-forecast-error" hidden></p>
           <p class="validation-message is-error" id="yea-bonus-error" hidden></p>

@@ -39,6 +39,13 @@ check('エラーをPDF保護・破損・制限超過・ネットワークで分�
 });
 check('長いファイル名を短縮できる', () => assert.ok(shortFileName('a'.repeat(80)).length<=52));
 check('通常の給与は余分な日付警告が出ない', () => assert.deepEqual(validatePayrollForm(payroll()), {errors:[],warnings:[]}));
+check('入力エラーはフォームの日本語名を表示し、還付の負数は許容する',()=>{
+ for(const [key,label] of [['gross','総支給額'],['workDays','出勤日数'],['healthInsurance','健康保険料'],['yearEndAdjustment','年調過不足税額']]){
+  assert.deepEqual(validatePayrollForm(payroll({[key]:'invalid'})).errors,[label+'を確認してください。']);
+ }
+ assert.deepEqual(validatePayrollForm(payroll({incomeTax:'-100',net:'200100'})).errors,[]);
+ for(const page of ['upload','edit'])for(const key of ['incomeTax','residentTax','healthInsurance','careInsurance','childcareSupport','pension','employmentInsurance','otherDeductions','yearEndAdjustment'])assert.match(readFileSync(new URL('../public/'+page+'/index.html',import.meta.url),'utf8'),new RegExp('name="'+key+'" type="number" inputmode="decimal"'));
+});
 check('対象月と支給月が13か月離れたら警告（エラーではない）', () => {
   const v=validatePayrollForm(payroll({targetMonth:'2025-08'}));
   assert.equal(v.errors.length,0); assert.ok(v.warnings.some(x=>x.includes('1年以上')));

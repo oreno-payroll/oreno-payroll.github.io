@@ -1,6 +1,32 @@
 [
   {
+    "version": "1.3.11",
+    "title": "年末調整の原本整理と入力・バックアップの修正",
+    "summary": "年末調整の原本整理に加え、給与見込みの再計算、バックアップ作成中のパスワード固定、本人明細の数値入力を改善しました。",
+    "sections": {
+      "fixes": [
+        "既存の原本管理画面に年末調整の検査を追加し、従業員ごとの全年度参照を照合した未参照原本を個別にごみ箱へ移動できます。",
+        "給与見込みの計算方法を切り替えると自動算出額を再計算し、手動修正と0円は保持します。",
+        "バックアップ作成開始時の確認済みパスワードを保持し、処理中は入力を無効化します。",
+        "本人明細の登録・編集で入力途中の不正な数値を空欄として保存しないようにします。",
+        "本人明細の数値エラーを日本語の項目名で表示し、解消済みの読み取り警告を除外します。控除欄の数値キーボード指定を統一します。"
+      ],
+      "ux": [
+        "本人・年末調整の未参照PDFを閲覧でき、個別整理後に一覧を自動更新します。個別整理の文字列入力を廃止します。",
+        "バックアップの置換復元・パスフレーズ変更は最終確認に一本化し、パスワード入力の検証と処理中の通知を統一します。",
+        "年末調整の賞与見込みを複数行で編集・一括保存でき、PDF読み取り・保存中も明細管理の開閉を維持します。単一年度のPDFは未保存の他編集がなければ対象年を変更して引き継げます。",
+        "年末調整の未登録過去月は手動入力とし、保存済み見込みを保持します。編集途中の明細一覧・入力エラー表示を改善します。",
+        "本人・年末調整のPDF一覧の選択表示と削除ボタンを統一し、重複する表示中ラベルを廃止します。",
+        "明細の原本操作をアイコンに統一し、スマートフォンの登録・編集ではページ全体をスクロールしながら背景付きの保存欄と未入力金額を0円にするチェックを利用できます。",
+        "保存欄の説明を簡潔にし、スマートフォンでは短い保存状態をボタンと同じ行に配置し、入力・照合の確認待ちは短い状態表示に統一し、詳細は該当明細に表示します。保存失敗時の復旧案内は全文を確認できます。0円チェックの文字と左上の配置を統一し、通常のチェック操作でスクロール位置がずれないようにします。編集画面はファイル名を省略せず、削除アイコンとアコーディオンの表示を調整します。"
+      ]
+    }
+  },
+  {
     "version": "1.3.10",
+    "date": "2026-11-30",
+    "dateKind": "merged",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/35",
     "title": "通常登録・明細閲覧・年末調整の性能改善",
     "summary": "勤務先表示・通常登録・年末調整で既存の検証結果を活用し、重複通信と待ち時間を削減しました。",
     "sections": {
@@ -29,7 +55,11 @@
     "date": "2026-11-29",
     "dateKind": "published",
     "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/30",
-    "stats": {"files": 10, "additions": 146, "deletions": 34},
+    "stats": {
+      "files": 10,
+      "additions": 146,
+      "deletions": 34
+    },
     "title": "年末調整の登録済み明細の競合対策",
     "summary": "別端末の明細更新を保護し、削除済み明細の未保存編集も確認できるようにしました。",
     "sections": {
@@ -44,7 +74,11 @@
     "date": "2026-11-29",
     "dateKind": "published",
     "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/28",
-    "stats": {"files": 11, "additions": 213, "deletions": 23},
+    "stats": {
+      "files": 11,
+      "additions": 213,
+      "deletions": 23
+    },
     "title": "年末調整の見込みとメモの競合対策",
     "summary": "別端末の更新を保護しながら、編集中の給与・賞与見込みや年別メモを扱えるようにしました。",
     "sections": {
@@ -59,7 +93,11 @@
     "date": "2026-11-29",
     "dateKind": "published",
     "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/26",
-    "stats": {"files": 30, "additions": 546, "deletions": 138},
+    "stats": {
+      "files": 30,
+      "additions": 546,
+      "deletions": 138
+    },
     "title": "保存時の復旧・メモ競合・PDF処理の改善",
     "summary": "保存失敗時の復旧と年別メモの整合性を改善し、PDF登録時の読み戻し・メモリ使用・重複処理を整理しました。",
     "sections": {
@@ -103,7 +141,11 @@
     "date": "2026-11-28",
     "dateKind": "published",
     "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/24",
-    "stats": {"files": 31, "additions": 340, "deletions": 355},
+    "stats": {
+      "files": 31,
+      "additions": 340,
+      "deletions": 355
+    },
     "title": "明細操作とスマートフォン表示の改善",
     "summary": "給与明細の編集・削除・PDF閲覧をより直接的に操作できるようにし、勤務先管理の表示を整理しました。",
     "sections": {
@@ -121,7 +163,11 @@
     "date": "2026-11-28",
     "dateKind": "published",
     "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/23",
-    "stats": {"files": 52, "additions": 2591, "deletions": 530},
+    "stats": {
+      "files": 52,
+      "additions": 2591,
+      "deletions": 530
+    },
     "title": "画面表示と保存処理の高速化",
     "summary": "OneDriveとの重複通信を整理し、画面表示や給与明細の登録・編集、年末調整の待ち時間を減らすための改善を行いました。",
     "sections": {

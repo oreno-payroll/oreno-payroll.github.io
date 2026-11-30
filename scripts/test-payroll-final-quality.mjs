@@ -16,7 +16,7 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  const memoInput=node(),memoButton=node(),uiPdf=node(),yearSelect=node(),backDirectory=node(),yearRetry=node(),yearError=node(),radio=node();
  let fail=true,rendered=0,nameReads=0;
  const profile={id:"fixture",displayName:"synthetic",alias:"",yearFiles:{}};
- const ctx={noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
+ const ctx={noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,fileQueue:[],uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
   person:()=>profile,captureOperationAuthorization:()=>()=>true,displayPerson:p=>p.displayName,currentName:node(),renderYearOptions(){},
   showYearPlaceholders(){yearError.hidden=true;yearRetry.hidden=true;},renderYear(){rendered++;},updateDrafts(){},say(){},
   repo:{async yearWithOtherYearNames(){if(fail)throw new Error('synthetic failure');return {data:{memo:'fixture',documents:[]},profile:{...profile},otherYearNames:async()=>{nameReads++;return [];}};}}};
@@ -29,6 +29,17 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  for(const el of [memoInput,uiPdf,radio,$('yea-mobile-file-picker')])assert.equal(el.disabled,false);
  assert.equal(memoButton.disabled,true);ctx.memoDirty=true;ctx.sync();assert.equal(memoButton.disabled,false);
  ctx.busy=true;ctx.sync();for(const el of [memoInput,memoButton,uiPdf,radio,yearSelect,backDirectory,yearRetry])assert.equal(el.disabled,true);
+}
+// Changing only the selected payment year retains the exact PDF and draft, not a new parse.
+{
+ const file={},draft={paymentDate:'2025-12-25',taxable:123};const q={file,draft,personId:'fixture',year:2026,status:'ready'};
+ const ctx={selected:'fixture',activeYear:2026,yearSelect:{value:'2025'},fileQueue:[q],savedEdits:new Map(),pendingDeletions:new Map(),forecastDirty:false,bonusDirty:false,memoDirty:false,saveRecoveryRequired:null,busy:false,activeSavedId:'old',data:{},validYear:y=>y>=1990&&y<=2120,validDate:d=>/^\d{4}-\d{2}-\d{2}$/.test(d),captureDetailConsent:()=>()=>true,checkDetailExit:async()=>false,resetSaveRecovery(){},clearMemo(){},clearDrafts(){throw Error('must retain');},resetForecastForm(){},resetBonusForm(){},loadYear(){},action(){ctx.loads++;},loads:0};
+ execute(section(year,'function canKeepQueuedPdfs(','const displayPerson='),ctx,'globalThis.keep=canKeepQueuedPdfs;globalThis.change=changeActiveYear;');
+ assert.equal(ctx.keep(2025),true);assert.equal(ctx.keep(2024),false);
+ for(const flag of ['forecastDirty','bonusDirty','memoDirty','saveRecoveryRequired']){ctx[flag]=true;assert.equal(ctx.keep(2025),false);ctx[flag]=false;}
+ ctx.savedEdits.set('old',{});assert.equal(ctx.keep(2025),false);ctx.savedEdits.clear();ctx.pendingDeletions.set('old',1);assert.equal(ctx.keep(2025),false);ctx.pendingDeletions.clear();
+ ctx.fileQueue.push({...q,draft:{paymentDate:'2024-12-25'}});assert.equal(ctx.keep(2025),false);await ctx.change();assert.equal(ctx.activeYear,2026);assert.equal(ctx.loads,0);ctx.fileQueue.pop();
+ ctx.yearSelect.value='2025';await ctx.change();assert.equal(ctx.activeYear,2025);assert.equal(q.year,2025);assert.equal(q.file,file);assert.equal(q.draft,draft);assert.equal(ctx.loads,1);
 }
 // M02: preserve the previously verified list on a failed refresh; do not confuse empty and unavailable.
 {

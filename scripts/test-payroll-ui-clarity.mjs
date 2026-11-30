@@ -56,7 +56,7 @@ const sharedCSS=read('public/styles/style.css');
 // 画面横断の表示・設定・通知
 // Same row presentation as normal upload. Only chronological sorting, no headings.
 assert.match(yearUI,/orderedItems\.sort\(\(a,b\)=>/);
-assert.match(yearUI,/month:r\.targetMonth/);
+assert.match(yearUI,/month:d\.targetMonth,date:d\.paymentDate/);
 assert.match(yearUI,/month:item\.draft\?\.targetMonth/);
 assert.doesNotMatch(yearCSS,/\.yea-file-month-heading/);
 assert.match(main,/periodMode==='calendar' \? record\.form\.paymentDate\.slice\(0,7\) : record\.form\.targetMonth/);
@@ -86,7 +86,12 @@ for (const file of ['src/main.ts','src/upload.ts','src/edit.ts','src/backup.ts',
 assert.match(sharedCSS,/\.app-status\{position:fixed;right:/);
 assert.match(edit,/<div class="edit-heading-actions"><button id="edit-recheck" class="btn btn--ghost btn--small" type="button" hidden>最新を取得<\/button><a class="btn btn--secondary btn--small edit-home"/);
 assert.doesNotMatch(edit.slice(edit.indexOf('<div class="vault-bottom">')),/id="edit-recheck"/);
-assert.doesNotMatch(statusUI,/data-status-actions|protectedNodes|keepAnchor|ResizeObserver/);
+assert.doesNotMatch(statusUI,/data-status-actions|protectedNodes|keepAnchor/);
+// Only the actual sticky phone save surface adjusts the shared notice position.
+assert.match(statusUI,/body\.payroll-upload-viewport \.upload-page \.save-bar, body\.payroll-edit-viewport \.edit-page \.vault-bottom/);
+assert.match(statusUI,/getComputedStyle\(saveSurface\)\.position==='sticky'/);
+assert.match(statusUI,/new ResizeObserver\(schedule\)\.observe\(saveSurface\)/);
+assert.match(css,/\.upload-page \.save-bar:not\(\.is-empty\):not\(\.is-recovering\),\s*body\.payroll-edit-viewport #editor:not\(\[hidden\]\) \.vault-bottom \{\s*position:sticky/);
 assert.match(statusUI,/win\.innerHeight-bottom/);
 assert.match(sharedCSS,/\.app-status\[data-state="loading"\]::before/);
 assert.match(sharedCSS,/\.app-status\[data-state="error"\]/);
@@ -125,10 +130,19 @@ assert.match(sharedCSS,/\.app-status\[data-state="error"\]\{color:var\(--color-d
 
 // 年末調整の一覧・左右カラム
 // Same visual classes and markup hierarchy as the ordinary importer.
-for (const token of ['file-list__item','file-list__select','file-list__icon','file-list__text','file-name','file-caption','file-status','file-list__current','file-list__remove']) {
+for (const token of ['file-list__item','file-list__select','file-list__icon','file-list__text','file-name','file-caption','file-status','file-list__remove']) {
  assert.ok(yearUI.includes(token),`year-end is missing standard row class: ${token}`);
  assert.ok(upload.includes(token),`ordinary importer is missing row class: ${token}`);
 }
+assert.doesNotMatch(upload,/file-list__current|表示中/);
+assert.doesNotMatch(yearUI,/file-list__current|表示中/);
+assert.doesNotMatch(css,/file-list__current|file-list__select:hover\s+\.file-name/);
+assert.match(css,/\.file-list__remove:not\(:disabled\):hover\s*\{\s*color: var\(--color-text\);\s*\}/);
+assert.doesNotMatch(sharedCSS,/\.accordion-summary::after\s*\{[^}]*transition/);
+assert.doesNotMatch(yearCSS,/\.yea-pending-group__toggle::before\s*\{[^}]*transition/);
+assert.doesNotMatch(yearCSS,/\.yea-upload-left \.file-list__(?:remove|select|icon)\b/);
+assert.match(upload,/select\.setAttribute\("aria-pressed", String\(entry\.id === selectedId\)\)/);
+assert.match(yearUI,/choose\.setAttribute\('aria-pressed',String\(chosen\)\)/);
 assert.match(yearUI,/return a\.month\.localeCompare\(b\.month\)\|\|a\.date\.localeCompare\(b\.date\)/);
 assert.match(yearUI,/for\(const item of orderedItems\)drafts\.append\(item\.node\)/);
 assert.doesNotMatch(yearUI,/yea-file-month-heading|年月未設定|currentGroup/);

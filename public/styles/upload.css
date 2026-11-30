@@ -43,12 +43,11 @@
 .file-list-empty strong { font-size: 13px; font-weight: 850; }
 .file-list-empty p { color: var(--color-muted); font-size: 11px; line-height: 1.8; max-width: 230px; margin: 0; }
 .file-list { list-style: none; margin: 0; padding: 0 12px 14px; max-height: 590px; overflow: auto; }
-.file-list__item { display: flex; align-items: center; gap: 9px; border: 1px solid transparent; border-radius: 12px; margin: 0 0 5px; padding: 8px 7px 8px 9px; }
-.file-list__item.is-selected { background: var(--state-selected-bg); border-color: var(--state-selected-border); }
+.file-list__item { display: flex; align-items: center; min-width: 0; border: 1px solid transparent; border-radius: 12px; margin: 0 0 5px; }
 .file-list__icon { flex: none; display: grid; place-items: center; width: 39px; height: 43px; color: var(--color-primary); background: #edf3ff; border-radius: 10px; }
 .file-list__icon .icon { width: 20px; height: 20px; }
-.file-list__text { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
-.file-name { font-size: 12px; font-weight: 800; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+.file-list__text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 2px; }
+.file-name { display: block; min-width: 0; color: var(--color-text); font-size: 12px; font-weight: 800; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
 .file-caption { color: var(--color-muted); font-size: 10px; line-height: 1.4; }
 .file-status { display: inline-flex; align-items: center; margin-top: 2px; font-size: 10px; font-weight: 750; gap: 5px; }
 .file-status:before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -57,9 +56,6 @@
 .file-status--pending { color: var(--color-primary); }
 .file-status--warning { color: var(--color-warning); }
 .file-status--error { color: var(--color-danger); }
-.file-list__remove { flex: none; width: 27px; height: 27px; display: grid; place-items: center; color: #9aa7ba; border-radius: 7px; }
-.file-list__remove:hover { background: #fff0f2; color: var(--color-danger); }
-.file-list__remove .icon { width: 15px; height: 15px; }
 .file-panel__foot[hidden]{display:none!important}
 .file-panel__foot { display: flex; gap: 8px; align-items: center; background: #fafcff; border-top: 1px solid var(--color-border); padding: 12px 24px; color: var(--color-muted); font-size: 11px; }
 .status-dot { width: 6px; height: 6px; background: #a3b1c1; border-radius: 50%; }
@@ -80,8 +76,9 @@
 .selected-file__name-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .selected-file__name-wrap strong { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .selected-file__name-wrap span { font-size: 10px; color: var(--color-muted); }
-.selected-file__actions { display: flex; align-items: center; flex: none; gap: 7px; }
-.selected-file__actions .btn { width: auto; white-space: nowrap; }
+.selected-file__actions { display: flex; align-items: center; flex: none; gap: 4px; flex-wrap: nowrap; }
+.selected-file__actions .btn--square { flex: none; width: var(--control-height-small); height: var(--control-height-small); padding: 0; }
+.selected-file__actions .btn .icon { width: 14px; height: 14px; }
 .read-result { padding: 11px 12px; font-size: 11px; color: #46648a; background: #eef4ff; border-radius: 9px; line-height: 1.75; margin-bottom: 23px; }
 .read-result--warning { background: var(--state-warning-bg); color: var(--state-warning-text); }
 .read-result--error { background: var(--state-error-bg); color: var(--color-danger); }
@@ -120,19 +117,21 @@
   .file-panel > .panel-title-row { margin: 0 16px 13px; }
   .file-panel__foot { padding: 11px 17px; }
   .review-panel { padding: 20px 17px; }
-  .selected-file { flex-wrap: wrap; }
-  .selected-file__name-wrap { flex-basis: calc(100% - 55px); }
-  .selected-file__actions { flex-basis: 100%; min-width: 0; }
+  .selected-file { gap: 6px; padding: 9px; min-width: 0; }
   .review-actions .btn { width: 100%; }
   .form-grid { gap: 13px 9px; }
   .form-grid--two { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .field__label { font-size: 11px; }
 }
-@media (max-width: 390px) { .form-grid--two { grid-template-columns: 1fr; } }
+@media (max-width: 390px) {
+  .form-grid--two { grid-template-columns: 1fr; }
+  .selected-file { gap: 4px; padding: 7px; }
+  .selected-file__icon { width: 29px; height: 35px; }
+  .selected-file__actions { gap: 3px; }
+}
 
 
 /* PDF診断：共通モーダルと同じ見た目、1つの表示モードとコピー操作。 */
-.upload-page .selected-file__actions .btn--square { width:var(--control-height-small); padding:0; flex:none; }
 .diagnostic-dialog { width:min(680px,calc(100% - 32px)); }
 
 
@@ -143,37 +142,34 @@
 .diagnostic-dialog__modes .segmented-choice span { white-space:normal; text-align:center; overflow-wrap:anywhere; }
 .diagnostic-dialog__description[data-private="true"] { color:var(--state-warning-text); }
 
-@media(max-width:640px) {
-  .upload-page .selected-file__actions #open-pdf { flex:1 1 0; width:auto; min-width:0; }
-}
 
-/* 取り込みファイル: カードのクリック領域全体が明細選択。削除は独立したボタン */
+/* 本人・年末調整共通: 選択状態は行の背景、削除操作は独立したアイコン。 */
 .file-list__item {
   position: relative; gap: 0; padding: 0; overflow: hidden;
-  border-color: transparent; transition: border-color .16s ease, background .16s ease;
+  transition: border-color .16s ease, background .16s ease;
 }
-.file-list__item:hover { background: #f7faff; border-color: #dce5f6; }
-.file-list__item.is-selected,
-.file-list__item.is-selected:hover { background: var(--state-selected-bg); border-color: var(--state-selected-border); }
-.file-list__item:focus-within { border-color: var(--color-primary); }
+.file-list__item.is-selected { background: var(--state-selected-bg); border-color: var(--state-selected-border); }
 .file-list__select {
   display: flex; flex: 1; align-items: center; gap: 11px; min-width: 0;
   min-height: 68px; width: 100%; padding: 10px 47px 10px 11px;
   cursor: pointer; text-align: left; border: 0; border-radius: 11px;
   color: var(--color-text); background: transparent;
 }
-.file-list__select:hover .file-name { color: var(--color-primary); }
 .file-list__select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -3px; }
-.file-list__text { flex: 1; min-width: 0; }
-.file-name { color: var(--color-text); }
-.file-list__current {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 650; color: var(--color-muted);
-  background: transparent; cursor: inherit; white-space: nowrap;
-}
 .file-list__remove {
   position: absolute; top: 50%; right: 7px; transform: translateY(-50%);
-  z-index: 1; width: 29px; height: 29px;
+  z-index: 1; flex: none; width: 29px; height: 29px; display: grid; place-items: center;
+  appearance: none; border: 0; padding: 0; border-radius: 7px;
+  background: transparent; color: var(--color-faint);
+}
+.file-list__remove .icon { width: 15px; height: 15px; }
+.file-list__remove:focus-visible { outline: 2px solid var(--color-primary); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .file-list__item:not(.is-selected):has(> .file-list__select:hover) {
+    background: color-mix(in srgb, var(--color-text) 4%, transparent);
+    border-color: var(--color-border);
+  }
+  .file-list__remove:not(:disabled):hover { color: var(--color-text); }
 }
 @media (max-width: 640px) {
   .file-list__select { padding-left: 9px; gap: 8px; }
@@ -327,7 +323,6 @@
   .upload-page .review-panel .form-grid--two { grid-template-columns: minmax(0,1fr); }
   .upload-page .save-bar__button { width: 100%; min-width: 0; }
   .upload-page .selected-file { min-width: 0; }
-  .upload-page .file-list__text { flex: 1; overflow: hidden; }
 }
 
 /* OneDrive save activity: show honest per-file byte progress and elapsed cloud wait. */
@@ -433,20 +428,19 @@
 
 /* 保存オプションは独立した行。進捗・保存ボタンの幅を奪わない。 */
 .save-bar__actions { display:flex; align-items:center; justify-content:flex-end; min-width:0; }
-.zero-approval { grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; min-width:0; padding-bottom:10px; border-bottom:1px solid var(--color-border); font-size:13px; line-height:1.5; color:var(--color-text); }
+.zero-approval { grid-column:1/-1; flex:0 0 100%; display:flex; justify-content:flex-start; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; line-height:1.5; color:var(--color-text); }
 .zero-approval[hidden] { display:none !important; }
-.zero-approval__choice { display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:650; min-width:0; }
+.zero-approval__choice { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:11px; font-weight:400; min-width:0; }
 .zero-approval__choice input { width:17px; height:17px; flex:none; accent-color:var(--color-primary); }
 .zero-approval__choice input:disabled { cursor:not-allowed; }
-.zero-approval__count { font-size:12px; color:var(--color-muted); min-width:0; overflow-wrap:anywhere; }
 @media (max-width:860px) {
   .upload-page .workspace{flex:none;min-width:0;align-items:start}
   .upload-page .upload-left{height:auto;max-height:none;overflow:visible}
-  .upload-page .save-bar{grid-template-columns:minmax(0,1fr);align-items:stretch;gap:10px}
+  .upload-page .save-bar{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 10px}
   .upload-page .save-bar__status{width:100%;flex:none}
-  .upload-page .save-bar__actions{display:grid;grid-template-columns:minmax(0,1fr);width:100%;max-width:100%;gap:10px;min-width:0}
+  .upload-page .save-bar__actions{grid-column:2;display:flex;justify-content:flex-end;min-width:0}
   .upload-page .zero-approval{width:100%;gap:6px 12px}
-  .upload-page .save-bar__button{width:100%;min-width:0;min-height:44px}
+  .upload-page .save-bar__button{width:auto;min-width:0;min-height:44px;padding:8px 12px}
   .upload-page .save-feedback__top{flex-wrap:wrap;gap:4px 12px}
   .upload-page #save-stage{overflow-wrap:break-word}
   .upload-page .upload-save-recovery__actions{display:grid;grid-template-columns:minmax(0,1fr)}
@@ -455,7 +449,7 @@
 /* Tablet: keep the normal workspace inside the viewport, with independent
  * scrolling for the review and PDF list. Phones, short windows and recovery
  * states retain natural page scrolling. The save bar stays stacked. */
-@media (min-width:641px) and (max-width:860px) and (min-height:761px) {
+@media (min-width:681px) and (max-width:860px) and (min-height:761px) {
   body.payroll-upload-viewport:not(:has(#save-status[role="alert"]:not([hidden]), .save-bar.is-recovering)) {
     display:flex;flex-direction:column;height:100dvh;min-height:0;overflow:hidden;
   }
@@ -519,3 +513,47 @@
 .employer-identity__help:empty{display:none}
 
 #upload-save-recovery-status[role="alert"]{color:var(--color-danger)}
+
+/* Phones: keep the complete save surface (including zero consent) together.
+ * Only this footer sticks; the header and review remain in document flow. */
+@media (max-width:680px) and (min-height:400px) {
+  .upload-page .save-bar:not(.is-empty):not(.is-recovering),
+  body.payroll-edit-viewport #editor:not([hidden]) .vault-bottom {
+    position:sticky; bottom:max(12px,env(safe-area-inset-bottom)); z-index:40;
+    max-height:45dvh; overflow-y:auto; overscroll-behavior-y:contain; overflow-anchor:none;
+    background:var(--color-surface); border:1px solid var(--color-border);
+    border-radius:var(--radius-md); box-shadow:var(--shadow-card);
+    padding:8px 12px;
+  }
+  body.payroll-upload-viewport .upload-page,
+  body.payroll-edit-viewport .edit-page { padding-bottom:max(12px,env(safe-area-inset-bottom)); }
+  /* Reserve space only when navigating to a form field. Applying scroll-padding
+   * to the root also scrolls the sticky footer's own focused checkbox. */
+  .upload-page .review-panel :is(input,select,textarea,button),
+  .edit-page .edit-scroll :is(input,select,textarea,button) { scroll-margin-bottom:45dvh; }
+  .upload-page .save-bar__button,
+  .edit-page .edit-save-actions #edit-save { width:auto; min-width:0; min-height:44px; padding:8px 12px; }
+  .upload-page .save-bar.is-recovering .save-bar__actions { display:none; }
+}
+
+/* Keep short save messages alongside the button. Long messages wrap as a
+ * complete row instead of squeezing the text into a narrow column. */
+@media (max-width:680px) {
+  .upload-page .save-bar:not(.is-empty):not(.is-recovering):has(#save-feedback[hidden]),
+  .edit-page .vault-bottom { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; }
+  .upload-page .save-bar:not(.is-recovering):has(#save-feedback[hidden]) .save-bar__status,
+  .edit-page .vault-bottom__status { flex:1 1 auto; width:auto; min-width:0; max-width:100%; overflow-wrap:anywhere; }
+  .upload-page .save-bar__actions,
+  .edit-page .edit-save-actions { flex:none; margin-inline-start:auto; }
+}
+@media (max-width:680px) and (min-height:400px) {
+  .upload-page .save-bar:not(.is-recovering):has(#save-feedback[hidden]) .save-bar__status,
+  .edit-page .vault-bottom__status { max-height:min(18dvh,120px); overflow-y:auto; }
+}
+
+/* Routine validation messages stay beside the save button even on narrow phones.
+ * The exceptional save-failure/recovery detail keeps its existing full-width layout. */
+@media (max-width:680px) {
+  .upload-page .save-bar:not(.is-recovering):has(#save-feedback[hidden]):has(#save-status[data-compact]:not([hidden])) .save-bar__status,
+  .edit-page .vault-bottom__status:has(#edit-status[data-compact]) { flex:1 1 0; }
+}

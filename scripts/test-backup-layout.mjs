@@ -5,7 +5,7 @@ const html=readFileSync(new URL('../public/backup/index.html',import.meta.url),'
 const css=readFileSync(new URL('../public/styles/vault.css',import.meta.url),'utf8');
 const script=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
 const ids=['export-password','export-confirm','export-button','restore-file',
- 'restore-password-row','restore-password','verify-button','restore-preview','restore-ack',
+ 'restore-password-row','restore-password','verify-button','restore-preview',
  'restore-button','backup-status','migrate-legacy-cloud','migrate-legacy-cloud-status',
  'orphan-year-check','orphan-year-recover','orphan-year-status'];
 for(const id of ids){
@@ -75,7 +75,7 @@ assert.ok(html.indexOf('id="settings-orphan-title"')<html.indexOf('id="settings-
 assert.match(css,/\.settings-page \.settings-auth-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0, 1fr\)\)/);
 assert.match(css,/\.settings-page \.backup-key-change__fields\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 assert.doesNotMatch(css,/backup-key-change__fields\s*\{[^}]*repeat\(3,/);
-assert.match(html,/id="restore-ack" disabled/);
+assert.doesNotMatch(html,/id="(?:restore|change)-ack"/);
 assert.match(html,/id="restore-button"[^>]*disabled/);
 assert.match(html,/id="verify-button"[^>]*disabled/);
 assert.doesNotMatch(html,/id="restore-password-row"[^>]*hidden/);
@@ -107,7 +107,7 @@ for(const [label,section,ids] of [['personal',personal,steps.map(x=>x[1])],['emp
  assert.doesNotMatch(section,/backup-restore-warning/,'old duplicate warning must be removed');
  assert.ok(section.includes(label==='personal'?'>置き換えて復元</button>':'>従業員を追加復元</button>'),'restore buttons distinguish destructive replacement from additive restore');
 }
-assert.match(personal,/現在の本人明細をすべて置き換えることを確認しました/);
+assert.doesNotMatch(personal,/現在の本人明細をすべて置き換えることを確認しました/);
 assert.doesNotMatch(employee,/id="ye-restore-ack"/);
 assert.match(script,/登録済み従業員は上書きせず、未登録・削除済みの従業員だけを追加します。/);
 assert.match(script,/verifyButton\.disabled = busy \|\| !filePicker\.files\?\.length \|\| \(encryptedFile && !restorePassword\.value\)/);

@@ -80,7 +80,7 @@
             <div>
               <h2>追加したPDF <span class="count-badge" id="file-count" hidden></span></h2>
             </div>
-            <button class="btn btn--ghost btn--small" type="button" id="clear-files" hidden>すべて外す</button>
+            <button class="btn btn--ghost btn--small" type="button" id="clear-files" hidden>すべて削除</button>
           </div>
           <div class="progress-wrap" id="progress-wrap" role="status" aria-live="polite" hidden>
             <div class="progress-copy"><span>PDFを読み取り中</span><span id="progress-text">0 / 0</span></div>
@@ -105,7 +105,7 @@
               <div class="selected-file__icon"><svg class="icon" aria-hidden="true"><use href="#icon-file"></use></svg></div>
               <div class="selected-file__name-wrap"><strong id="selected-name"></strong><span id="selected-meta"></span></div>
               <div class="selected-file__actions">
-                <button class="btn btn--soft btn--small" id="open-pdf" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-external"></use></svg>原本を見る</button>
+                <button class="btn btn--soft btn--small btn--square" id="open-pdf" type="button" title="原本を見る" aria-label="原本を見る"><svg class="icon" aria-hidden="true"><use href="#icon-external"></use></svg></button>
                 <button class="btn btn--small btn--square btn--ghost" id="diagnostic-button" type="button" title="詳細診断" aria-label="詳細診断"><svg class="icon" aria-hidden="true"><use href="#icon-info"></use></svg></button>
               </div>
             </div>
@@ -164,15 +164,15 @@
               <section class="form-section">
                 <div class="form-section__heading"><span class="form-section__number">03</span><h3>控除額</h3></div>
                 <div class="form-grid form-grid--two">
-                  <label class="field"><span class="field__label">所得税</span><span class="unit-field"><input class="input" name="incomeTax" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field" data-salary-only><span class="field__label">年調過不足税額 <span class="field__optional">年末調整時のみ</span></span><span class="unit-field"><input class="input" name="yearEndAdjustment" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">住民税</span><span class="unit-field"><input class="input" name="residentTax" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">健康保険料</span><span class="unit-field"><input class="input" name="healthInsurance" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">子ども・子育て支援金</span><span class="unit-field"><input class="input" name="childcareSupport" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">介護保険料</span><span class="unit-field"><input class="input" name="careInsurance" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">厚生年金保険料</span><span class="unit-field"><input class="input" name="pension" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">雇用保険料</span><span class="unit-field"><input class="input" name="employmentInsurance" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
-                  <label class="field"><span class="field__label">その他控除</span><span class="unit-field"><input class="input" name="otherDeductions" type="number" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">所得税</span><span class="unit-field"><input class="input" name="incomeTax" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field" data-salary-only><span class="field__label">年調過不足税額 <span class="field__optional">年末調整時のみ</span></span><span class="unit-field"><input class="input" name="yearEndAdjustment" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">住民税</span><span class="unit-field"><input class="input" name="residentTax" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">健康保険料</span><span class="unit-field"><input class="input" name="healthInsurance" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">子ども・子育て支援金</span><span class="unit-field"><input class="input" name="childcareSupport" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">介護保険料</span><span class="unit-field"><input class="input" name="careInsurance" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">厚生年金保険料</span><span class="unit-field"><input class="input" name="pension" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">雇用保険料</span><span class="unit-field"><input class="input" name="employmentInsurance" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
+                  <label class="field"><span class="field__label">その他控除</span><span class="unit-field"><input class="input" name="otherDeductions" type="number" inputmode="decimal" step="1" placeholder="未入力"><span>円</span></span></label>
                 </div>
               </section>
 
@@ -192,7 +192,6 @@
             <input id="zero-missing-amounts" type="checkbox" autocomplete="off">
             <span>未入力の任意金額を0円にする</span>
           </label>
-          <div id="zero-approval-count" class="zero-approval__count" aria-live="polite"></div>
         </div>
         <div class="save-bar__status">
           <strong id="save-status" role="status" aria-live="polite" hidden></strong>

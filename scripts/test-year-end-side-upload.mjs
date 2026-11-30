@@ -15,6 +15,9 @@ assert.match(html,/href="\.\.\/styles\/upload\.css"/,'normal-mode CSS imported')
 for(const id of ['yea-upload-accordion','yea-pdf-dropzone','yea-file-count','yea-drafts','yea-review-content','yea-review-form','yea-save-all','yea-clear-all'])
  assert.ok(html.includes(`id="${id}"`),`UI requires ${id}`);
 assert.match(html,/class="yea-upload-workspace"/);
+assert.match(html,/id="yea-clear-all" hidden>新規をすべて削除<\/button>/);
+assert.match(standard,/id="clear-files" hidden>すべて削除<\/button>/);
+assert.match(ui,/yea-clear-all[^\n]+fileQueue=\[\];activeDraft=null;uiPdf\.value='';updateDrafts\(\)/);
 assert.match(html,/<details class="card yea-upload-panel yea-accordion" id="yea-upload-accordion" open>/);
 assert.doesNotMatch(html,/id="yea-upload-accordion"[\s\S]*<details class="yea-import-toggle"/);
 assert.ok(html.indexOf('id="yea-drafts"')<html.indexOf('id="yea-review-content"'),'left list precedes right review');

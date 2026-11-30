@@ -17,14 +17,14 @@ for(const id of ['yea-pdf-dropzone','yea-drafts','yea-review-form','yea-save-all
 assert.equal((html.match(/<details\b/g)||[]).length, 3, 'PDF editor, taxable breakdown, and income forecast accordions');
 assert.match(html,/<dialog id="yea-create-dialog"/);
 assert.match(script,/uploadAccordion\.open=data\.documents\.length===0/);
-assert.match(script,/if\(result\.data\.documents\.length\)uploadAccordion\.open=excluded\.length>0/,'show excluded-file details after successful mixed batch');
+assert.equal((script.match(/uploadAccordion\.open\s*=/g)||[]).length,1,'only initial context chooses the accordion state');
 assert.match(script,/count\.textContent=pendingCount\?`未保存/,'unsaved state visible when closed');
 for(const symbol of ['file','close']) {
  assert.ok(standard.includes(`id="icon-${symbol}"`), 'standard file symbol present');
  assert.ok(html.includes(`id="icon-${symbol}"`), `shared svg symbol ${symbol}`);
  assert.match(script,new RegExp(`uploadIcon\\('${symbol}'\\)`));
 }
-for(const name of ['file-list__item','file-list__select','file-list__icon','file-list__text','file-name','file-caption','file-status','file-list__current','file-list__remove'])
+for(const name of ['file-list__item','file-list__select','file-list__icon','file-list__text','file-name','file-caption','file-status','file-list__remove'])
  assert.ok(script.includes(`'${name}'`) || script.includes(` ${name}`) || script.includes(`\`${name}`), `${name} standard component used`);
 assert.doesNotMatch(script,/file-list__icon','PDF'/,'no bespoke PDF text icon');
 assert.match(css,/\.yea-upload-left \.mobile-file-picker-wrap\{display:none\}/);
@@ -36,8 +36,8 @@ assert.match(script,/yen\(salary\.taxable\)/);
 assert.match(script,/card\.dataset\.state='actual'/);
 assert.doesNotMatch(script,/head\.append\(check\)/);
 assert.match(css,/\.yea-month__amount/);
-assert.match(html,/class="yea-bonus-fields"/);
-assert.match(css,/\.yea-bonus-fields\{[^}]*grid-template-columns:minmax\(0,155px\) minmax\(0,210px\)/);
+assert.match(html,/id="yea-bonus-rows"/);
+assert.match(css,/\.yea-bonus-fields\{[^}]*grid-template-columns:minmax\(0,125px\) minmax\(0,210px\) auto/);
 assert.doesNotMatch(html,/賞与見込みをプレビュー|賞与見込みを確定する/);
 assert.match(html,/input type="radio" name="yea-method"/);
 assert.match(html,/class="yea-forecast-actions"/);

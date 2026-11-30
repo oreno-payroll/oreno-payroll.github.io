@@ -58,16 +58,17 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
  const source=stripTypeScriptTypes(segment('let authPreparation:','// Existing saved salaries')+
  segment('settingsNavigation=mountSettingsNavigation(','mountNotificationHistory();'),{mode:'strip'});
  for(const initial of ['auth','notifications','maintenance','employers','backup']){
-  let employerReads=0,connectionReads=0,keyReads=0,open;
+  let employerReads=0,connectionReads=0,keyReads=0,maintenanceReads=0,open;
   const forbidden=()=>assert.fail('backup category must not read any data');
   const ctx={busy:false,settingsNavigation:undefined,employers:undefined,bulkAuthorized:undefined,
    loadRecordSummaries:forbidden,loadRecords:forbidden,cloudVault:forbidden,inspectLegacyIndexedDb:forbidden,cloudConnectionState:forbidden,
    inspectReplacementRestoreBaseline:forbidden,yearEndRepo:{exportBackupSnapshot:forbidden},
-   refreshCloudSettings:async()=>{connectionReads++;return true;},refreshBrowserKeyState:async()=>{keyReads++;},
+   refreshCloudSettings:async()=>{connectionReads++;return true;},refreshBrowserKeyState:async()=>{keyReads++;},prepareIncomeMaintenance:async()=>{maintenanceReads++;},
    mountSettingsNavigation(_root,_guard,fn){open=fn;fn(initial);return {setBusy(){}};},
    $:()=>({closest:()=>({}),addEventListener(){}}),document:{querySelector:()=>null},loadEmployerDirectory(){employerReads++;}};
   runInNewContext(source,ctx);await new Promise(setImmediate);
   assert.equal(employerReads,initial==='employers'?1:0);
+  assert.equal(maintenanceReads,0);
   assert.equal(connectionReads,initial==='auth'?1:0);assert.equal(keyReads,initial==='auth'?1:0);
   open('backup');open('notifications');open('backup');await new Promise(setImmediate);
   assert.equal(connectionReads,initial==='auth'?1:0);assert.equal(keyReads,initial==='auth'?1:0);

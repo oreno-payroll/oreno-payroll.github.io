@@ -46,7 +46,7 @@ const one={
  form:{targetMonth:'2026-09',paymentDate:'2026-10-01',job:'main',kind:'salary'},
 };
 cloud.put('payroll/statements/2026.enc',await encryptJson('year',{format:'payroll-annual-v1',records:[one],deleted:[]},key,salt));
-cloud.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v1',years:['2026'],incomeYears:[]},key,salt));
+cloud.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v2',years:['2026']},key,salt));
 await first.unlockWithKey(key,salt);
 assert.equal((await first.refresh({dashboardStartup:true})).length,1);
 assert.equal(SNAPSHOT_TTL_MS,600_000);

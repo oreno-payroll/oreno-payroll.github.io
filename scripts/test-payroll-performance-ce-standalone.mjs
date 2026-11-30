@@ -13,7 +13,8 @@ const salt='synthetic-salt',key={nonExtractable:true},years=['2023','2024','2025
 const enc=new TextEncoder(),pdf=enc.encode('%PDF-1.7\nSynthetic data\n%%EOF');
 const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',pdf)).toString('hex');
 const make=(id,year,revision=1)=>({id,revision,form:{targetMonth:`${year}-05`,paymentDate:`${year}-06-01`,job:'main',kind:'salary'},savedAt:'2026-01-01',fileName:'test.pdf',originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:'2026-05',pdfSize:pdf.length,pdfType:'application/pdf',fileHash:hash,pages:1,warningsAcknowledged:true});
-const index={format:'payroll-index-v1',years:[...years],incomeYears:[]};
+const employer={id:'emp_'+'a'.repeat(32),name:'Synthetic employer',role:'main',current:true};
+const index={format:'payroll-index-v2',years:[...years],employers:[employer]};
 const files=new Map();let serial=0,cache=null,snapshotWrites=0;
 const doc=records=>({format:'payroll-annual-v1',records,deleted:[]});
 const put=(p,obj)=>{const text=typeof obj==='string'?obj:JSON.stringify(obj);files.set(p,{id:p,etag:`r-${++serial}`,size:enc.encode(text).length,text})};
@@ -40,7 +41,7 @@ const common={validateEmployerDirectory,crypto:webcrypto,structuredClone,TextEnc
 };
 const {PayrollVault}=runInNewContext(strip(src('src/cloud/vault.ts'))+'\n({PayrollVault})',common);
 let current;
-const api=runInNewContext(strip(src('src/storage/payrollStore.ts'))+'\n({previewRecordSummary,getRecordSummary,getOriginalForVerifiedEdit,getRecord,recordSignature})',{
+const api=runInNewContext(strip(src('src/storage/payrollStore.ts'))+'\n({previewRecordSummary,getRecordSummary,getOriginalForVerifiedEdit,getRecord,recordSignature,loadRecordSummaries})',{
  ...common,cloudVault:async()=>current,PayrollPartialSuccessError:class extends Error{},validatePayrollForm:()=>({errors:[],warnings:[]}),
  isValidPayrollSemantics:()=>true,MAX_PDF_SIZE:50e6,toPublicIncomeRecord:()=>{},
 });
@@ -48,14 +49,39 @@ const reset=()=>{calls.read.length=0;calls.meta.length=0;calls.list.length=0};
 const first=new PayrollVault(graph);first.key=key;first.salt=salt;first.index=index;first.setNavigationScope('client:synthetic');
 await first.refresh({forceFresh:true});assert.equal(calls.read.filter(p=>p.includes('statements')).length,4);
 assert.equal(cache.versions.length,4,'verified ETags must be placed inside snapshot payload');
+// A browser-remembered key must still decrypt the live root. Only the exact
+// root version may restore the existing display snapshot, not authorize writes.
+{
+ const original=structuredClone(cache),root=files.get('payroll/index.enc');
+ const open=async()=>{const v=new PayrollVault(graph);v.setNavigationScope('client:synthetic');await v.unlockWithKey(key,salt);return v;};
+ let v=await open();reset();assert.equal(await v.resumeFromSnapshot(key,salt,true),true);
+ assert.equal((await v.refresh({dashboardStartup:true})).length,4);assert.equal(calls.read.length+calls.meta.length+calls.list.length,0);
+ reset();await v.refresh({dashboardStartup:true,forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});assert.ok(calls.read.includes('payroll/index.enc'));assert.equal(calls.list.length,1);assert.equal(v.isShowingSnapshot(),false);
+ for(const proof of [undefined,{...original.indexVersion,etag:'old'}, {...original.indexVersion,id:'other'}, {...original.indexVersion,size:1}]){
+  cache={...structuredClone(original),indexVersion:proof};v=await open();reset();assert.equal(await v.resumeFromSnapshot(key,salt,true),false);assert.equal(v.isShowingSnapshot(),false);
+  await v.refresh({dashboardStartup:true});assert.equal(calls.read.filter(p=>p.includes('statements')).length,4);assert.equal(calls.read.filter(p=>p.includes('index.enc')).length,0,'failed cache match retains live root observation');
+ }
+ cache=structuredClone(original);files.set('payroll/index.enc',{...root,etag:'changed-root'});v=await open();assert.equal(await v.resumeFromSnapshot(key,salt,true),false);files.set('payroll/index.enc',root);
+ cache=structuredClone(original);v=await open();epoch='invalidated';assert.equal(await v.resumeFromSnapshot(key,salt,true),false);epoch='fixture-epoch';
+ const locked=new PayrollVault(graph);locked.setNavigationScope('client:synthetic');assert.equal(await locked.resumeFromSnapshot(key,salt,true),false);
+ cache=original;
+ console.log('PASS: remembered-key root verification, matching display cache, stale/absent proof and mutation rejection, live refresh');
+}
 const after=new PayrollVault(graph);after.setNavigationScope('client:synthetic');assert.equal(await after.resumeFromSnapshot(key,salt),true);current=after;
-reset();const preview=await api.previewRecordSummary(2026);
+reset();
+assert.equal(JSON.stringify(await after.readEmployerDirectory(true)),JSON.stringify([employer]));
+let displayedDirectory;
+assert.equal((await api.loadRecordSummaries({onEmployerDirectory:value=>{displayedDirectory=value;}})).length,4);
+assert.equal(JSON.stringify(displayedDirectory),JSON.stringify([employer]));
+assert.equal(calls.read.length+calls.meta.length+calls.list.length,0,'warm directory and actual dashboard storage path need no Graph calls');
+const preview=await api.previewRecordSummary(2026);
 assert.equal(preview.record.id,2026);assert.equal(preview.record.originalId,undefined);
 assert.equal(calls.read.length+calls.meta.length+calls.list.length,0,'preview performs no Graph I/O after restored vault');
 preview.record.form.targetMonth='1900-01';assert.equal((await api.previewRecordSummary(2026)).record.form.targetMonth,'2026-05');
 assert.equal(after.previewUploadBaseline().length,4,'complete navigation snapshot may propose upload candidates only');
 assert.equal(await api.previewRecordSummary(999),null);assert.equal(await api.previewRecordSummary(-1),null);
-epoch='mutation';assert.equal(await api.previewRecordSummary(2026),null);assert.equal(after.previewUploadBaseline(),null);epoch='fixture-epoch';
+epoch='mutation';assert.equal(await api.previewRecordSummary(2026),null);assert.equal(after.previewUploadBaseline(),null);
+reset();await after.readEmployerDirectory(true);assert.equal(calls.read.length,1,'mutation invalidates initial directory cache');epoch='fixture-epoch';
 after.snapshotDeadline=Date.now()-1;assert.equal(await api.previewRecordSummary(2026),null);after.snapshotDeadline=Date.now()+600000;
 console.log('PASS: display-only preview has zero Graph reads, is a detached copy, expires and respects mutation invalidation');
 const beforeEditSnapshot=snapshotWrites;
@@ -192,7 +218,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  class VaultIndexReadError extends Error{}
  class RememberedKeyMismatchError extends Error{}
  const firstKey={},secondKey={},salt='fixture';
- let failure='network',reads=[],persistentReads=0,gateCount=0,suspended=0;
+ let failure='network',reads=[],persistentReads=0,gateCount=0,suspended=0,restoreCalls=[];
  const env={VaultIndexReadError,RememberedKeyMismatchError,MicrosoftSignInRequiredError:class extends Error{},
   vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,
   clientId:()=> 'fixture',validId:()=>true,clearTabUnlock:()=>{},captureKeyGeneration:async()=>1,
@@ -201,7 +227,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
   restoredKey:async()=>({key:firstKey,salt}),readRememberedBrowserKey:async()=>{persistentReads++;return {key:secondKey,salt,generation:null};},
   payrollGraph:()=>({}),requireCurrentLockEpoch:()=>{},rememberKey:async()=>{},installHomeLock:()=>{},captureOperationAuthorization:()=>()=>true,
   beginUnlock:async()=>{gateCount++;return {manual:true};},
-  PayrollVault:class{setNavigationScope(){} async resumeFromSnapshot(){return false;} async unlockWithKey(key){reads.push(key);if(failure==='network'||failure==='persistent-network'&&key===secondKey)throw new VaultIndexReadError('transport');if((failure==='mismatch'||failure==='persistent-network')&&key===firstKey)throw new RememberedKeyMismatchError();this.key=key;} rememberedKeyGeneration(){return null;} sessionKey(){return {key:this.key,salt};} isUnlocked(){return true;}},
+  PayrollVault:class{setNavigationScope(){} async resumeFromSnapshot(key,_salt,live){restoreCalls.push([key,live,this.key]);return false;} async unlockWithKey(key){reads.push(key);if(failure==='network'||failure==='persistent-network'&&key===secondKey)throw new VaultIndexReadError('transport');if((failure==='mismatch'||failure==='persistent-network')&&key===firstKey)throw new RememberedKeyMismatchError();this.key=key;} rememberedKeyGeneration(){return null;} sessionKey(){return {key:this.key,salt};} isUnlocked(){return true;}},
  };
  const api=runInNewContext(strip(resume+'\n'+cloud)+'\n({resumeOrPrompt,cloudVault,tryResumeCloudVault})',env);
  await assert.rejects(api.resumeOrPrompt(false),VaultIndexReadError);
@@ -210,7 +236,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  reads=[];const background=api.tryResumeCloudVault(),one=api.cloudVault(),two=api.cloudVault();
  assert.equal(await background,undefined);assert.equal((await one).manual,true);assert.equal((await two).manual,true);
  assert.deepEqual(reads,[firstKey]);assert.equal(gateCount,2,'overlapping callers open a single gate without repeating Graph read');
- reads=[];failure='mismatch';assert.equal((await api.resumeOrPrompt(false)).key,secondKey);assert.deepEqual(reads,[firstKey,secondKey]);assert.equal(persistentReads,1);
+ reads=[];failure='mismatch';assert.equal((await api.resumeOrPrompt(false)).key,secondKey);assert.deepEqual(reads,[firstKey,secondKey]);assert.equal(persistentReads,1);assert.deepEqual(restoreCalls.at(-1),[secondKey,true,secondKey],'persistent path restores only after live unlock');
  env.vault=undefined;reads=[];failure='persistent-network';await assert.rejects(api.resumeOrPrompt(false),VaultIndexReadError);assert.deepEqual(reads,[firstKey,secondKey]);assert.equal(suspended,0);
  env.vault=undefined;reads=[];failure='none';assert.equal((await api.resumeOrPrompt(false)).key,firstKey,'temporary failures do not disable future automatic unlock');assert.deepEqual(reads,[firstKey]);
  console.log('PASS: index transport failure skips duplicate key probes, preserves consent and allows explicit recovery; mismatch still tries remembered key');
@@ -223,22 +249,24 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  const start=edit.indexOf('async function verifyRecord('),end=edit.indexOf("appStatus.loading('保存済み明細を読み込んでいます…');",start);
  assert.ok(start>=0&&end>start);
  const fixture=(fresh,options={})=>{
-  let release,fail;
+  let release,fail;const notices=[];
   const before={id:7,revision:1,form:{net:'100'}},draft={net:'200'};
   const ctx={record:options.cold?undefined:before,verification:'checking',draftTouched:options.touched??true,hasUnsavedChanges:()=>options.touched??true,
    editAuthorized:()=>!ctx.revoked,authorizationFailure:e=>e.message==='auth',recordSignature:r=>JSON.stringify(r),
    employerInput:{value:'',prepend(){},selectedIndex:0},employerDirectory:[],employerRoleSelectionRequired:false,reviewApproval:null,
-   refreshEmployerSelect(){},document:{createElement:()=>({})},editor:{hidden:false},appStatus:{clear(){},loading(){},warning(){},show(){}},noticeReason:()=>undefined,
+   refreshEmployerSelect(){},document:{createElement:()=>({})},editor:{hidden:false},appStatus:{clear(){notices.push('clear');},loading(){notices.push('loading');},warning(){notices.push('warning');},show(kind){notices.push(kind);}},noticeReason:()=>undefined,
    updateUI(){},renderRecord(r){ctx.record=r;draft.net=r.form.net;},discardUnauthorizedRecord(){ctx.record=undefined;ctx.editor.hidden=true;},showError(){ctx.error=true;},
    getRecordSummary:async(_id,_hint,cb)=>{await new Promise((resolve,reject)=>{release=resolve;fail=reject;});cb([]);return fresh;}};
   runInNewContext(strip(edit.slice(start,end))+'\nglobalThis.verify=verifyRecord;',ctx);
-  return {ctx,draft,run:()=>ctx.verify(7),release:()=>release(),fail:e=>fail(e)};
+  return {ctx,draft,notices,run:(initial=false)=>ctx.verify(7,undefined,initial),release:()=>release(),fail:e=>fail(e)};
  };
  const same={id:7,revision:1,form:{net:'100'}},changed={...same,revision:2,form:{net:'300'}};
  for(const [fresh,options,expected] of [[same,{},'ready'],[changed,{},'conflict'],[undefined,{},'conflict'],[changed,{touched:false},'ready'],[same,{cold:true},'ready']]){
   const f=fixture(fresh,options),pending=f.run();assert.equal(f.ctx.verification,'checking');f.release();await pending;assert.equal(f.ctx.verification,expected);
   assert.equal(f.draft.net,options.cold?'100':options.touched===false?'300':'200');
  }
+ const cold=fixture(same,{cold:true});const coldPending=cold.run(true);cold.release();await coldPending;assert.deepEqual(cold.notices,['loading','clear']);
+ const manual=fixture(same);const manualPending=manual.run();manual.release();await manualPending;assert.deepEqual(manual.notices,['loading','success']);
  const f=fixture(same),pending=f.run();f.fail(new Error('temporary'));await pending;assert.equal(f.ctx.verification,'failed');assert.equal(f.draft.net,'200');
  const retry=f.run();f.release();await retry;assert.equal(f.ctx.verification,'ready');assert.equal(f.draft.net,'200');
  const g=fixture(same),revoked=g.run();g.ctx.revoked=true;g.release();await revoked;assert.equal(g.ctx.record,undefined);assert.equal(g.ctx.editor.hidden,true);
@@ -266,6 +294,12 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  indexReads=0;
  await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,initialPdfRead:true});
  assert.equal(indexReads,0,'initial direct PDF consumes a live unlock observation once');
+ const coldEditor=new PayrollVault(smallGraph);await coldEditor.unlockWithKey(key,salt);indexReads=0;let directory;
+ await coldEditor.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true,initialEditRead:true,onEmployerDirectory:value=>{directory=value;}});
+ assert.equal(indexReads,0,'cold edit consumes only the live unlock observation');assert.equal(JSON.stringify(directory),JSON.stringify([employer]));
+ await coldEditor.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true,initialEditRead:true,onEmployerDirectory:()=>{}});
+ assert.equal(indexReads,1,'subsequent edit always probes root again');indexReads=0;lists=0;probes=0;maxActive=0;
+
  await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023});
  assert.equal(indexReads,1);assert.equal(probes,0);assert.equal(lists,1,'warm PDF uses one complete listing');
  fallback=true;await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023});
@@ -287,18 +321,34 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
 {
  const source=src('src/edit.ts'),start=source.indexOf("appStatus.loading('保存済み明細を読み込んでいます…');"),tail=source.slice(start).replace('void (async () => {','globalThis.done=(async () => {');
  for(const preview of [true,false]){
-  let reads=0,paints=0;
-  const ctx={appStatus:{loading(){},clear(){},show(){}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
+  let reads=0,paints=0;const notices=[];
+  const ctx={appStatus:{loading(){notices.push('loading');},clear(){notices.push('clear');},show(kind){notices.push(kind);}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
    beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}}),cloudVault:async()=>({}),captureOperationAuthorization:()=>()=>true,capturePdfHandoffAuthorization:()=>()=>true,
    previewRecordSummary:async()=>preview?{record:{id:7},directory:[]}:null,renderRecord(){paints++;},discardUnauthorizedRecord(){throw Error('unexpected lock');},showError(){throw Error('unexpected startup failure');},noticeReason(){},recheckButton:{addEventListener(){}},verifyRecord:async()=>{reads++;}};
   runInNewContext(strip(tail),ctx);await ctx.done;
-  assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);
+  assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);assert.deepEqual(notices,preview?['loading','clear']:['loading']);
  }
  assert.match(source,/updateRecordMetadata\(updated, conflicts, recordSignature\(record\),stage=>/);
  assert.match(source,/employerDirectorySignature\(employerDirectory\),writeState\);/);
  assert.match(source,/deleteRecords\(\[\{id:target.id,signature\}\]\)/);
  assert.match(source,/getOriginalForVerifiedEdit\(target.id,recordSignature\(target\)\)/);
  console.log('PASS: warm editor does not start inventory, cold editor verifies; actions retain signed live preflights');
+}
+
+// A four-year warm PDF keeps both all-year verification boundaries but can
+// address children by path without another folder-ID request.
+{
+ const modes=[];const realList=graph.listFolder.bind(graph);
+ let fallback=false;
+ const g={...graph,async listFolder(parts,reuse,mode){modes.push(mode);if(fallback&&mode==='display')return null;return realList(parts,reuse,mode);},
+  async readIfChanged(parts,name,_limit,prior){const f=files.get([...parts,name].join('/'));return !f?null:f.id===prior.id&&f.etag===prior.etag&&f.size===prior.size?undefined:f;}};
+ const v=new PayrollVault(g);v.key=key;v.salt=salt;v.index=index;
+ await v.refresh({forceFresh:true});modes.length=0;
+ const read=()=>v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023});
+ await read();assert.deepEqual(modes,['display']);
+ modes.length=0;fallback=true;await read();assert.deepEqual(modes,['display',true]);
+ modes.length=0;await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});assert.deepEqual(modes,['strict'],'write-style inventory stays strict');
+ console.log('PASS: larger warm PDF inventories use one direct children listing, with ordinary bulk fallback');
 }
 
 // R14: initial authenticated byte equality is bound to the immutable selected
@@ -393,4 +443,71 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  reset();assert.equal((await v.refresh({forceFresh:true})).length,v.records().length);
  assert.equal(calls.read.filter(p=>p.includes('statements')).length,index.years.length);
  console.log('PASS B01: first failure stops queued years, drains all active reads, preserves complete snapshot and permits retry');
+}
+
+// Phase 4: the requested PDF overlaps the annual inventory only after a live
+// root check. A moved reference is never served from the old speculative read.
+{
+ const list=years.slice(0,3),root={...index,years:list};
+ const target=make(2023,'2023'),replacement={...target,revision:2,originalId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'};
+ const local=new Map(),trace=[];
+ const set=(parts,name,value)=>{const text=typeof value==='string'?value:JSON.stringify(value);local.set([...parts,name].join('/'),{id:name,etag:String(++serial),size:enc.encode(text).length,text});};
+ const get=(parts,name)=>local.get([...parts,name].join('/'))??null;
+ set(['payroll'],'index.enc',root);
+ for(const year of list)set(['payroll','statements'],year+'.enc',doc([make(Number(year),year)]));
+ set(['payroll','originals','2026','05'],target.originalId+'.enc','old-cipher');
+ set(['payroll','originals','2026','05'],replacement.originalId+'.enc','new-cipher');
+ let block=false,release,entered,started,gate,rootFailure=false,afterFailure=false,listing=0;
+ const delayed=()=>{gate=new Promise(r=>{release=r;});entered=new Promise(r=>{started=r;});block=true;};
+ const g={...graph,async read(parts,name){if(name==='index.enc'&&rootFailure)throw Error('root failed');if(parts.includes('originals'))trace.push(name);return get(parts,name);},
+  async readIfChanged(parts,name,_limit,prior){if(name==='index.enc'){trace.push('root');if(rootFailure)throw Error('root failed');}const row=get(parts,name);return !row?null:row.id===prior.id&&row.etag===prior.etag&&row.size===prior.size?undefined:row;},
+  async listFolder(parts,_reuse,mode){trace.push(mode);listing++;if(block){block=false;started();await gate;}if(afterFailure&&listing===2)throw Error('post inventory failed');return list.map(y=>{const row=get(parts,y+'.enc');return {...row,name:y+'.enc',folder:false};});},async metadata(parts,name){return get(parts,name);}};
+ const v=new PayrollVault(g);await v.unlockWithKey(key,salt);await v.refresh({forceFresh:true});current=v;trace.length=0;listing=0;
+ delayed();let completed=false;
+ const reading=api.getRecord(2023).then(value=>{completed=true;return value;});await entered;
+ assert.ok(trace.includes(target.originalId+'.enc'),'original begins before inventory completes');assert.ok(trace.indexOf('root')<trace.indexOf(target.originalId+'.enc'),'live root before original');assert.equal(completed,false);release();assert.equal((await reading).pdf.size,pdf.length);assert.equal(listing,2);
+ trace.length=0;listing=0;delayed();const moved=api.getRecord(2023);await entered;
+ set(['payroll','statements'],'2024.enc',doc([make(2024,'2024'),{...replacement,form:{...replacement.form,targetMonth:'2024-05',paymentDate:'2024-06-01'}}]));release();
+ assert.equal((await moved).revision,2);assert.deepEqual(trace.filter(s=>s.endsWith('.enc')),[target.originalId+'.enc',replacement.originalId+'.enc']);
+ trace.length=0;rootFailure=true;await assert.rejects(api.getRecord(2023),/索引/);assert.equal(trace.some(s=>s.endsWith('.enc')),false);rootFailure=false;
+ listing=0;afterFailure=true;await assert.rejects(api.getRecord(2023),/post inventory failed/);afterFailure=false;
+ trace.length=0;listing=0;await v.refresh({dashboardStartup:true,forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});assert.deepEqual(trace,['root','display']);
+ console.log('PASS Phase 4: verified root precedes concurrent original read, no early exposure, remapped reference refetched, post failure blocked, warm dashboard uses one listing');
+}
+
+// Phase 6: an authenticated navigation candidate fetches the original first.
+// The final original version probe and full annual inventory both gate release.
+{
+ const selectedYears=['2023','2024'],root={...index,years:selectedYears};
+ const target=make(2023,'2023'),targetPath='payroll/originals/2026/05/'+target.originalId+'.enc';
+ const local=new Map(),trace=[];
+ const set=(path,value)=>{const text=typeof value==='string'?value:JSON.stringify(value);local.set(path,{id:path,etag:String(++serial),size:enc.encode(text).length,text});};
+ const pathOf=(parts,name)=>[...parts,name].join('/');
+ set('payroll/index.enc',root);for(const year of selectedYears)set('payroll/statements/'+year+'.enc',doc([make(Number(year),year)]));set(targetPath,'synthetic original');
+ let onOriginal,failList=false,failRoot=false,failOriginalProof=false,proofHook;
+ const g={...graph,async read(parts,name){const path=pathOf(parts,name);if(parts.includes('originals')){trace.push('original');await onOriginal?.();}return local.get(path)??null;},
+  async readOriginalForNavigation(parts,name){const file=await this.read(parts,name);return file?{file,verify:async()=>{trace.push('original-proof');await proofHook?.();if(failOriginalProof)throw Error('fixture original proof failure');}}:null;},
+  async readIfChanged(parts,name,_limit,prior){if(name==='index.enc'){trace.push('root');if(failRoot)throw Error('fixture root failure');}const file=local.get(pathOf(parts,name));return !file?null:file.id===prior.id&&file.etag===prior.etag&&file.size===prior.size?undefined:file;},
+  async listFolder(parts){trace.push('inventory');if(failList)throw Error('fixture final inventory failure');return selectedYears.map(year=>({...local.get(pathOf(parts,year+'.enc')),name:year+'.enc',folder:false}));},
+  async metadata(parts,name){return local.get(pathOf(parts,name))??null;}};
+ const seed=new PayrollVault(g);seed.setNavigationScope('synthetic:phase5');await seed.unlockWithKey(key,salt);await seed.refresh({forceFresh:true});
+ const saved=structuredClone(cache),savedRoot=local.get('payroll/index.enc'),savedYear=local.get('payroll/statements/2024.enc');
+ const restore=async()=>{cache=structuredClone(saved);const v=new PayrollVault(g);v.setNavigationScope('synthetic:phase5');assert.equal(await v.resumeFromSnapshot(key,salt),true);current=v;trace.length=0;return v;};
+ await restore();assert.equal((await api.getRecord(2023)).pdf.size,pdf.length);assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ await restore();assert.equal((await api.getOriginalForVerifiedEdit(2023,api.recordSignature(target))).size,pdf.length);assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ await restore();failOriginalProof=true;await assert.rejects(api.getRecord(2023),/original proof failure/);failOriginalProof=false;
+ let releaseProof,proofEntered;const proofGate=new Promise(r=>{releaseProof=r;}),entered=new Promise(r=>{proofEntered=r;});
+ await restore();proofHook=async()=>{proofEntered();await proofGate;};let exposed=false;const pending=api.getRecord(2023).then(value=>{exposed=true;return value;});await entered;await new Promise(r=>setTimeout(r,10));assert.ok(trace.includes('inventory'),'inventory proceeds while original proof is pending');assert.equal(exposed,false);releaseProof();await pending;proofHook=undefined;
+ await restore();failList=true;await assert.rejects(api.getRecord(2023),/final inventory failure/);failList=false;
+ await restore();failRoot=true;await assert.rejects(api.getRecord(2023),/索引/);assert.deepEqual(trace,['original','root','original-proof']);failRoot=false;
+ await restore();onOriginal=async()=>{epoch='changed-during-pdf';};await assert.rejects(api.getRecord(2023),/保管庫が変更/);assert.deepEqual(trace,['original']);epoch='fixture-epoch';onOriginal=undefined;
+ const replacement={...target,revision:2,originalId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',form:{...target.form,targetMonth:'2024-05',paymentDate:'2024-06-01'}};
+ set('payroll/originals/2026/05/'+replacement.originalId+'.enc','replacement original');
+ await restore();onOriginal=async()=>{set('payroll/statements/2024.enc',doc([make(2024,'2024'),replacement]));onOriginal=undefined;};
+ await assert.rejects(api.getOriginalForVerifiedEdit(2023,api.recordSignature(target)),/更新/);assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ local.set('payroll/statements/2024.enc',savedYear);await restore();onOriginal=async()=>{set('payroll/statements/2024.enc',doc([make(2024,'2024'),replacement]));onOriginal=undefined;};
+ assert.equal((await api.getRecord(2023)).revision,2);assert.equal(trace.filter(value=>value==='original').length,2,'changed reference is re-fetched via strict path');
+ local.set('payroll/statements/2024.enc',savedYear);await restore();set('payroll/index.enc',root);assert.equal((await api.getRecord(2023)).revision,1);assert.equal(trace.filter(value=>value==='inventory').length,1,'changed root is authenticated at final boundary, same record can be displayed');local.set('payroll/index.enc',savedRoot);
+ const expired=await restore();expired.snapshotDeadline=Date.now()-1;assert.equal((await api.getRecord(2023)).revision,1);assert.equal(trace.filter(value=>value==='inventory').length,2,'expired snapshot uses strict pre/post boundaries');
+ console.log('PASS Phase 6: warm PDF one final root/inventory, concurrent original proof, changed references and invalidation fail closed');
 }

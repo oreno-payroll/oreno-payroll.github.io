@@ -15,7 +15,7 @@ const files=new Map();let seq=0;
 const put=(p,value)=>{const file=toFile(p,value,'etag-'+(++seq));files.set(p,file);return file;};
 const baseRecord=(id,year)=>({id,revision:1,savedAt:'2026-01-01',fileName:`synthetic-${year}.pdf`,originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:`${year}-05`,pdfSize:23,pdfType:'application/pdf',fileHash:String(id).padStart(64,'0'),pages:1,warningsAcknowledged:true,form:{targetMonth:`${year}-05`,paymentDate:`${year}-06-01`,job:'main',kind:'salary',net:'100',gross:'120'}});
 const annual=records=>({format:'payroll-annual-v1',records,deleted:[]});
-const index={format:'payroll-index-v1',years:[...years],incomeYears:[]};
+const index={format:'payroll-index-v2',years:[...years]};
 put('payroll/index.enc',index);
 for(const y of years)put(`payroll/statements/${y}.enc`,annual([baseRecord(Number(y),y)]));
 const calls={read:[],meta:[],list:[]},reset=()=>{for(const v of Object.values(calls))v.length=0;};
@@ -29,7 +29,7 @@ const graph={
 const common={validateEmployerDirectory,employerAssignmentSignature,employerDirectorySignature,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Promise,Map,Set,WeakMap,structuredClone,performance,
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),decryptJson:async(_kind,value)=>JSON.parse(value),encryptJson:async(_kind,value)=>JSON.stringify(value),decryptBytes:async()=>new Uint8Array(),
  fiscalYearOfTargetMonth:v=>Number(v.slice(0,4)),isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||(typeof v==='string'&&/^emp_[0-9a-f]{32}$/.test(v)),
- isCollision:()=>false,beginPerfOperation:()=>({measure:async(_,fn)=>fn(),finish(){}}),
+ isCollision:error=>error?.message==='synthetic conditional collision',beginPerfOperation:()=>({measure:async(_,fn)=>fn(),finish(){}}),
  SNAPSHOT_TTL_MS:600_000,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},rememberNavigationSnapshot:async()=>{},restoredNavigationSnapshot:async()=>null,
  MAX_RECORDS:2000,MAX_TOTAL_PDF_BYTES:500e6,toPublicIncomeRecord:()=>{},PayrollPartialSuccessError:class extends Error{},setTimeout};
 const {PayrollVault}=runInNewContext(strip(read('src/storage/payrollValidation.ts'))+'\n'+strip(read('src/cloud/income.ts'))+'\n'+strip(read('src/cloud/vault.ts'))+'\n({PayrollVault})',common);
@@ -65,10 +65,33 @@ put('payroll/statements/2023.enc',annual([baseRecord(2023,'2023')]));
 await vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});reset();
 console.log('PASS: scoped inventory proves full physical baseline and rejects foreign-year reference change');
 
+// Two independent scoped inventory chains overlap only in the locked single-month upload.
+{
+ const realList=graph.listFolder.bind(graph);let release,started=false,settled=false;
+ const gate=new Promise(resolve=>{release=resolve;});
+ graph.listFolder=async(parts,...args)=>{
+  if(parts.at(-1)==='statements'){await gate;settled=true;}
+  if(parts.at(-1)==='08'){started=!settled;release();}
+  return realList(parts,...args);
+ };
+ try{
+  const timeout=setTimeout(release,200);
+  const result=await vault.inspectDetachedOriginals(true,['2026-08'],undefined,true);
+  clearTimeout(timeout);assert.equal(started,true);assert.equal(settled,true);assert.equal(result.originals.length,0);
+  // A rejected annual listing cannot release the lock while the other read is pending.
+  let done=false;graph.listFolder=async(parts,...args)=>{
+   if(parts.at(-1)==='statements')throw Error('synthetic annual failure');
+   if(parts.at(-1)==='08'){await new Promise(r=>setTimeout(r,10));done=true;}
+   return realList(parts,...args);
+  };
+  await assert.rejects(vault.inspectDetachedOriginals(true,['2026-08'],undefined,true),/synthetic annual failure/);
+  assert.equal(done,true);
+ }finally{graph.listFolder=realList;reset();}
+}
+
 let commits=0;
-let reusedIncomeSource,knownExistingYear;
+let knownExistingYear;
 vault.storeOriginal=async()=>{};
-vault.syncIncomeUnderLock=async(_years,_guard,reuse)=>{reusedIncomeSource=reuse;};
 vault.commit=async(year,doc,_checkRemote,_checkIndex,known)=>{
  knownExistingYear=known;commits++;
  const next=put(`payroll/statements/${year}.enc`,doc),valid=structuredClone(doc);
@@ -80,10 +103,9 @@ delete input.pdfSize;delete input.pdfType;delete input.originalId;delete input.o
 await vault.saveBatch([input]);
 assert.equal(commits,1);
 assert.equal(knownExistingYear,true,'batch must reuse just-verified existing year at commit entry');
-assert.equal(reusedIncomeSource,true,'saveBatch passes its verified post-commit source to Finance');
-assert.equal(calls.list.length,2,'one live inventory after originals and one after the annual commit');
+assert.equal(calls.list.length,3,'strict batch retains post-commit inventory plus final boundary');
 assert.equal(calls.read.filter(p=>p.includes('/statements/')).length,0,'no unchanged annual ciphertext GET across both boundaries');
-assert.equal(calls.read.filter(p=>p==='payroll/index.enc').length,2,'each remaining check must re-read the live root index');
+assert.equal(calls.read.filter(p=>p==='payroll/index.enc').length,4,'root checks include final closing boundary');
 assert.ok(vault.records().some(r=>r.id===9876));
 console.log('PASS 1: saveBatch retains two fresh index + four-year ETag checks, zero unchanged annual downloads');
 // A foreign-year collision after originals are verified must block commit and not downgrade to cached data.
@@ -106,14 +128,12 @@ put('payroll/statements/2023.enc',annual([baseRecord(2023,'2023')]));
 vault.storeOriginal=async()=>{};
 await vault.refresh({forceFresh:true});
 const baseline=vault.records(),commitOriginal=vault.commit;
-let incomeCalled=false;vault.syncIncomeUnderLock=async()=>{incomeCalled=true;};
 vault.commit=async(year,doc)=>{
  await commitOriginal(year,doc);
  const p='payroll/statements/2023.enc',foreign=JSON.parse(files.get(p).text);
  foreign.records[0].revision++;foreign.records[0].form.gross='121';put(p,foreign);
 };
 await assert.rejects(vault.saveBatch([{...input,id:9996,fileHash:'e'.repeat(64),form:{...input.form,targetMonth:'2026-10',paymentDate:'2026-11-27'}}],undefined,baseline),/明細または認証状態が変更/);
-assert.equal(incomeCalled,false,'foreign-year change after commit must stop income publication');
 console.log('PASS 1: foreign-year change during commit is caught by the post-commit boundary');
 
 
@@ -126,9 +146,10 @@ assert.doesNotMatch(handler,/\bgetRecord\(/);
 assert.match(handler,/safePdfFileName\(record\.fileName\)/);
 const store=read('src/storage/payrollStore.ts');
 const checked=store.slice(store.indexOf('export async function getOriginalForVerifiedEdit('),store.indexOf('export async function getRecord('));
-assert.equal((checked.match(/vault\.refresh\(\{forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id\}\)/g)||[]).length,2);
+assert.equal((checked.match(/vault\.refresh\(\{forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id(?:,onOriginalCandidate:original!\.start)?\}\)/g)||[]).length,2);
 assert.match(checked,/recordSignature\(latest\)!==expectedSignature/);
-assert.match(checked,/vault\.original\(record\)/);
+assert.match(checked,/original\.read\(record\)/);
+assert.match(store,/vault\.original\(record\)/);
 console.log('PASS 3: dashboard uses signed, pre/post ETag-checked, SHA-256-verified original download');
 
 // 2 + 4: Actual YearEndRepository logic with an authenticated in-memory fake Graph.
@@ -193,48 +214,15 @@ yfiles.set(foreignPath,savedForeign);
 console.log('PASS 4: missing foreign-year file stops the replacement before any write');
 console.log('PASS: Payroll second-round four-target synthetic audit completed');
 
-// Real Finance sync with an unchanged registered year. A fresh pre/post
-// source check is still required; the initial source and no-op registration
-// are unnecessary after a verified payroll commit.
+// Single-year deletion reuses its locked snapshot and checks the final source.
 {
- const financeIndex={...index,incomeYears:['2026']};
- put('payroll/index.enc',financeIndex);
- put('payroll/statements/2026.enc',annual([baseRecord(2026,'2026')]));
- const financeVault=new PayrollVault(graph);financeVault.key=key;financeVault.salt=salt;financeVault.index=financeIndex;
- await financeVault.refresh({forceFresh:true});
- const expected={format:'payroll-income-v1',year:'2026',records:[{id:2026,paymentDate:'2026-06-01',targetMonth:'2026-05',job:'main',kind:'salary',netPaymentYen:100,grossPaymentYen:120,revision:1}]};
- put('payroll/income/2026.enc',expected);
- const sourceChecks=[];
- const refreshFinance=financeVault.refresh.bind(financeVault);
- financeVault.refresh=async options=>{sourceChecks.push({...options});return refreshFinance(options);};
- reset();await financeVault.syncIncomeUnderLock(new Set(['2026']),undefined,true);
- assert.equal(sourceChecks.length,2,'only the fresh pre/post source checks remain');
- for(const opts of sourceChecks){assert.equal(opts.forceFresh,true);assert.equal(opts.reuseVerifiedYears,true);assert.equal(opts.bulkYearMetadata,true);}
- assert.equal(sourceChecks[0].rememberNavigation,false,'prewrite must not serialize the navigation snapshot');
- assert.notEqual(sourceChecks[1].rememberNavigation,false,'final verification can publish the navigation snapshot');
- assert.equal(calls.list.length,2,'Finance pre/post source boundaries remain');
- assert.equal(calls.read.filter(p=>p==='payroll/index.enc').length,2,'no repeated initial source or registered-index no-op');
- // Simulate a change while Finance reads its previous projection. The next
- // source check must catch it before dispatching any stale write.
- const readGraph=graph.read,writeGraph=graph.write;let raced=false,writes=[];
- graph.read=async(parts,name)=>{const result=await readGraph(parts,name);if(!raced&&parts.includes('income')){raced=true;const next=baseRecord(2026,'2026');next.revision=2;next.form.gross='130';put('payroll/statements/2026.enc',annual([next]));}return result;};
- graph.write=async(parts,name,text,prior)=>{const p=[...parts,name].join('/');assert.equal(files.get(p)?.etag,prior?.etag);writes.push(JSON.parse(text));put(p,JSON.parse(text));};
- try{
-  await financeVault.syncIncomeUnderLock(new Set(['2026']),undefined,true);
-  assert.equal(writes.length,1);assert.equal(writes[0].records[0].revision,2);assert.equal(writes[0].records[0].grossPaymentYen,130);
- }finally{graph.read=readGraph;graph.write=writeGraph;}
- console.log('PASS: verified Finance source reuse keeps both fresh boundaries and retries changed source before writing');
- // Single-year deletion uses the original locked snapshot for its first year.
- await financeVault.refresh({forceFresh:true});
- financeVault.commit=async(year,doc,checkRemote,_checkIndex,known)=>{assert.equal(known,true);const current=JSON.parse(files.get(`payroll/statements/${year}.enc`).text);checkRemote(current);put(`payroll/statements/${year}.enc`,doc);};
- financeVault.syncIncomeUnderLock=async(_years,guard,reuse)=>{assert.equal(reuse,true);guard();};
- graph.markUploadCheckpoint=async()=>{};
- reset();await financeVault.removeBatch([{id:2026,matches:row=>row.revision===2}]);
- assert.equal(calls.list.length,2,'single-year delete needs initial and final full inventory, not a duplicate first inventory');
- assert.equal(financeVault.records().some(row=>row.id===2026),false);
- console.log('PASS: deletion reuses its initial locked inventory and retains post-commit validation');
+ put('payroll/index.enc',index);put('payroll/statements/2026.enc',annual([baseRecord(2026,'2026')]));
+ const v=new PayrollVault(graph);v.key=key;v.salt=salt;v.index=index;await v.refresh({forceFresh:true});
+ v.commit=async(year,doc,checkRemote,_checkIndex,known,reuse)=>{assert.equal(known,true);assert.equal(reuse,true);checkRemote(JSON.parse(files.get(`payroll/statements/${year}.enc`).text));const file=put(`payroll/statements/${year}.enc`,doc);v.shards.set(year,structuredClone(doc));v.shardVersions.set(year,file);};
+ graph.markUploadCheckpoint=async()=>{};reset();await v.removeBatch([{id:2026,matches:row=>row.revision===1}]);
+ assert.equal(calls.list.length,2);assert.equal(v.records().some(row=>row.id===2026),false);
+ console.log('PASS: deletion reuses initial locked inventory and validates final source');
 }
-
 // Actual approval planning, using an in-memory source. An intervening change
 // after preview must stop before entering the write-lock path.
 {
@@ -258,7 +246,7 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
 // observation after the Finance identity sweep, but skip intermediate snapshots.
 {
  const entry={id:'emp_'+'b'.repeat(32),name:'Synthetic employer',role:'main',current:true};
- const directory=[entry],assignmentIndex={...index,incomeYears:['2026'],employers:directory};
+ const directory=[entry],assignmentIndex={...index,employers:directory};
  put('payroll/index.enc',assignmentIndex);
  for(const y of years)put(`payroll/statements/${y}.enc`,annual([baseRecord(Number(y),y)]));
  const assignmentVault=new PayrollVault(graph);assignmentVault.key=key;assignmentVault.salt=salt;assignmentVault.index=assignmentIndex;
@@ -273,25 +261,9 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
  try{
   const result=await assignmentVault.assignEmployerBatch(initial,[2026],entry.id,employerDirectorySignature(directory),()=>true);
   assert.equal(result.find(r=>r.id===2026).employerId,entry.id);assert.equal(result.find(r=>r.id===2026).revision,2);
-  assert.equal(observations.length,5,'locked baseline, post-commit, Finance pre/postwrite and final observation');
-  assert.ok(observations.slice(0,3).every(o=>o.rememberNavigation===false));assert.notEqual(observations[3].rememberNavigation,false);assert.equal(observations[4].rememberNavigation,true);
-  assert.equal(JSON.parse(files.get('payroll/income/2026.enc').text).records[0].employerId,entry.id);
-  // A legacy writer can change an annual file during the final Finance
-  // identity sweep without changing the root index. The last source check
-  // must still detect it, not report the previous result as successful.
-  put('payroll/statements/2026.enc',annual([baseRecord(2026,'2026')]));
-  const baseline=await assignmentVault.refresh({forceFresh:true});
-  const originalMetadata=graph.metadata;let raced=false,incomeMetadata=0;
-  graph.metadata=async(parts,name)=>{
-   const result=await originalMetadata(parts,name);
-   if(!raced&&parts.includes('income')&&++incomeMetadata===2){
-    raced=true;const path='payroll/statements/2026.enc',live=JSON.parse(files.get(path).text);
-    live.records[0].revision++;live.records[0].form.gross='140';put(path,live);
-   }
-   return result;
-  };
-  try{await assert.rejects(assignmentVault.assignEmployerBatch(baseline,[2026],entry.id,employerDirectorySignature(directory),()=>true));assert.equal(raced,true);}
-  finally{graph.metadata=originalMetadata;}
+  assert.equal(observations.length,3,'locked baseline, post-commit, final observation');
+  assert.ok(observations.every(o=>o.rememberNavigation===false));
+  assert.equal(JSON.parse(files.get('payroll/statements/2026.enc').text).records[0].employerId,entry.id);
  }finally{graph.write=originalWrite;}
  console.log('PASS: assignment skips intermediate snapshots and retains final authenticated source observation');
 }
@@ -323,6 +295,21 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
   const live=JSON.parse(files.get('payroll/statements/2026.enc').text);live.records[0].revision=3;put('payroll/statements/2026.enc',live);
   await assert.rejects(writer.commit('2026',next,remote=>{if(remote.records[0].revision!==2)throw Error('synthetic remote changed');},undefined,true),/synthetic remote changed/);
   assert.equal(writes,1,'a changed live year is validated before any write');
+  // A new complete locked inventory may supply the first conditional target.
+  await writer.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});
+  const beforeProbe=probes;
+  const newer=annual([{...baseRecord(2026,'2026'),revision:4}]);
+  await writer.commit('2026',newer,undefined,undefined,true,true);
+  assert.equal(probes,beforeProbe,'ordinary upload does not repeat the just-verified target probe');
+  assert.equal(writes,2);
+  await writer.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});
+  const changedAgain=JSON.parse(files.get('payroll/statements/2026.enc').text);changedAgain.records[0].revision=5;put('payroll/statements/2026.enc',changedAgain);
+  let rejected=0;
+  graph.write=async(parts,name,text,prior)=>{const p=[...parts,name].join('/');if(files.get(p).etag!==prior.etag){rejected++;throw Error('synthetic conditional collision');}writes++;put(p,JSON.parse(text));};
+  // The actual class uses isCollision; enable only this synthetic explicit 412 equivalent.
+  await assert.rejects(writer.commit('2026',newer,remote=>{if(remote.records[0].revision!==4)throw Error('synthetic remote changed');},undefined,true,true),/synthetic remote changed/);
+  assert.equal(rejected,1);assert.equal(writes,2,'conditional conflict must never overwrite the changed version');
+
  }finally{graph.write=savedWrite;delete graph.readIfChanged;}
  console.log('PASS: annual commit reuses only a freshly matched version, retains conditional write and authenticated readback');
 }
@@ -357,11 +344,34 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
     if(mode==='move-race')await assert.rejects(v.save(next,undefined,expected),/year-move/);
     else await v.save(next,undefined,expected);
    }
-   assert.ok(probes.includes('2026.enc'),'source commit uses fresh conditional year observation');
+   if(mode==='batch')assert.equal(probes.includes('2026.enc'),false,'single approved deletion reuses immediately verified target');
+   else assert.ok(probes.includes('2026.enc'),'source commit uses fresh conditional year observation');
    const source=JSON.parse(files.get('payroll/statements/2026.enc').text);
    if(mode==='move-race'){assert.deepEqual(writes,['2025.enc']);assert.equal(source.records[0].revision,9);}
    else {assert.ok(writes.includes('2026.enc'));assert.equal(source.records.length,0);assert.ok(source.deleted.includes(2026));}
   }
  }finally{graph.write=oldWrite;delete graph.readIfChanged;}
  console.log('PASS R13: actual remove, removeBatch and move source conditional checks, source race preserves changed record');
+}
+
+// Phase 7: the real single-year edit/delete pipelines overlap the independent
+// Authoritative receipt modes are tested in the real-AES-GCM browser fixture.
+// Repeat using this existing conditional-write fixture without derived I/O.
+{
+ const originalRead=graph.read,originalWrite=graph.write,originalChanged=graph.readIfChanged;
+ for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit','delete',...(receiptMode==='valid'?['edit-generation-race']:[])]){
+  const root={...index};put('payroll/index.enc',root);for(const y of years)put(`payroll/statements/${y}.enc`,annual([baseRecord(Number(y),y)]));
+  const v=new PayrollVault(graph);v.key=key;v.salt=salt;v.index=root;await v.refresh({forceFresh:true});reset();
+  const writes=[],trace=[];let annualWritten=false,readStarted=false;
+  graph.readIfChanged=async(parts,name,_limit,proof)=>{const p=[...parts,name].join('/'),live=files.get(p);if(parts.includes('statements'))trace.push('target-probe');if(name==='index.enc')trace.push('root');return live&&live.id===proof.id&&live.etag===proof.etag&&live.size===proof.size?undefined:live??null;};
+  graph.write=async(parts,name,text,prior)=>{assert.ok(!parts.includes('income'));const p=[...parts,name].join('/');assert.equal(files.get(p)?.etag,prior?.etag);writes.push(p);put(p,JSON.parse(text));if(parts.includes('statements')){annualWritten=true;if(receiptMode!=='missing'){const f=files.get(p);if(mode==='edit-generation-race')put('payroll/index.enc',{...root,generation:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});return {id:f.id,etag:receiptMode==='invalid'?prior.etag:f.etag,size:f.size,name};}}};
+  graph.read=async(parts,name)=>{assert.ok(!parts.includes('income'));if(annualWritten&&parts.includes('statements'))readStarted=true;return originalRead.call(graph,parts,name);};
+  try{const prior=baseRecord(2026,'2026'),save=()=>v.save({...prior,form:{...prior.form,gross:'130'}},undefined,r=>r.revision===1,undefined,undefined,()=>{});
+   if(mode==='edit-generation-race'){await assert.rejects(save(),/保存世代が変更/);assert.equal(readStarted,false);continue;}
+   if(mode==='delete')await v.removeBatch([{id:2026,matches:r=>r.revision===1}]);else await save();
+   assert.equal(readStarted,receiptMode!=='valid');assert.equal(trace.includes('target-probe'),false);assert.equal(trace.filter(x=>x==='root').length,receiptMode==='valid'?3:5,'receipt root bracket removes two repeated index probes');assert.equal(writes.filter(p=>p.includes('/statements/')).length,1);
+   if(mode==='delete')assert.ok(!v.records().some(r=>r.id===2026));else assert.equal(v.records().find(r=>r.id===2026).form.gross,'130');
+  }finally{graph.read=originalRead;graph.write=originalWrite;if(originalChanged)graph.readIfChanged=originalChanged;else delete graph.readIfChanged;}
+ }
+ console.log('PASS: authoritative edit/delete receipts, fallback readback, generation race');
 }

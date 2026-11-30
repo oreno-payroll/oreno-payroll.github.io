@@ -8,7 +8,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const result=await build({stdin:{contents:[
  "export {PayrollVault} from './src/cloud/vault.ts'",
  "export {PayrollGraph,GraphError} from './src/cloud/graph.ts'",
- "export {decryptJson,encryptJson} from './src/cloud/crypto.ts'",
+ "export {decryptJson,encryptJson,encryptBytes} from './src/cloud/crypto.ts'",
  "export {getRecordSummary,updateRecordMetadata,recordSignature,saveRecordsSkippingDuplicates,deleteRecords,inspectAdditiveRestore,restoreAdditiveRecords,inspectReplacementRestoreBaseline,replaceAllRecords,inspectEmployerAssignment,assignEmployers} from './src/storage/payrollStore.ts'",
  "export {prepareOptionalZeros,reconcilePayrollZeroResolution} from './src/storage/payrollZeroResolution.ts'",
  "export {inspectUploadRecovery,uploadRecoveryAttempt,requireSafeUploadRecovery} from './src/storage/uploadRecovery.ts'",
@@ -17,23 +17,23 @@ const result=await build({stdin:{contents:[
  ctx.onResolve({filter:/^\.\.\/cloud\/auth$/},()=>({path:'integrity-auth',namespace:'synthetic'}));
  ctx.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function cloudVault(){return globalThis.__p1p7Vault;}',loader:'js'}));
 }}],bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent'});
-const {PayrollVault,PayrollGraph,GraphError,decryptJson,encryptJson,getRecordSummary,updateRecordMetadata,recordSignature,saveRecordsSkippingDuplicates,deleteRecords,inspectAdditiveRestore,restoreAdditiveRecords,inspectReplacementRestoreBaseline,replaceAllRecords,inspectEmployerAssignment,assignEmployers,prepareOptionalZeros,reconcilePayrollZeroResolution,inspectUploadRecovery,uploadRecoveryAttempt,requireSafeUploadRecovery,bindPayrollGraphIdentity,MicrosoftSignInRequiredError}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+const {PayrollVault,PayrollGraph,GraphError,decryptJson,encryptJson,encryptBytes,getRecordSummary,updateRecordMetadata,recordSignature,saveRecordsSkippingDuplicates,deleteRecords,inspectAdditiveRestore,restoreAdditiveRecords,inspectReplacementRestoreBaseline,replaceAllRecords,inspectEmployerAssignment,assignEmployers,prepareOptionalZeros,reconcilePayrollZeroResolution,inspectUploadRecovery,uploadRecoveryAttempt,requireSafeUploadRecovery,bindPayrollGraphIdentity,MicrosoftSignInRequiredError}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 const enc=new TextEncoder();
 class FakeGraph{
  async withWriteLock(operation){return operation();}
  markUploadCheckpoint(){} // FakeGraph has no remote lock; real ownership is tested separately.
  files=new Map(); writes=[]; trashed=[]; beforeTrash=undefined; trashFault=undefined; revision=0; fault=undefined; discard=undefined;
  path(parts,name){return [...parts,name].join('/');}
- async read(parts,name){const row=this.files.get(this.path(parts,name));return row?{...row}:null;}
+ async read(parts,name){assert.ok(!parts.includes('income'),'retired income read');const row=this.files.get(this.path(parts,name));return row?{...row}:null;}
  async metadata(parts,name){const row=await this.read(parts,name);return row?{id:row.id,etag:row.etag,size:row.size}:null;}
- async listFolder(parts){const prefix=parts.join('/')+'/';const result=new Map();for(const [p,v] of this.files){if(!p.startsWith(prefix))continue;const [name,...rest]=p.slice(prefix.length).split('/');result.set(name,rest.length?{id:prefix+name,name,folder:true,etag:'folder',size:0}:{id:v.id,name,folder:false,etag:v.etag,size:v.size});}return [...result.values()];}
+ async listFolder(parts){assert.ok(!parts.includes('income'),'retired income listing');const prefix=parts.join('/')+'/';const result=new Map();for(const [p,v] of this.files){if(!p.startsWith(prefix))continue;const [name,...rest]=p.slice(prefix.length).split('/');result.set(name,rest.length?{id:prefix+name,name,folder:true,etag:'folder',size:0}:{id:v.id,name,folder:false,etag:v.etag,size:v.size});}return [...result.values()];}
  async trashPayrollOriginal(parts,item,beforeDelete){
   const p=this.path(parts,item.name);await this.beforeTrash?.(p);await beforeDelete();
   const current=this.files.get(p);assert.equal(current?.id,item.id);assert.equal(current?.etag,item.etag);
   if(this.trashFault?.(p))throw new Error('synthetic trash interruption');
   this.trashed.push(p);this.files.delete(p);
  }
- async write(parts,name,text,prior,limit){const p=this.path(parts,name),old=this.files.get(p);if(prior?old?.etag!==prior.etag:!!old)throw new GraphError(412,'conflict');if(this.fault?.(p,old))throw new Error('synthetic write interruption');const size=enc.encode(text).length;assert.ok(size<=limit);this.writes.push(p);if(this.discard?.(p,old))return;const row={id:p,etag:'e'+(++this.revision),text,size};this.files.set(p,row);if(!prior)return {id:row.id,etag:row.etag,size,name};}
+ async write(parts,name,text,prior,limit){assert.ok(!parts.includes('income'),'retired income write');const p=this.path(parts,name),old=this.files.get(p);if(prior?old?.etag!==prior.etag:!!old)throw new GraphError(412,'conflict');if(this.fault?.(p,old))throw new Error('synthetic write interruption');const size=enc.encode(text).length;assert.ok(size<=limit);this.writes.push(p);if(this.discard?.(p,old))return;const row={id:p,etag:'e'+(++this.revision),text,size};this.files.set(p,row);if(!prior)return {id:row.id,etag:row.etag,size,name};}
 }
 async function setup(){const graph=new FakeGraph();let vault=new PayrollVault(graph);await vault.unlock('synthetic-integrity-passphrase',true);const {key,salt}=vault.sessionKey();globalThis.__p1p7Vault=vault;return {graph,key,get vault(){return vault;},async reopen(){vault.lock();vault=new PayrollVault(graph);await vault.unlockWithKey(key,salt);await vault.refresh({forceFresh:true});globalThis.__p1p7Vault=vault;return vault;}};}
 async function removeFixtureHash(ctx,id){
@@ -59,8 +59,7 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  next=await edit(ctx,id,r=>{const form={...r.form,healthInsurance:'1000',net:'9000'};return {employerId:undefined,form,zeroResolution:reconcilePayrollZeroResolution(r.zeroResolution,form)};});
  assert.ok(!Object.hasOwn(next,'employerId'));assert.deepEqual(next.zeroResolution.confirmedZeroFields,[]);assert.ok(!Object.hasOwn(next.zeroResolution,'approvedAt'));assert.deepEqual(next.zeroResolution.missingAtImport,initial.zeroResolution.missingAtImport);
  assert.equal(next.revision,4);assert.equal(ctx.graph.writes.filter(x=>x.includes('/originals/')).length,originalWrites);assert.equal((await ctx.vault.original(ctx.vault.records()[0])).size,base.pdf.size);
- const income=await decryptJson('income',ctx.graph.files.get('payroll/income/2027.enc').text,ctx.key);assert.ok(!Object.hasOwn(income.records[0],'employerId'));
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS P1/P3: set/change/clear persisted after fresh vault unlock; zero approvals and original evidence reconciled; Finance payment year verified');
 }
 {
@@ -84,13 +83,13 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  ctx.graph.fault=p=>p.includes('/statements/2027.enc');
  await assert.rejects(saveRecordsSkippingDuplicates([a,b]));ctx.graph.fault=undefined;await ctx.reopen();
  const report=await inspectUploadRecovery(ctx.vault,[a,b].map(uploadRecoveryAttempt),recordSignature);
- assert.equal(report.saved,1);assert.equal(report.detached,1);assert.deepEqual(report.incomeUnsyncedYears,['2027']);
+ assert.equal(report.saved,1);assert.equal(report.detached,1);
  const originalWrites=ctx.graph.writes.filter(p=>p.includes('/originals/')).length;
  const prior=ctx.vault.records()[0],priorSignature=recordSignature(prior);
  const result=await saveRecordsSkippingDuplicates([a,b]);assert.equal(result.saved,1);assert.equal(result.skipped[0].reason,'saved-pdf');await ctx.reopen();
  assert.equal(ctx.graph.writes.filter(p=>p.includes('/originals/')).length,originalWrites);
  assert.equal(ctx.vault.records().length,2);assert.equal(recordSignature(ctx.vault.records().find(r=>r.id===prior.id)),priorSignature);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS partial ordinary upload: derived repair plus missing annual only, no PDF rewrite or confirmed-record overwrite');
 }
 {
@@ -105,33 +104,16 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  console.log('PASS ambiguous duplicate detached originals: no arbitrary selection or write');
 }
 {
- const ctx=await setup(),a=await sample(8,A);ctx.graph.fault=p=>p.includes('/income/');await assert.rejects(saveRecordsSkippingDuplicates([a]));ctx.graph.fault=undefined;await ctx.reopen();
- const report=await verify(ctx,a);assert.equal(report.saved,1);assert.equal(report.originalsVerified,1);assert.deepEqual(report.incomeUnsyncedYears,['2027']);const originals=ctx.graph.writes.filter(p=>p.includes('/originals/')||p.includes('/statements/')).length;
- assert.equal((await saveRecordsSkippingDuplicates([a])).skipped[0].reason,'saved-pdf');await ctx.reopen();
- assert.equal(ctx.graph.writes.filter(p=>p.includes('/originals/')||p.includes('/statements/')).length,originals);assert.deepEqual((await verify(ctx,a)).incomeUnsyncedYears,[]);
- const wrong=await verify(ctx,{...a,form:{...a.form,targetMonth:'2027-01'}});assert.equal(wrong.saved,0);
- console.log('PASS P5: income-only failure detected after reload; duplicate-only retry repairs; mismatched period is not counted as saved');
-}
-{
- const ctx=await setup(),a=await sample(208,A,'2026-10'),b=await sample(209,A,'2026-11');
- await saveRecordsSkippingDuplicates([a]);await ctx.reopen();
- const prior=ctx.vault.records()[0],signature=recordSignature(prior);
- ctx.graph.files.delete('payroll/income/2027.enc');
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),['2027']);
- assert.equal((await saveRecordsSkippingDuplicates([b])).saved,1);await ctx.reopen();
- assert.equal(ctx.vault.records().length,2);assert.equal(recordSignature(ctx.vault.records().find(r=>r.id===prior.id)),signature);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
- console.log('PASS ordinary upload with stale Finance: new payroll commits and derived income is repaired without editing old payroll');
-}
-{
- const ctx=await setup(),a=await sample(210,A,'2026-10');
- const originalRead=ctx.graph.read.bind(ctx.graph);ctx.graph.read=async(parts,name)=>{if(parts.at(-1)==='income')throw new Error('synthetic income read outage');return originalRead(parts,name);};
+ const ctx=await setup(),a=await sample(8,A),b=await sample(209,A,'2026-11');
+ const retired={id:'retired',etag:'old',text:'retired',size:7};ctx.graph.files.set('payroll/income/2027.enc',retired);
  const state={attempted:false,uncertain:false,completed:false,lock:'none'};
- await assert.rejects(saveRecordsSkippingDuplicates([a],undefined,state),error=>error.name==='PayrollPartialSuccessError'&&error.stage==='income-sync');
- assert.equal(state.payrollSaved,true);assert.equal(ctx.vault.records().length,1);
- ctx.graph.read=originalRead;await ctx.reopen();assert.equal((await verify(ctx,a)).saved,1);
- assert.equal((await saveRecordsSkippingDuplicates([a])).saved,0);assert.deepEqual((await verify(ctx,a)).incomeUnsyncedYears,[]);
- console.log('PASS Finance read outage does not prevent payroll commit; retry only syncs income');
+ await saveRecordsSkippingDuplicates([a],undefined,state);assert.equal(state.payrollSaved,true);await ctx.reopen();
+ const report=await verify(ctx,a);assert.equal(report.saved,1);assert.equal(report.originalsVerified,1);
+ const n=ctx.graph.writes.length;assert.equal((await saveRecordsSkippingDuplicates([a])).skipped[0].reason,'saved-pdf');assert.equal(ctx.graph.writes.length,n);
+ const wrong=await verify(ctx,{...a,form:{...a.form,targetMonth:'2027-01'}});assert.equal(wrong.saved,0);
+ await saveRecordsSkippingDuplicates([b]);assert.equal(ctx.vault.records().length,2);
+ assert.deepEqual(ctx.graph.files.get('payroll/income/2027.enc'),retired);
+ console.log('PASS P5: authoritative recovery, duplicate retry, wrong period refusal, retired file untouched');
 }
 {
  const ctx=await setup(),a=await sample(9,A);await ctx.vault.writeEmployerDirectory([],[{id:A,name:'Synthetic main',role:'main',current:true},{id:B,name:'Synthetic past',role:'main',current:false}]);await saveRecordsSkippingDuplicates([a]);const old=await getRecordSummary(ctx.vault.records()[0].id);
@@ -162,19 +144,19 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  assert.equal(ctx.vault.records().length,0);
  const writes=ctx.graph.writes.slice(n);
  assert.equal(writes.filter(p=>p.includes('/statements/')).length,2,'one conditional write per affected annual shard');
- assert.equal(writes.filter(p=>p.includes('/income/')).length,1,'one income write per affected payment year');
+ assert.equal(writes.filter(p=>p.includes('/income/')).length,0,'no derived write');
  assert.equal(writes.filter(p=>p.includes('/originals/')).length,0);
  assert.equal([...ctx.graph.files.keys()].filter(p=>p.includes('/originals/')).length,3,'selected originals retained after sync');
  assert.equal(ctx.graph.trashed.length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS deletion batch: preflight all targets, two annual shards, one payment year, selected originals retained');
 }
 {
  const ctx=await setup();await saveRecordsSkippingDuplicates([await sample(29,A)]);await ctx.reopen();
  const prior=ctx.vault.records()[0],path='payroll/statements/2026.enc',before=ctx.graph.files.get(path),write=ctx.graph.write.bind(ctx.graph);
  let reappeared=false;
- ctx.graph.write=async(...args)=>{await write(...args);if(args[0].includes('income')&&!reappeared){reappeared=true;ctx.graph.files.set(path,{...before,etag:'synthetic-reappearance'});}};
- await assert.rejects(deleteRecords([{id:prior.id,signature:recordSignature(prior)}]),e=>e.stage==='income-sync');
+ ctx.graph.write=async(...args)=>{await write(...args);if(args[0].includes('statements')&&!reappeared){reappeared=true;ctx.graph.files.set(path,{...before,etag:'synthetic-reappearance'});}};
+ await assert.rejects(deleteRecords([{id:prior.id,signature:recordSignature(prior)}]),/保存結果|削除|変更/);
  assert.equal(reappeared,true);assert.equal(ctx.graph.trashed.length,0);
  console.log('PASS: shared sync detects reappearing deleted statement without reporting success');
 }
@@ -185,23 +167,18 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  ctx.graph.fault=p=>p.endsWith('/statements/2027.enc');
  await assert.rejects(deleteRecords(targets),/一部確定/);ctx.graph.fault=undefined;await ctx.reopen();
  assert.deepEqual(ctx.vault.records().map(r=>r.id),[targets[1].id]);assert.equal(ctx.graph.trashed.length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),['2027']);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  const n=ctx.graph.writes.length;await assert.rejects(deleteRecords(targets),/変更/);assert.equal(ctx.graph.writes.length,n,'uncertain batch cannot be blindly repeated');
- await ctx.vault.syncIncome();assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
- console.log('PASS deletion batch: interrupted second annual write, no blind replay, explicit Finance recovery');
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
+ console.log('PASS deletion batch: interrupted second annual write, no blind replay, explicit remaining-target recovery');
 }
 {
  const ctx=await setup(),a=await sample(26,A);await saveRecordsSkippingDuplicates([a]);await ctx.reopen();
- const targets=ctx.vault.records().map(r=>({id:r.id,signature:recordSignature(r)}));ctx.graph.fault=p=>p.includes('/income/');
- await assert.rejects(deleteRecords(targets),error=>error.name==='PayrollPartialSuccessError'&&error.stage==='income-sync');
- ctx.graph.fault=undefined;await ctx.reopen();assert.equal(ctx.vault.records().length,0);assert.equal(ctx.graph.trashed.length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),['2027']);
- const report=await ctx.vault.inspectDetachedOriginals();
- await assert.rejects(ctx.vault.trashDetachedOriginal(report,report.originals[0]),/未同期/);assert.equal(ctx.graph.trashed.length,0);
- await ctx.vault.syncIncome();const fresh=await ctx.vault.inspectDetachedOriginals();await ctx.vault.trashDetachedOriginal(fresh,fresh.originals[0]);assert.equal(ctx.graph.trashed.length,1);
- console.log('PASS deletion batch: exact partial success when income publication fails; explicit recovery requires sync');
+ const targets=ctx.vault.records().map(r=>({id:r.id,signature:recordSignature(r)}));
+ await deleteRecords(targets);await ctx.reopen();assert.equal(ctx.vault.records().length,0);assert.equal(ctx.graph.trashed.length,0);
+ const fresh=await ctx.vault.inspectDetachedOriginals();await ctx.vault.trashDetachedOriginal(fresh,fresh.originals[0]);assert.equal(ctx.graph.trashed.length,1);
+ console.log('PASS deletion and explicit detached cleanup do not depend on derived files');
 }
-
 {
  const ctx=await setup();await saveRecordsSkippingDuplicates([await sample(31,A),await sample(32,B)]);await ctx.reopen();
  const targets=ctx.vault.records().map(r=>({id:r.id,signature:recordSignature(r)}));
@@ -218,7 +195,7 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  await assert.rejects(ctx.vault.trashDetachedOriginal(nextReport,nextReport.originals.find(item=>item.id===selected[1].id)),/synthetic trash interruption/);
  assert.equal(ctx.graph.trashed.length,1);assert.ok(ctx.graph.files.has(unrelated));
  ctx.graph.trashFault=undefined;await ctx.reopen();assert.equal(ctx.vault.records().length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  const report=await ctx.vault.inspectDetachedOriginals();assert.equal(report.originals.length,2);
  const remaining=report.originals.find(item=>item.id!==unrelated);assert.ok(remaining);
  await ctx.vault.trashDetachedOriginal(report,remaining);assert.ok(ctx.graph.files.has(unrelated));
@@ -230,7 +207,7 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  const [a,b]=doc.records;const discardedPath=[...ctx.graph.files.keys()].find(p=>p.endsWith(b.originalId+'.enc'));
  Object.assign(b,{originalId:a.originalId,originalMonth:a.originalMonth,pdfSize:a.pdfSize,fileHash:a.fileHash});
  await ctx.graph.write(['payroll','statements'],'2026.enc',await encryptJson('year',doc,ctx.key,ctx.vault.sessionKey().salt),file,30000000);
- await ctx.reopen();await ctx.vault.syncIncome();
+ await ctx.reopen();
  const live=ctx.vault.records().find(r=>r.id===a.id);
  await deleteRecords([{id:live.id,signature:recordSignature(live)}]);await ctx.reopen();
  assert.equal(ctx.vault.records().length,1);assert.equal(ctx.graph.trashed.length,0);assert.ok(ctx.graph.files.has(discardedPath));
@@ -240,12 +217,12 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
 {
  const ctx=await setup();await saveRecordsSkippingDuplicates([await sample(35,A)]);await ctx.reopen();
  const target=ctx.vault.records()[0];const key=[...ctx.graph.files.keys()].find(p=>p.includes('/originals/'));
- ctx.graph.beforeTrash=()=>{const item=ctx.graph.files.get('payroll/income/2027.enc');ctx.graph.files.set('payroll/income/2027.enc',{...item,text:'synthetic damaged income',etag:'changed'});};
+ ctx.graph.beforeTrash=()=>{const path='payroll/statements/2026.enc',item=ctx.graph.files.get(path);ctx.graph.files.set(path,{...item,etag:'changed'});};
  await deleteRecords([{id:target.id,signature:recordSignature(target)}]);
  const detached=await ctx.vault.inspectDetachedOriginals();
  await assert.rejects(ctx.vault.trashDetachedOriginal(detached,detached.originals[0]));
  assert.equal(ctx.graph.trashed.length,0);assert.ok(ctx.graph.files.has(key));
- console.log('PASS original trash: income changes immediately before DELETE block trash');
+ console.log('PASS original trash: annual identity changes immediately before DELETE block trash');
 }
 for(const fault of ['corrupt','missing','unavailable']){
  const ctx=await setup();await saveRecordsSkippingDuplicates([await sample(36,A)]);await ctx.reopen();
@@ -259,7 +236,7 @@ for(const fault of ['corrupt','missing','unavailable']){
  assert.equal(originalReads,0,'normal statement deletion must not fetch original bytes');
  assert.deepEqual(ctx.graph.files.get(key),originalBefore,'normal deletion must not modify originals');
  assert.equal(ctx.graph.trashed.length,0);await ctx.reopen();assert.equal(ctx.vault.records().length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  if(fault==='corrupt'){
   const report=await ctx.vault.inspectDetachedOriginals();
   await assert.rejects(ctx.vault.trashDetachedOriginal(report,report.originals[0]));
@@ -307,7 +284,7 @@ for(const fault of ['corrupt','missing','unavailable']){
  const result=await restoreAdditiveRecords(backup,plan.signature,directory);assert.equal(result.add,2);await ctx.reopen();
  assert.equal(ctx.vault.records().length,3);assert.equal(recordSignature(ctx.vault.records().find(r=>r.id===live.id)),recordSignature(live));
  assert.equal((await ctx.vault.readEmployerDirectory()).find(r=>r.id===A).name,'Synthetic current');
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  const retry=await inspectAdditiveRestore(backup,directory);assert.equal(retry.add,0);assert.equal(retry.samePdf,3);
  const writes=ctx.graph.writes.length;await restoreAdditiveRecords(backup,retry.signature,directory);assert.equal(ctx.graph.writes.length,writes);
  console.log('PASS additive restore: existing metadata, ID, PDF and period conflict; directory merge, readback, no writes on replay');
@@ -319,7 +296,7 @@ for(const fault of ['corrupt','missing','unavailable']){
  ctx.graph.fault=p=>p.includes('/statements/2027.enc');await assert.rejects(restoreAdditiveRecords(backup,plan.signature));ctx.graph.fault=undefined;await ctx.reopen();
  assert.equal(ctx.vault.records().length,1);const n=ctx.graph.writes.length;
  await assert.rejects(inspectAdditiveRestore(backup),/未参照原本|未同期/);assert.equal(ctx.graph.writes.length,n);
- await ctx.vault.syncIncome();const detached=await ctx.vault.inspectDetachedOriginals();assert.equal(detached.originals.length,1);await ctx.vault.trashDetachedOriginal(detached,detached.originals[0]);
+ const detached=await ctx.vault.inspectDetachedOriginals();assert.equal(detached.originals.length,1);await ctx.vault.trashDetachedOriginal(detached,detached.originals[0]);
  const retry=await inspectAdditiveRestore(backup);assert.equal(retry.add,1);assert.equal(retry.samePdf,1);
  await restoreAdditiveRecords(backup,retry.signature);await ctx.reopen();assert.equal(ctx.vault.records().length,2);
  console.log('PASS additive restore: partial annual failure, blocked repeat, manual recovery and safe resume');
@@ -403,7 +380,7 @@ async function replacementFixture(){
  assert.equal(ctx.vault.records()[0].originalId,keep.originalId);assert.equal(ctx.graph.trashed.length,0);
  assert.ok([...ctx.graph.files.keys()].some(p=>p.endsWith(drop.originalId+'.enc')));
  assert.ok((await ctx.vault.inspectDetachedOriginals()).originals.some(r=>r.uuid===drop.originalId));
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS A1: successful exact replacement preserves kept originals, retains excluded originals and verifies Finance');
 }
 {
@@ -424,7 +401,7 @@ async function replacementFixture(){
  assert.equal(ctx.vault.records().find(r=>r.id===234).fileHash,added.fileHash);
  assert.ok([...ctx.graph.files.keys()].some(p=>p.endsWith(drop.originalId+'.enc')));
  assert.ok((await ctx.vault.inspectDetachedOriginals()).originals.some(r=>r.uuid===drop.originalId));
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027','2028'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS A1: whole restore fiscal-year move, new ID, removed ID and both payment years verified');
 }
 {
@@ -445,7 +422,7 @@ async function replacementFixture(){
  const before=ctx.graph.writes.length;
  await updateRecordMetadata(changed,[{id:drop.id,signature:recordSignature(drop)}],recordSignature(keep));
  assert.equal(locks,1,'approved duplicate edit uses one lock');
- assert.equal(ctx.graph.writes.slice(before).filter(p=>p.includes('/income/')).length,1,'only the final projection is published');
+ assert.equal(ctx.graph.writes.slice(before).filter(p=>p.includes('/income/')).length,0,'no derived write');
  await ctx.reopen();
  assert.deepEqual(ctx.vault.records().map(r=>r.id),[keep.id]);assert.equal(ctx.graph.trashed.length,0);assert.ok((await ctx.vault.inspectDetachedOriginals()).originals.some(r=>r.uuid===drop.originalId));
  assert.ok((await ctx.vault.original(ctx.vault.records()[0])).size>0);
@@ -458,7 +435,7 @@ async function replacementFixture(){
  const detached=await ctx.vault.inspectDetachedOriginals();
  await assert.rejects(ctx.vault.trashDetachedOriginal(detached,detached.originals.find(r=>r.uuid===drop.originalId)),/synthetic trash interruption/);
  assert.equal(ctx.vault.records().length,1);assert.ok((await ctx.vault.inspectDetachedOriginals()).originals.some(r=>r.uuid===drop.originalId));
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS A2: replacement partial trash failure preserves detached original, no repeated deletion');
 }
 {
@@ -473,7 +450,7 @@ async function replacementFixture(){
  await assert.rejects(updateRecordMetadata({...changed,employerId:B},[],signature,undefined,'[]'),/勤務先一覧/);assert.equal(ctx.graph.writes.length,before);
  await updateRecordMetadata({...changed,employerId:B},[],signature,undefined,dir);await ctx.reopen();
  const actual=await getRecordSummary(old.id);assert.equal(actual.employerId,B);assert.equal(actual.form.job,'side');assert.equal(actual.pdfSize,old.pdfSize);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS: dashboard directory is a detached view; edit role mismatch and stale directory reject without writes; explicit new role persists with Finance sync');
 }
 
@@ -485,8 +462,8 @@ async function replacementFixture(){
  ctx.vault.save=async(...args)=>{await ctx.vault.writeEmployerDirectory(dir,dir.map(e=>({...e,name:'Synthetic renamed'})));return save(...args);};
  await updateRecordMetadata({...prior,form:{...prior.form,net:'9000'}},[],recordSignature(prior),undefined,JSON.stringify(dir));
  await ctx.reopen();assert.equal((await getRecordSummary(prior.id)).form.net,'9000');
- assert.deepEqual(ctx.graph.writes.slice(before),['payroll/index.enc','payroll/statements/2026.enc','payroll/income/2027.enc']);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.deepEqual(ctx.graph.writes.slice(before),['payroll/index.enc','payroll/statements/2026.enc']);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS: unrelated directory rename does not block an existing monetary edit');
 }
 // Phase 5-B2: actual encrypted annual writes, metadata-only, no original mutations.
@@ -505,11 +482,11 @@ async function assignmentFixture(){
  await assignEmployers(targets,A,signature,plan.signature,()=>true);await ctx.reopen();
  for(const r of ctx.vault.records()){const prior=original.find(x=>x.id===r.id);assert.deepEqual(r,{...prior,employerId:A,revision:(prior.revision??0)+1});}
  assert.equal(ctx.graph.writes.slice(before).filter(x=>x.includes('/statements/')).length,2);
- assert.equal(ctx.graph.writes.slice(before).filter(x=>x.includes('/income/')).length,1);
+ assert.equal(ctx.graph.writes.slice(before).filter(x=>x.includes('/income/')).length,0);
  assert.ok(!ctx.graph.writes.slice(before).some(x=>x.includes('/originals/')));assert.equal(ctx.graph.trashed.length,0);
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  await assert.rejects(inspectEmployerAssignment(targets,A,signature,()=>true),/変更/);
- console.log('PASS B2: three metadata-only assignments across two fiscal years, one Finance payment-year write, originals and amounts unchanged');
+ console.log('PASS B2: three metadata-only assignments across two fiscal years, no derived writes, originals and amounts unchanged');
 }
 {
  const {ctx,targets,signature}=await assignmentFixture();const plan=await inspectEmployerAssignment(targets,A,signature,()=>true);
@@ -540,7 +517,7 @@ async function assignmentFixture(){
  const nextTargets=remaining.map(r=>({id:r.id,signature:recordSignature(r)}));const next=await inspectEmployerAssignment(nextTargets,A,signature,()=>true);
  // Stale derived income must not block remaining assignments.
  await assignEmployers(nextTargets,A,signature,next.signature,()=>true);await ctx.reopen();assert.ok(ctx.vault.records().every(r=>r.employerId===A));assert.equal(ctx.graph.trashed.length,0);
- console.log('PASS B2: partial annual failure, no blind replay, remaining assignments repair affected income');
+ console.log('PASS B2: partial annual failure, no blind replay, remaining assignments preserve confirmed records');
 }
 {
  const ctx=await setup(),dir=[{id:A,name:'Synthetic main',role:'main',current:true}];
@@ -563,32 +540,15 @@ async function assignmentFixture(){
  assert.equal(ctx.vault.records().length,22);
  for(const r of ctx.vault.records()){const prior=original.find(x=>x.id===r.id);assert.deepEqual(r,{...prior,employerId:A,revision:(prior.revision??0)+1});}
  assert.ok(!ctx.graph.writes.slice(before).some(x=>x.includes('/originals/')));
- assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2024','2025'])),[]);
+ assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  console.log('PASS: 22 employer assignments with stale derived income, unchanged PDFs and amounts');
 }
 {
  const {ctx,targets,signature}=await assignmentFixture(),plan=await inspectEmployerAssignment(targets,A,signature,()=>true);
- // A single payment year must also check the identity of its verified income
- // file. A bypassing client changes it during the final metadata sweep.
- const metadata=ctx.graph.metadata.bind(ctx.graph);let changed=false;
- ctx.graph.metadata=async(parts,name)=>{
-  if(parts.includes('income')&&!changed){
-   changed=true;const path=ctx.graph.path(parts,name),old=ctx.graph.files.get(path);
-   const text=await encryptJson('income',{format:'payroll-income-v1',year:name.slice(0,-4),records:[]},ctx.key,ctx.vault.sessionKey().salt);
-   ctx.graph.files.set(path,{...old,text,size:enc.encode(text).length,etag:'synthetic-race'});
-  }
-  return metadata(parts,name);
- };
- await assignEmployers(targets,A,signature,plan.signature,()=>true);
- assert.equal(changed,true);assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
- console.log('PASS: shared final verification detects single-year income replacement and repairs projection');
-}
-{
- const {ctx,targets,signature}=await assignmentFixture(),plan=await inspectEmployerAssignment(targets,A,signature,()=>true);
- ctx.graph.fault=p=>p.includes('/income/');
- await assert.rejects(assignEmployers(targets,A,signature,plan.signature,()=>true),e=>e.stage==='income-sync');
- ctx.graph.fault=undefined;await ctx.reopen();assert.ok(ctx.vault.records().every(r=>r.employerId===A));
- console.log('PASS: Finance failure after employer assignment is a partial success');
+ const retired={id:'retired',etag:'retired',text:'retired',size:7};ctx.graph.files.set('payroll/income/2027.enc',retired);
+ await assignEmployers(targets,A,signature,plan.signature,()=>true);await ctx.reopen();assert.ok(ctx.vault.records().every(r=>r.employerId===A));
+ assert.deepEqual(ctx.graph.files.get('payroll/income/2027.enc'),retired);
+ console.log('PASS: employer assignment ignores retired income');
 }
 
 {
@@ -613,7 +573,7 @@ async function assignmentFixture(){
  const rec=await sample(804,A,'2026-05');rec.form.paymentDate='2026-05-27';
  assert.equal((await saveRecordsSkippingDuplicates([rec])).saved,1);
  assert.equal(ctx.vault.records().length,4);
- assert.equal(counts.write,3);
+ assert.equal(counts.write,2);
  assert.ok(counts.refresh<=8,'ordinary upload must not repeat consecutive full-year checks');
  assert.ok(counts.read<=26,'unchanged annual bodies must not be downloaded again');
  assert.ok(counts.listFolder<=24,'one redundant inventory request was removed');
@@ -642,7 +602,7 @@ for(const conflict of [false,true]){
   assert.equal((await saveRecordsSkippingDuplicates([next])).saved,1);
   await ctx.reopen();assert.equal(ctx.vault.records().length,2);
   assert.equal(ctx.vault.records().find(r=>r.form.targetMonth==='2026-04').form.gross,'12000','unrelated edit survives merge');
-  assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2026'])),[]);
+  assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  }
  console.log('PASS Phase 3: locked preflight '+(conflict?'rejects related changes':'adopts unrelated changes'));
 }
@@ -767,7 +727,7 @@ for(const conflict of [false,true]){
 // Join the real Graph lock/request state machine to the encrypted in-memory
 // vault fixture. Fail after verified payroll writes, or before verification.
 for(const operation of ['edit','move','remove','batch']){
- for(const fault of ['finance-read','finance-write-unknown','annual-readback',...(['move','batch'].includes(operation)?['later-annual']:[])]){
+ for(const fault of ['annual-readback',...(['move','batch'].includes(operation)?['later-annual']:[])]){
   const ctx=await setup();
   await saveRecordsSkippingDuplicates([await sample(701,A,'2026-11'),await sample(702,A,'2025-12')]);
   await ctx.reopen();
@@ -784,10 +744,6 @@ for(const operation of ['edit','move','remove','batch']){
     lock=null;return new Response(null,{status:204});
    }
    assert.equal(init.method,'POST');assert.ok(lock);
-   if(path.endsWith('/synthetic-income')){
-    financeWrites++;
-    if(fault==='finance-write-unknown'&&!failed){failed=true;throw Error('synthetic lost income write response');}
-   }
    return Response.json({});
   });
   real.root=async()=> 'synthetic-root';
@@ -802,12 +758,12 @@ for(const operation of ['edit','move','remove','batch']){
     if(fault==='later-annual'&&annualWrites>0&&(operation==='batch'||name===target.form.targetMonth.slice(0,4)+'.enc')){failed=true;throw Error('synthetic later annual write unavailable');}
     annualWrites++;
    }
-   await real.request(parts.includes('income')?'/synthetic-income':'/synthetic-annual',{method:'POST'});
+   await real.request('/synthetic-annual',{method:'POST'});
    await write(parts,name,...args);
    if(parts.includes('statements'))annualWritten=true;
   };
   g.read=async(parts,name)=>{
-   if(!failed&&annualWritten&&((fault==='finance-read'&&parts.includes('income'))||(fault==='annual-readback'&&parts.includes('statements')))){
+   if(!failed&&annualWritten&&(fault==='annual-readback'&&parts.includes('statements'))){
     failed=true;throw Error('synthetic read unavailable');
    }
    return read(parts,name);
@@ -816,24 +772,11 @@ for(const operation of ['edit','move','remove','batch']){
    operation==='remove'?ctx.vault.remove(target.id,x=>recordSignature(x)===recordSignature(target)):
    updateRecordMetadata({...target,form:{...target.form,gross:'12000',net:'12000',...(operation==='move'?{targetMonth:'2028-04'}:{})}},[],recordSignature(target));
   await assert.rejects(execute(),error=>{
-   assert.equal(/ロックが残っている可能性/.test(error.message),fault!=='finance-read');
-   if(fault.startsWith('finance-'))assert.match(error.message,/Finance連携/);
+   assert.equal(/ロックが残っている可能性/.test(error.message),true);
    return true;
   });
-  assert.ok(failed);assert.equal(Boolean(lock),fault!=='finance-read');
+  assert.ok(failed);assert.equal(Boolean(lock),true);
   assert.equal([...g.files.keys()].filter(p=>p.includes('/originals/')).length,2);
-  if(fault==='finance-read'){
-   assert.equal(financeWrites,0);
-   assert.ok(verifiedCheckpoint>0,'verified payroll must publish a safe interruption checkpoint before Finance');
-   await ctx.reopen();
-   const live=ctx.vault.records();
-   if(operation==='edit'||operation==='move'){
-    assert.equal(live.find(r=>r.id===target.id).form.net,'12000');
-    if(operation==='move')assert.equal(live.find(r=>r.id===target.id).form.targetMonth,'2028-04');
-   }else assert.equal(live.length,operation==='batch'?0:1);
-   await ctx.vault.syncIncome(new Set(['2027']));assert.equal(lock,null);
-   assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
-  }
  }
  console.log('PASS verified payroll lock release and uncertain write protection: '+operation);
 }
@@ -911,7 +854,7 @@ for(const fault of ['reject-after','reject-first','lost-reply','readback-429','m
   assert.equal(retryState.completed,true);assert.equal(retryState.lock,'released');assert.equal(lock,null);
   assert.equal(originals().length,2);assert.equal(g.files.get(preserved).text,ciphertext);
   assert.equal(g.writes.filter(p=>p===preserved).length,1);
-  assert.equal(ctx.vault.records().length,2);assert.deepEqual(await ctx.vault.inspectIncomeConsistency(new Set(['2027'])),[]);
+  assert.equal(ctx.vault.records().length,2);assert.ok(!ctx.graph.writes.some(p=>p.includes('/income/')));
  }else assert.equal(state.lock,'held');
  console.log('PASS partial-original write boundary: '+fault);
 }
@@ -944,39 +887,21 @@ for(const mode of ['new','conflict','directory']){
  console.log('PASS R14: locked authoritative inventory with provisional baseline: '+mode);
 }
 
-// R15: shared final baseline must occur after Finance read, before any derived write.
-for(const mode of ['normal','foreign-race','income-unavailable']){
+// R15: final source verification rejects changes before claiming success.
+for(const mode of ['normal','foreign-race','inventory-unavailable']){
  const ctx=await setup(),a=await sample(1501,A,'2026-10'),b=await sample(1502,A,'2026-11');
  await saveRecordsSkippingDuplicates([a]);await ctx.reopen();
  const baseline=ctx.vault.records();ctx.vault.previewUploadBaseline=()=>baseline;
- const g=ctx.graph,read=g.read.bind(g),refresh=ctx.vault.refresh.bind(ctx.vault),write=g.write.bind(g);
- const events=[];let committed=false,changed=false;
- ctx.vault.refresh=async(...args)=>{const result=await refresh(...args);if(committed)events.push('source');return result;};
- g.write=async(parts,name,...args)=>{if(parts.includes('income'))events.push('income-write');await write(parts,name,...args);if(parts.includes('statements'))committed=true;};
- g.read=async(parts,name,...args)=>{
-  if(committed&&parts.includes('income')&&!changed){changed=true;events.push('income-read');
-   if(mode==='income-unavailable')throw new Error('synthetic income unavailable');
-   if(mode==='foreign-race'){
-    const p='payroll/statements/2026.enc',f=g.files.get(p),doc=await decryptJson('year',f.text,ctx.key);
-    doc.records.find(r=>r.id===baseline[0].id).revision++;
-    const text=await encryptJson('year',doc,ctx.key,ctx.vault.sessionKey().salt);g.files.set(p,{...f,text,etag:'synthetic-r15-change',size:enc.encode(text).length});
-   }
-  }
-  return read(parts,name,...args);
+ const g=ctx.graph,meta=g.metadata.bind(g),write=g.write.bind(g);let committed=false,changed=false;
+ g.write=async(parts,name,...args)=>{await write(parts,name,...args);if(parts.includes('statements'))committed=true;};
+ g.metadata=async(parts,name)=>{
+  if(committed&&!changed&&parts.includes('statements')){changed=true;if(mode==='inventory-unavailable')throw Error('synthetic inventory unavailable');
+   if(mode==='foreign-race'){const p='payroll/statements/2026.enc',f=g.files.get(p),doc=await decryptJson('year',f.text,ctx.key);doc.records.find(r=>r.id===baseline[0].id).revision++;const text=await encryptJson('year',doc,ctx.key,ctx.vault.sessionKey().salt);g.files.set(p,{...f,text,etag:'synthetic-r15-change',size:enc.encode(text).length});}}
+  return meta(parts,name);
  };
- const state={attempted:false,uncertain:false,completed:false,lock:'none'};
- const run=()=>saveRecordsSkippingDuplicates([b],undefined,state);
- if(mode==='normal'){
-  assert.equal((await run()).saved,1);assert.equal(state.payrollSaved,true);
-  assert.deepEqual(events,['income-read','source','income-write','source']);
- }else if(mode==='foreign-race'){
-  await assert.rejects(run(),/明細または認証状態が変更/);assert.notEqual(state.payrollSaved,true);
-  assert.ok(!events.includes('income-write'));assert.deepEqual(events,['income-read','source']);
- }else{
-  await assert.rejects(run(),error=>error.name==='PayrollPartialSuccessError'&&error.stage==='income-sync');
-  assert.equal(state.payrollSaved,true);assert.deepEqual(events,['income-read','source']);
- }
- console.log('PASS R15 shared final upload boundary: '+mode);
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};const run=()=>saveRecordsSkippingDuplicates([b],undefined,state);
+ if(mode==='normal'){assert.equal((await run()).saved,1);assert.equal(state.payrollSaved,true);}else{await assert.rejects(run());assert.notEqual(state.payrollSaved,true);}
+ assert.equal(changed,true);console.log('PASS R15 authoritative upload boundary: '+mode);
 }
 // Approved duplicate changes after the edited year write must not be deleted or published.
 {
@@ -1002,23 +927,54 @@ for(const mode of ['normal','foreign-race','income-unavailable']){
  assert.equal(ctx.vault.records().find(r=>r.id===keep.id).revision,keep.revision+1);
  console.log('PASS R15 changed duplicate approval preserves changed target, no intermediate Finance publication');
 }
-// R15: final metadata sweep can overlap independent payment years, but all
-// in-flight probes must settle before the lock can be released on failure.
-for(const fail of [false,true]){
- const ctx=await setup(),a=await sample(1511,A,'2026-10'),b=await sample(1512,B,'2027-04');
- a.form.paymentDate='2026-11-27';b.form.paymentDate='2027-05-27';
- await saveRecordsSkippingDuplicates([a,b]);await ctx.reopen();
- const g=ctx.graph,meta=g.metadata.bind(g);let active=0,maxActive=0,probes=0,drained=0;
- g.metadata=async(parts,name,...args)=>{
-  if(!parts.includes('income'))return meta(parts,name,...args);
-  // No changes to the source, so income-verify itself may probe sequentially.
-  // The later final sweep is where two independent reads must overlap.
-  const n=++probes;active++;maxActive=Math.max(maxActive,active);
-  try{await new Promise(r=>setTimeout(r,n===3?1:10));if(fail&&n===3)throw Error('synthetic final sweep failure');return await meta(parts,name,...args);}
-  finally{active--;drained++;}
- };
- const run=()=>ctx.vault.syncIncome(new Set(['2026','2027']));
- if(fail)await assert.rejects(run(),/synthetic final sweep failure/);else await run();
- assert.equal(active,0);assert.equal(probes,4);assert.equal(drained,4);assert.equal(maxActive,2);
- console.log('PASS R15 final multi-year income sweep: '+(fail?'failure drained':'parallel'));
+// 8C: encrypted, version-bound original lookup evidence survives deletion,
+// never replaces a matching original's authentication, and costs no extra write.
+{
+ const ctx=await setup(),a=await sample(960,A,'2026-05'),b=await sample(961,A,'2026-05'),c=await sample(962,A,'2026-05');
+ const state=()=>({attempted:false,uncertain:false,completed:false,lock:'none'});
+ const save=record=>saveRecordsSkippingDuplicates([record],undefined,state());
+ const yearPath='payroll/statements/2026.enc';
+ const annual=()=>decryptJson('year',ctx.graph.files.get(yearPath).text,ctx.key);
+ const del=async()=>{const r=ctx.vault.records()[0];await deleteRecords([{id:r.id,signature:recordSignature(r)}]);await ctx.reopen();return r;};
+ await save(a);const first=ctx.vault.records()[0],path=`payroll/originals/2026/05/${first.originalId}.enc`;
+ const stored=ctx.graph.files.get(path),hints=(await annual()).originalHints;
+ assert.deepEqual(hints,[{generation:'',month:'2026-05',uuid:first.originalId,fileHash:a.fileHash,id:stored.id,etag:stored.etag,size:stored.size}]);
+ await del();assert.deepEqual((await annual()).originalHints,hints,'deletion retains encrypted lookup evidence in the same annual write');
+ const reads=[],lists=[],realRead=ctx.graph.read.bind(ctx.graph),realList=ctx.graph.listFolder.bind(ctx.graph);
+ ctx.graph.read=async(parts,name,...args)=>{reads.push([...parts,name].join('/'));return realRead(parts,name,...args);};
+ ctx.graph.listFolder=async(parts,...args)=>{lists.push(parts.join('/'));return realList(parts,...args);};
+ reads.length=lists.length=0;await save(b);
+ assert.equal(reads.filter(p=>p===path).length,0,'exact known non-matching version is not downloaded');
+ assert.equal(lists.filter(p=>p==='payroll/originals/2026/05').length,1,'no redundant inventory when every candidate was classified without reads');
+ const second=await del(),secondPath=`payroll/originals/2026/05/${second.originalId}.enc`;
+ reads.length=lists.length=0;const writes=ctx.graph.writes.filter(p=>p.includes('/originals/')).length;
+ await save(a);assert.equal(ctx.vault.records()[0].originalId,first.originalId);
+ assert.ok(reads.includes(path),'matching original still authenticated');assert.ok(!reads.includes(secondPath),'known unrelated original not downloaded');
+ assert.equal(ctx.graph.writes.filter(p=>p.includes('/originals/')).length,writes,'no duplicate original upload');
+ await del();
+ // A different version of a known UUID may contain the selected PDF. It must
+ // be treated as unknown even when its old digest was a non-match.
+ const replacement=await encryptBytes('original',new Uint8Array(await c.pdf.arrayBuffer()),ctx.key);
+ ctx.graph.files.set(path,{...ctx.graph.files.get(path),etag:'changed-original-8c',size:enc.encode(replacement).length,text:replacement});
+ reads.length=lists.length=0;await save(c);
+ assert.ok(reads.includes(path));assert.equal(ctx.vault.records()[0].originalId,first.originalId);assert.equal(ctx.graph.writes.filter(p=>p.includes('/originals/')).length,writes);
+ await del();
+ const inventory=await ctx.vault.inspectDetachedOriginals();reads.length=0;
+ await ctx.vault.inspectDetachedUploadMatches(inventory,[uploadRecoveryAttempt(c)]);
+ assert.ok(reads.includes(path)&&reads.includes(secondPath),'explicit recovery does not skip classified originals');
+ console.log('PASS 8C: encrypted hint persistence, no unrelated download/second list, verified reuse, changed version and strict recovery');
+}
+{
+ const ctx=await setup(),a=await sample(963,A,'2026-05'),b=await sample(964,A,'2026-05'),c=await sample(965,A,'2026-05');
+ const state=()=>({attempted:false,uncertain:false,completed:false,lock:'none'});
+ const save=record=>saveRecordsSkippingDuplicates([record],undefined,state());
+ ctx.graph.fault=p=>p.includes('/statements/');await assert.rejects(save(a));ctx.graph.fault=undefined;await ctx.reopen();
+ const [orphan]=[...ctx.graph.files.keys()].filter(p=>p.includes('/originals/'));assert.ok(orphan);
+ const read=ctx.graph.read.bind(ctx.graph),reads=[];ctx.graph.read=async(parts,name,...args)=>{reads.push([...parts,name].join('/'));return read(parts,name,...args);};
+ await save(b);assert.ok(reads.includes(orphan),'unknown interrupted upload must be authenticated');
+ const doc=await decryptJson('year',ctx.graph.files.get('payroll/statements/2026.enc').text,ctx.key);
+ assert.ok(doc.originalHints.some(h=>h.fileHash===a.fileHash&&h.id===orphan),'successful save learns exact version of legacy/interrupted original');
+ const r=ctx.vault.records()[0];await deleteRecords([{id:r.id,signature:recordSignature(r)}]);await ctx.reopen();
+ reads.length=0;await save(c);assert.ok(!reads.includes(orphan),'known exact version is classified on next ordinary upload');
+ console.log('PASS 8C: interrupted upload without hint is scanned and learned, later save avoids redundant reads');
 }

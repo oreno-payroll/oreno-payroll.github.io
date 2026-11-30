@@ -9,21 +9,21 @@ import {isValidPayrollZeroResolution} from '../storage/payrollZeroResolution';
 import {validEmployerId} from '../storage/employerIdentity';
 import {validateEmployerDirectory,employerDirectorySignature,employerAssignmentSignature,mergeEmployerDirectories,type EmployerEntry} from '../storage/employerDirectory';
 import {rememberNavigationSnapshot,restoredNavigationSnapshot,clearNavigationSnapshot,invalidateNavigationSnapshot,SNAPSHOT_TTL_MS,mutationEpoch} from './snapshot';
-import {toPublicIncomeRecord,type PublicIncomeRecord} from './income';
 import {MAX_RECORDS,MAX_TOTAL_PDF_BYTES} from '../storage/storageLimits';
 import {PayrollPartialSuccessError} from '../storage/operationError';
-import {beginPerfOperation} from './perf';
 import type {PayrollSaveProgress,PayrollSavePhase} from '../ui/operationFeedback';
 
 export interface CloudRecord extends SavedPayrollSummary {
   originalId: string;
   originalMonth: string;
 }
-export interface AnnualDocument { format:'payroll-annual-v1'; records:CloudRecord[]; deleted:number[] }
-interface Index {format:'payroll-index-v1'; years:string[]; incomeYears:string[]; employers?:EmployerEntry[]; originalTrashHistory?:OriginalTrashEvidence[]; generation?:string; rotation?:{id:string;startedAt:number}}
-type IncomeRecord = PublicIncomeRecord;
+/** Optional, encrypted lookup evidence; never a source of salary records or a
+ * substitute for reading a matching original. Legacy clients may drop it. */
+interface OriginalHint extends DetachedOriginal {generation:string;fileHash:string}
+export interface AnnualDocument { format:'payroll-annual-v1'; records:CloudRecord[]; deleted:number[]; originalHints?:OriginalHint[] }
+interface Index {format:'payroll-index-v2'; years:string[]; employers?:EmployerEntry[]; originalTrashHistory?:OriginalTrashEvidence[]; generation?:string; rotation?:{id:string;startedAt:number}}
+type IndexObservation={index:Index;file:VerifiedFileVersion};
 type ApprovedDeletion={id:number;matches:(current:CloudRecord)=>boolean};
-interface IncomeDocument {format:'payroll-income-v1';year:string;records:IncomeRecord[]}
 export interface OrphanAnnualYear {year:string;etag:string;records:number}
 /** Exact old encrypted copy observed before a confirmed current-original trash.
  * The index is encrypted; no filename, payroll amount or PDF plaintext is stored. */
@@ -52,8 +52,38 @@ export interface DetachedOriginalReport {
   years:Array<{year:string;etag:string}>;
   originals:DetachedOriginal[];
 }
+const MAX_ORIGINAL_HINTS=512;
+const originalHintIdentity=(generation:string,item:DetachedOriginal):string=>JSON.stringify([generation,item.month,item.uuid,item.id,item.etag,item.size]);
+function validOriginalHint(value:unknown):value is OriginalHint {
+ if(!value||typeof value!=='object')return false;
+ const h=value as OriginalHint;
+ return typeof h.generation==='string'&&(h.generation===''||/^[0-9a-f-]{36}$/i.test(h.generation))&&
+  typeof h.month==='string'&&/^(19|20|21)\d{2}-(0[1-9]|1[0-2])$/.test(h.month)&&typeof h.uuid==='string'&&/^[0-9a-f-]{36}$/i.test(h.uuid)&&
+  typeof h.id==='string'&&h.id.length>0&&h.id.length<=1024&&typeof h.etag==='string'&&h.etag.length>0&&h.etag.length<=1024&&
+  Number.isSafeInteger(h.size)&&h.size>0&&h.size<=100_000_000&&typeof h.fileHash==='string'&&/^[a-f0-9]{64}$/.test(h.fileHash)&&
+  Object.keys(h).sort().join(',')==='etag,fileHash,generation,id,month,size,uuid';
+}
+// Bad or missing advisory evidence falls back to the existing authenticated
+// scan, rather than making otherwise valid payroll records unreadable.
+function originalHints(value:unknown):OriginalHint[]{
+ return Array.isArray(value)&&value.length<=MAX_ORIGINAL_HINTS&&value.every(validOriginalHint)?value:[];
+}
+function mergeOriginalHints(...groups:readonly OriginalHint[][]):OriginalHint[]{
+ const known=new Map<string,OriginalHint>(),conflicts=new Set<string>();
+ for(const group of groups)for(const hint of group){
+  const identity=originalHintIdentity(hint.generation,hint),prior=known.get(identity);
+  if(prior&&prior.fileHash!==hint.fileHash)conflicts.add(identity);
+  known.delete(identity);known.set(identity,hint);
+ }
+ return [...known].filter(([identity])=>!conflicts.has(identity)).map(([,hint])=>hint).slice(-MAX_ORIGINAL_HINTS);
+}
+function originalHint(generation:string,month:string,uuid:string,fileHash:string,file:VerifiedFileVersion|void):OriginalHint|undefined{
+ if(!file)return undefined;
+ const hint={generation,month,uuid,fileHash,id:file.id,etag:file.etag,size:file.size};
+ return validOriginalHint(hint)?hint:undefined;
+}
 const emptyDoc=():AnnualDocument=>({format:'payroll-annual-v1',records:[],deleted:[]});
-const emptyIndex=():Index=>({format:'payroll-index-v1',years:[],incomeYears:[]});
+const emptyIndex=():Index=>({format:'payroll-index-v2',years:[]});
 const copy=<T>(v:T):T=>structuredClone(v);
 const same=(a:unknown,b:unknown):boolean=>JSON.stringify(a)===JSON.stringify(b);
 /** Canonical JSON comparison for authenticated readback. Optional undefined fields
@@ -65,7 +95,7 @@ function canonicalJson(value:unknown):string {
  });
 }
 function annualReadbackSignature(doc:AnnualDocument):string {
- return canonicalJson({format:doc.format,records:[...doc.records].sort((a,b)=>a.id-b.id),deleted:[...doc.deleted].sort((a,b)=>a-b)});
+ return canonicalJson({format:doc.format,records:[...doc.records].sort((a,b)=>a.id-b.id),deleted:[...doc.deleted].sort((a,b)=>a-b),...(doc.originalHints!==undefined?{originalHints:doc.originalHints}:{})});
 }
 const MAX_INDEX=1_000_000,MAX_YEAR=30_000_000,MAX_ORIGINAL=100_000_000;
 const shardYear=(r:{form:Record<string,string>}):string=>{
@@ -75,10 +105,10 @@ const shardYear=(r:{form:Record<string,string>}):string=>{
  if(fiscal===null)throw new Error('給与の年度が不正です。');
  return String(fiscal);
 };
-const incomeYear=(r:{form:Record<string,string>}):string=>{
+const validatePaymentDate=(r:{form:Record<string,string>}):void=>{
  const v=r.form.paymentDate??'';
  if(!/^(19|20|21)\d{2}-\d{2}-\d{2}$/.test(v))throw new Error('支給日が不正です。');
- return v.slice(0,4);
+ return;
 };
 const idOkay=(id:number):boolean=>Number.isSafeInteger(id)&&id>0;
 function validateDoc(value:AnnualDocument,expectedYear?:string):AnnualDocument {
@@ -111,7 +141,12 @@ function validateDoc(value:AnnualDocument,expectedYear?:string):AnnualDocument {
  return value;
 }
 function validateIndex(value:Index):Index {
- if(!value||value.format!=='payroll-index-v1'||!Array.isArray(value.years)||!Array.isArray(value.incomeYears)||value.years.length>300||value.incomeYears.length>300||![...value.years,...value.incomeYears].every(v=>typeof v==='string'&&/^(19|20|21)\d{2}$/.test(v)))throw new Error('Payroll索引の形式が不正です。');
+ if((value as {format?:string}|null)?.format==='payroll-index-v1')throw new Error('旧形式の保管庫です。直接参照へ切り替え済みの保管庫を使用してください。');
+ if(!value||value.format!=='payroll-index-v2'||!Array.isArray(value.years)||value.years.length>300||!value.years.every(v=>typeof v==='string'&&/^(19|20|21)\d{2}$/.test(v)))throw new Error('Payroll索引の形式が不正です。');
+ // The cutover release wrote an empty legacy field. Accept it, but never write it again.
+ const {incomeYears,...normalized}=value as Index&{incomeYears?:unknown};
+ if(incomeYears!==undefined&&(!Array.isArray(incomeYears)||incomeYears.length!==0))throw new Error('Payroll索引の形式が不正です。');
+ value=normalized;
  if(value.generation!==undefined&&!/^[0-9a-f-]{36}$/i.test(value.generation))throw new Error('保存世代が不正です。');
  if(value.rotation!==undefined&&(!/^[0-9a-f-]{36}$/i.test(value.rotation?.id??'')||!Number.isFinite(value.rotation?.startedAt)))throw new Error('保管庫の変更処理情報が不正です。');
  if(value.employers!==undefined)validateEmployerDirectory(value.employers);
@@ -151,7 +186,8 @@ export function mergeAnnual(base:AnnualDocument,local:AnnualDocument,remote:Annu
   deleted.delete(id);
   result.push(selected as CloudRecord);
  }
- return validateDoc({format:'payroll-annual-v1',records:result,deleted:[...deleted]});
+ const hints=mergeOriginalHints(originalHints(remote.originalHints),originalHints(local.originalHints));
+ return validateDoc({format:'payroll-annual-v1',records:result,deleted:[...deleted],...(hints.length?{originalHints:hints}:{})});
 }
 
 /** 本当に0バイトの索引だけを対話的に退避するための専用エラー。 */
@@ -181,7 +217,11 @@ export class PayrollVault {
  private shardSalt='';
  private shardGeneration:string|undefined;
  // One-use evidence of authenticated, byte-identical selected Blob; no retained ciphertext.
- private detachedProofs=new WeakMap<DetachedUploadMatch,{key:CryptoKey;salt:string;generation:string;indexEtag:string;original:DetachedOriginal;hash:string;selected:Blob}>();
+ // Only this exact scan result can carry freshly authenticated lookup hints into
+ // the same locked save. No bytes, persistent browser cache, or extra write.
+ private detachedInspectionHints=new WeakMap<readonly DetachedUploadMatch[],{key:CryptoKey;salt:string;generation:string;indexEtag:string;hints:OriginalHint[];inventory:DetachedOriginalReport;noOriginalReads:boolean}>();
+ private lockedDetachedInventories=new WeakSet<DetachedOriginalReport>();
+ private detachedProofs=new WeakMap<DetachedUploadMatch,{key:CryptoKey;salt:string;generation:string;indexEtag:string;original:DetachedOriginal;hash:string;selected:Blob;knownVersion:boolean}>();
  // Digest-only legacy evidence, revalidated against live original metadata.
  private legacyDigests=new Map<string,{key:CryptoKey;salt:string;generation:string;file:VerifiedFileVersion;pdfSize:number;digest:string}>();
  private pdfDrafts=new WeakMap<Blob,{id:string;month:string;encrypted:string}>();
@@ -198,9 +238,10 @@ export class PayrollVault {
  setNavigationScope(scope:string):void {this.snapshotScope=scope;}
  isShowingSnapshot():boolean{return this.reusedSnapshot;}
  /** Display-only cache; rejected if the index, year list or record schema differs. */
- async resumeFromSnapshot(key:CryptoKey,salt:string):Promise<boolean> {
+ async resumeFromSnapshot(key:CryptoKey,salt:string,requireLiveIndex=false):Promise<boolean> {
   if(!this.snapshotScope)return false;
-  const epoch=mutationEpoch();
+  const epoch=mutationEpoch(),live=requireLiveIndex?this.verifiedIndex:null;
+  if(requireLiveIndex&&(!live||live.key!==key||live.salt!==salt||this.key!==key||this.salt!==salt||this.firstReadEpoch!==epoch||Date.now()>=this.firstDashboardIndexUntil||this.reusedSnapshot))return false;
   const cached=await restoredNavigationSnapshot(this.snapshotScope,salt,key);
   if(epoch!==mutationEpoch())return false;
   if(!cached?.data||typeof cached.data!=='object')return false;
@@ -214,15 +255,23 @@ export class PayrollVault {
     docs.set(row[0],validateDoc(row[1],row[0]));
    }
    if(docs.size!==index.years.length)return false;
-   this.legacyDigests.clear();this.verifiedIndex=null;this.key=key;this.salt=salt;this.index=index;this.shards=docs;
    // Authenticated navigation data is only a candidate: readIndex must still
    // compare a fresh remote ID, ETag and size before accepting the same index.
    const proof=(value as {indexVersion?:unknown}).indexVersion;
+   let version:VerifiedFileVersion|undefined;
    if(proof&&typeof proof==='object'&&!Array.isArray(proof)){
     const v=proof as Partial<VerifiedFileVersion>;
     if(typeof v.id==='string'&&v.id.length>0&&v.id.length<=512&&typeof v.etag==='string'&&v.etag.length>0&&v.etag.length<=512&&Number.isSafeInteger(v.size)&&v.size!>0&&v.size!<=MAX_INDEX)
-     this.verifiedIndex={key,salt,file:{id:v.id,etag:v.etag,size:v.size},index:copy(index)};
+     version={id:v.id,etag:v.etag,size:v.size};
    }
+   // Persistent-key fallback still decrypts the current remote root first.
+   // Only the exact same authenticated root can authorize this display cache.
+   // A failed cache match leaves the live unlock observation untouched.
+   if(requireLiveIndex&&(!live||this.verifiedIndex!==live||this.key!==key||this.salt!==salt||
+      this.firstReadEpoch!==epoch||Date.now()>=this.firstDashboardIndexUntil||!version||
+      version.id!==live.file.id||version.etag!==live.file.etag||version.size!==live.file.size||!same(index,live.index)))return false;
+   this.legacyDigests.clear();this.verifiedIndex=live??(version?{key,salt,file:version,index:copy(index)}:null);
+   this.key=key;this.salt=salt;this.index=index;this.shards=docs;
    // This metadata is inside the authenticated, encrypted, account-scoped
    // navigation snapshot. NEVER trust it without a NEW remote index and
    // ETag inventory check before using it for an edit or a PDF download.
@@ -257,7 +306,7 @@ export class PayrollVault {
  private ensureRotationAllowed(index:Index):void{if(index.rotation?.id && index.rotation.id!==this.rotationId)throw new InterruptedRotationError();}
  constructor(readonly graph:PayrollGraph){}
  isUnlocked():boolean{return this.key!==null;}
- lock():void{this.legacyDigests.clear();this.detachedProofs=new WeakMap();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;this.reusedSnapshot=false;this.snapshotDeadline=0;clearNavigationSnapshot();}
+ lock():void{this.legacyDigests.clear();this.detachedProofs=new WeakMap();this.detachedInspectionHints=new WeakMap();this.lockedDetachedInventories=new WeakSet();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;this.reusedSnapshot=false;this.snapshotDeadline=0;clearNavigationSnapshot();}
  private unlocked():CryptoKey{if(!this.key)throw new Error('OneDriveの給与保管庫を解除してください。');return this.key;}
  async unlock(passphrase:string, createIfMissing=false):Promise<boolean> {
   const initialEpoch=this.snapshotScope?mutationEpoch():'';
@@ -329,6 +378,10 @@ export class PayrollVault {
   if(index.rotation)throw new Error('暗号鍵の変更中は年末調整の操作を中断してください。');
   return {path:this.pathFor(index,'year-end-assist'),key:this.unlocked(),salt:this.salt,graph:this.graph};
  }
+ /** Read-only access hint; callers must validate live root before consuming any result. */
+ previewYearEndAccess():{path:string[];key:CryptoKey;salt:string;graph:PayrollGraph}|null {
+  return this.hasNavigationPreview()?{path:this.pathFor(this.index,'year-end-assist'),key:this.unlocked(),salt:this.salt,graph:this.graph}:null;
+ }
  /** Display-only preview from an already authenticated dashboard navigation
   * snapshot. No write permission and no claim of current remote generation. */
  async previewPeopleNavigation():Promise<unknown>{
@@ -344,6 +397,22 @@ export class PayrollVault {
   if(!this.hasNavigationPreview())return null;
   const record=this.records(id)[0];
   return record?{record,directory:this.dashboardEmployerDirectory()}:null;
+ }
+ /** PDF display only: a complete authenticated navigation snapshot may propose
+  * the exact original without an extra root request. The caller must still
+  * verify the live root and every indexed year AFTER verifying the original,
+  * before exposing it. The candidate never authorizes a write. */
+ async pdfNavigationCandidate(id:number):Promise<{record:CloudRecord;assertCurrent:()=>void}|null>{
+  const preview=this.previewRecordNavigation(id),prior=this.verifiedIndex;
+  if(!preview?.record.fileHash||!prior||prior.key!==this.key||prior.salt!==this.salt||
+     this.shardKey!==this.key||this.shardSalt!==this.salt||this.shardGeneration!==this.index.generation||
+     !this.index.years.every(year=>this.shards.has(year)&&Number.isSafeInteger(this.shardVersions.get(year)?.size)&&this.shardVersions.get(year)!.size!>0))return null;
+  const key=this.unlocked(),salt=this.salt,generation=this.index.generation,epoch=this.snapshotEpoch;
+  const assertCurrent=()=>{if(this.unlocked()!==key||this.salt!==salt||this.index.generation!==generation||epoch!==mutationEpoch())
+   throw new Error('PDFの照合中に保管庫が変更されました。再確認してください。');};
+  assertCurrent();
+  if(Date.now()>=this.snapshotDeadline)return null;
+  return {record:preview.record,assertCurrent};
  }
  private hasNavigationPreview():boolean {
   return Boolean(this.key&&this.snapshotScope&&this.reusedSnapshot&&this.snapshotEpoch===mutationEpoch()&&Date.now()<this.snapshotDeadline&&!this.index.rotation);
@@ -427,13 +496,33 @@ export class PayrollVault {
   if(this.unlocked()!==key||this.salt!==salt)throw new Error('保管庫の鍵が変更されました。再読み込みしてください。');
   this.ensureRotationAllowed(index);
   if(index.generation!==this.index.generation)throw new Error('保管庫の保存世代が変更されました。再読み込みしてください。');
+  if(index.format!==this.index.format)throw new Error('保管庫の連携形式が変更されました。再読み込みしてください。');
   this.verifiedIndex={key,salt,file:{...version},index:copy(index)};
   return {index,file:{...version}};
  }
+ /** Authoritative completion boundary.
+  * Full live inventory plus a closing root check; no derived-file access. */
+ private async confirmAuthoritativeWrite(check:(records:CloudRecord[])=>void,receiptRoot?:IndexObservation):Promise<CloudRecord[]>{
+  const key=this.unlocked(),salt=this.salt,epoch=mutationEpoch(),scope=this.snapshotScope;
+  let observed:{index:Index;file:VerifiedFileVersion}|undefined;
+  const records=await this.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,rememberNavigation:false,onVerifiedIndex:value=>{observed=value;}},receiptRoot);
+  const docs=this.shards,versions=this.shardVersions;
+  const latest=await this.readIndex();
+  if(!observed||!same(latest,observed)||this.unlocked()!==key||this.salt!==salt||docs!==this.shards||versions!==this.shardVersions)
+   throw new Error('保存後に保管庫が変更されました。最新データを確認してください。');
+  check(records);
+  await this.graph.markUploadCheckpoint?.();
+  // Publish only after the full inventory, closing root and caller-specific
+  // checks succeed. No extra Graph read or persistent cache is introduced.
+  if(scope&&this.snapshotScope===scope&&this.key===key&&this.salt===salt&&epoch===mutationEpoch()&&docs===this.shards&&versions===this.shardVersions&&same(this.index,latest.index)&&!latest.index.rotation)
+   await rememberNavigationSnapshot(scope,salt,key,{index:latest.index,years:[...docs],versions:[...versions],indexVersion:latest.file},'dashboard',epoch);
+  return records;
+ }
  /** Display-only directory from the same verified dashboard snapshot. Never use for mutations. */
  dashboardEmployerDirectory():EmployerEntry[] {this.unlocked();return validateEmployerDirectory(this.index.employers??[]);}
- /** Never use a cached directory for editing or selecting a default. */
+ /** Initial display may use the authenticated tab snapshot; edits and explicit refresh remain live. */
  async readEmployerDirectory(initialDisplay=false):Promise<EmployerEntry[]> {
+  if(initialDisplay&&this.hasNavigationPreview())return this.dashboardEmployerDirectory();
   const {index}=(initialDisplay?this.takeInitialReadIndex():null)??await this.readIndex();
   return validateEmployerDirectory(index.employers??[]);
  }
@@ -467,22 +556,14 @@ export class PayrollVault {
   const live=await this.readEmployerDirectory();
   await this.writeEmployerDirectory(live,mergeEmployerDirectories(live,backup));
  }
- private async registerYear(year:string,type:'years'|'incomeYears'):Promise<void> {
-  await this.registerYears([year],type);
- }
- private async registerYears(years:readonly string[],type:'years'|'incomeYears'):Promise<void> {
+ private async registerYear(year:string):Promise<void> {
   for(let retry=0;retry<5;retry++){
    const {index,file}=await this.readIndex();
-   if(years.every(year=>index[type].includes(year))){this.index=index;return;}
-   const changed={...index,[type]:[...new Set([...index[type],...years])].sort()};
+   if(index.years.includes(year)){this.index=index;return;}
+   const changed={...index,years:[...new Set([...index.years,year])].sort()};
    try{await this.graph.write(['payroll'],'index.enc',await encryptJson('index',changed,this.unlocked(),this.salt),file,MAX_INDEX);}
    catch(e){if(isCollision(e))continue;throw e;}
-   if(type==='incomeYears'){
-    const verified=await this.readIndex();
-    if(!years.every(year=>verified.index.incomeYears.includes(year)))throw new Error('収入連携の索引保存結果が一致しません。');
-    this.index=verified.index;
-   }else this.index=changed;
-   return;
+   this.index=changed;return;
   }
   throw new Error('OneDrive索引の同時変更が続いています。再試行してください。');
  }
@@ -504,7 +585,7 @@ export class PayrollVault {
   if(!confirmed.file)throw new Error(`${year}年度の初期ファイルを確認できません。明細はまだ保存していません。`);
   if(confirmed.doc.records.length||confirmed.doc.deleted.length)
    throw new Error(`${year}年度に索引未登録の明細が存在します。上書きせず、設定画面の「孤立年度を検査・復旧」を実行してください。`);
-  await this.registerYear(year,'years');
+  await this.registerYear(year);
   return false;
  }
  /** Read-only bounded inventory. A scope is used only for ordinary uploads;
@@ -560,11 +641,24 @@ export class PayrollVault {
    * 構造上区別できないため、どちらも「未参照」と表記する。
    * 保管庫の年別明細が索引にない場合、安全な判定ができないため中断する。
    */
-  async inspectDetachedOriginals(reuseVerifiedYears=false,scope?:readonly string[],expectedRecords?:readonly CloudRecord[],adoptForUpload=false):Promise<DetachedOriginalReport> {
+  async inspectDetachedOriginals(reuseVerifiedYears=false,scope?:readonly string[],expectedRecords?:readonly CloudRecord[],adoptForUpload=false,verifiedOpening?:IndexObservation):Promise<DetachedOriginalReport> {
     const key=this.unlocked(),salt=this.salt;
     if(adoptForUpload&&(!reuseVerifiedYears||!scope))throw new Error('保存前の検査条件が不正です。');
-    const {index,file:indexFile}=await this.readIndex();
-    const entries=await this.graph.listFolder(this.pathFor(index,'statements'),false,reuseVerifiedYears?'strict':false)??[];
+    if(verifiedOpening&&(!adoptForUpload||scope?.length!==1||!this.verifiedIndex||this.verifiedIndex.key!==key||this.verifiedIndex.salt!==salt||!same(verifiedOpening,{index:this.verifiedIndex.index,file:this.verifiedIndex.file})))
+      throw new Error('原本一覧の照合前に索引が変更されました。');
+    const {index,file:indexFile}=verifiedOpening??await this.readIndex();
+    const listYears=()=>this.graph.listFolder(this.pathFor(index,'statements'),false,reuseVerifiedYears?'strict':false);
+    // The locked single-month upload needs both independent inventories.
+    // Overlap their folder lookups, but drain both before validating or writing.
+    // Cleanup, rotation and broader recovery keep the original ordering.
+    let scopedInventory:OriginalInventoryEntry[]|undefined;
+    let entries:CloudFolderItem[];
+    if(adoptForUpload&&scope?.length===1){
+      const [annual,originals]=await Promise.allSettled([listYears(),this.listOriginalFiles(index,scope)]);
+      if(annual.status==='rejected')throw annual.reason;
+      if(originals.status==='rejected')throw originals.reason;
+      entries=annual.value??[];scopedInventory=originals.value;
+    }else entries=await listYears()??[];
     const expectedYears=new Set(index.years);
     const listed=new Map<string,CloudFolderItem>();
     for(const entry of entries){
@@ -601,7 +695,7 @@ export class PayrollVault {
     // fetching the same years immediately before this inventory.
     if(expectedRecords&&canonicalJson([...observedRecords].sort((a,b)=>a.id-b.id))!==canonicalJson([...expectedRecords].sort((a,b)=>a.id-b.id)))
       throw new Error('OneDriveの明細が照合中に変更されました。再確認してください。');
-    const inventory=await this.listOriginalFiles(index,scope);
+    const inventory=scopedInventory??await this.listOriginalFiles(index,scope);
     const available=new Set(inventory.map(x=>`${x.month}/${x.uuid.toLowerCase()}`));
     // Routine uploads authenticate relevant duplicate candidates separately.
     // Missing unrelated originals must not block new payroll data.
@@ -616,23 +710,51 @@ export class PayrollVault {
       this.index=index;this.shards=docs;this.shardVersions=versions;
       this.shardKey=key;this.shardSalt=salt;this.shardGeneration=index.generation;this.reusedSnapshot=false;
     }
-    return {
+    const report:DetachedOriginalReport={
       generation:index.generation??'',indexEtag:indexFile.etag,years:yearEtags,
       originals:inventory.filter(x=>!used.has(`${x.month}/${x.uuid.toLowerCase()}`))
        .map(({id,month,uuid,etag,size})=>({id,month,uuid,etag,size})),
     };
+    if(adoptForUpload)this.lockedDetachedInventories.add(report);
+    return report;
   }
   /** Inspect detached originals across all months, since the user may correct the
    * target month after an interrupted save. Unrelated intact PDFs do not block. */
-  async inspectDetachedUploadMatches(report:DetachedOriginalReport,attempt:readonly {targetMonth:string;fileHash:string}[],selected?:ReadonlyMap<string,Blob>):Promise<DetachedUploadMatch[]> {
+  async inspectDetachedUploadMatches(report:DetachedOriginalReport,attempt:readonly {targetMonth:string;fileHash:string}[],selected?:ReadonlyMap<string,Blob>,reuseLockedInventory=false):Promise<DetachedUploadMatch[]> {
     const matches:DetachedUploadMatch[]=[];
     const key=this.unlocked(),salt=this.salt;
-    const {index,file:indexFile}=await this.readIndex();
+    // The ordinary caller may hand back the exact just-verified locked
+    // inventory when no candidate/legacy read has intervened. Consume it
+    // once; any other caller observes the live root as before.
+    const prior=this.verifiedIndex;
+    const ordinary=selected?.size===1&&attempt.length===1&&selected.has(attempt[0].fileHash);
+    const locked=ordinary&&reuseLockedInventory&&this.lockedDetachedInventories.has(report)&&prior&&prior.key===key&&prior.salt===salt&&prior.file.etag===report.indexEtag&&(prior.index.generation??'')===report.generation;
+    this.lockedDetachedInventories.delete(report);
+    const {index,file:indexFile}=locked?{index:prior.index,file:prior.file}:await this.readIndex();
     if(indexFile.etag!==report.indexEtag||(index.generation??'')!==report.generation)throw new Error('原本検査中に索引が変更されました。');
     const assertScope=()=>{
       if(this.unlocked()!==key||this.salt!==salt||(this.index.generation??'')!==report.generation)
         throw new Error('原本検査中に認証状態が変更されました。');
     };
+    // Only ordinary single-PDF uploads may skip an unrelated detached file,
+    // and only when the exact current remote version already has a digest
+    // authenticated by the encrypted annual documents. Unknown/changed files
+    // and all matching digests still go through full decryption and equality.
+    const known=new Map<string,string>(),conflicts=new Set<string>();
+    if(ordinary&&locked&&this.shardKey===key&&this.shardSalt===salt&&this.shardGeneration===index.generation&&
+       report.years.length===index.years.length&&index.years.every(year=>report.years.some(row=>row.year===year&&row.etag===this.shardVersions.get(year)?.etag))){
+      for(const doc of this.shards.values())for(const hint of originalHints(doc.originalHints)){
+        if(hint.generation!==report.generation)continue;
+        const identity=originalHintIdentity(hint.generation,hint),prior=known.get(identity);
+        if(prior!==undefined&&prior!==hint.fileHash)conflicts.add(identity);
+        known.set(identity,hint.fileHash);
+      }
+    }
+    const candidates=report.originals.filter(item=>{
+      const identity=originalHintIdentity(report.generation,item),hash=known.get(identity);
+      return hash===undefined||conflicts.has(identity)||attempt.some(p=>p.fileHash===hash);
+    });
+    const inspected:OriginalHint[]=[];
     const inspect=async(item:DetachedOriginal)=>{
       const [year,month]=item.month.split('-');
       const file=await this.graph.read(this.pathFor(index,'originals',year,month),`${item.uuid}.enc`,Number.isSafeInteger(item.size)&&item.size>0?Math.min(item.size,MAX_ORIGINAL):MAX_ORIGINAL,true);
@@ -650,6 +772,7 @@ export class PayrollVault {
       }
       const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes)))].map(b=>b.toString(16).padStart(2,'0')).join('');
       assertScope();
+      if(ordinary){const hint=originalHint(report.generation,item.month,item.uuid,hash,item);if(hint)inspected.push(hint);}
       if(attempt.some(p=>p.fileHash===hash)){
         const match={targetMonth:item.month,fileHash:hash,original:item};
         const blob=selected?.get(hash);
@@ -666,10 +789,10 @@ export class PayrollVault {
     };
     // At most two independent originals; retain the single-file memory bound
     // for the combined encrypted sizes. Oversized/unknown pairs run serially.
-    for(let offset=0;offset<report.originals.length;){
-      const first=report.originals[offset],second=report.originals[offset+1];
+    for(let offset=0;offset<candidates.length;){
+      const first=candidates[offset],second=candidates[offset+1];
       const count=second&&Number.isSafeInteger(first.size)&&first.size>0&&Number.isSafeInteger(second.size)&&second.size>0&&first.size+second.size<=MAX_ORIGINAL?2:1;
-      const group=await Promise.allSettled(report.originals.slice(offset,offset+count).map(inspect));
+      const group=await Promise.allSettled(candidates.slice(offset,offset+count).map(inspect));
       offset+=count;
       // Drain even on failure, before allowing a write or lock release.
       for(const result of group)if(result.status==='rejected')throw result.reason;
@@ -678,24 +801,37 @@ export class PayrollVault {
         if(result.status!=='fulfilled'||!result.value)continue;
         const {match,blob}=result.value;
         matches.push(match);
-        if(blob)this.detachedProofs.set(match,{key,salt,generation:report.generation,indexEtag:report.indexEtag,original:copy(match.original),hash:match.fileHash,selected:blob});
+        if(blob){
+          const identity=originalHintIdentity(report.generation,match.original);
+          this.detachedProofs.set(match,{key,salt,generation:report.generation,indexEtag:report.indexEtag,original:copy(match.original),hash:match.fileHash,selected:blob,knownVersion:known.get(identity)===match.fileHash&&!conflicts.has(identity)});
+        }
       }
     }
+    assertScope();
+    if(ordinary)this.detachedInspectionHints.set(matches,{key,salt,generation:report.generation,indexEtag:report.indexEtag,hints:inspected,inventory:report,noOriginalReads:Boolean(locked&&candidates.length===0)});
     return matches;
+  }
+  /** A classified non-match performed no original read after the initial
+   * locked inventory. It is the same clean boundary as an empty inventory. */
+  canReuseUnmatchedDetachedInventory(report:DetachedOriginalReport,matches:readonly DetachedUploadMatch[]):boolean {
+    const proof=this.detachedInspectionHints.get(matches);
+    return Boolean(!matches.length&&proof?.noOriginalReads&&proof.inventory===report&&proof.key===this.unlocked()&&proof.salt===this.salt&&proof.generation===(this.index.generation??'')&&proof.indexEtag===this.verifiedIndex?.file.etag);
   }
   private async verifiedDetachedOriginal(report:DetachedOriginalReport,item:DetachedOriginal):Promise<{data:Blob;path:string[];target:CloudFolderItem}> {
     const fresh=await this.inspectDetachedOriginals();
     if(!same(fresh,report))throw new Error('原本一覧か年別明細が更新されました。再検査してください。');
     return this.readDetachedOriginal(fresh,item);
   }
-  /** The final inventory and individual live probe are still separate observations.
-   * Only exact initial byte equality to this immutable Blob avoids re-decryption. */
-  private async verifyDetachedUploadMatch(fresh:DetachedOriginalReport,match:DetachedUploadMatch,record:SavedPayrollRecord):Promise<void> {
+  /** Exact initial byte equality avoids re-decryption. Only the ordinary locked
+   * single reuse path may replace the individual probe with the immediately
+   * following strict, exact inventory comparison. */
+  private async verifyDetachedUploadMatch(fresh:DetachedOriginalReport,match:DetachedUploadMatch,record:SavedPayrollRecord,finalInventoryFollows=false):Promise<void> {
     const item=match.original,proof=this.detachedProofs.get(match);
     this.detachedProofs.delete(match);
     if(proof&&proof.selected===record.pdf&&proof.hash===record.fileHash&&proof.hash===match.fileHash&&same(proof.original,item)&&
        proof.key===this.unlocked()&&proof.salt===this.salt&&proof.generation===fresh.generation&&proof.indexEtag===fresh.indexEtag&&typeof this.graph.metadata==='function'){
       if(!fresh.originals.some(x=>same(x,item)))throw new Error('選択したPDF原本が未参照であると確認できません。');
+      if(finalInventoryFollows&&proof.knownVersion)return; // Caller must compare the complete fresh strict inventory before writing.
       const [year,month]=item.month.split('-');
       const live=await this.graph.metadata(this.storagePath('originals',year,month),`${item.uuid}.enc`,true);
       if(this.unlocked()!==proof.key||this.salt!==proof.salt||(this.index.generation??'')!==proof.generation||!live||live.id!==item.id||live.etag!==item.etag||live.size!==item.size)
@@ -745,7 +881,7 @@ export class PayrollVault {
    return validateTrashEvidence(copies);
   }
   /** 個別確認後のごみ箱移動。データが変わった場合は必ず再監査する。 */
-  async trashDetachedOriginal(report:DetachedOriginalReport,item:DetachedOriginal,requiredIncomeYears:ReadonlySet<string>=new Set(),checkState?:()=>Promise<unknown>):Promise<void> {
+  async trashDetachedOriginal(report:DetachedOriginalReport,item:DetachedOriginal,checkState?:()=>Promise<unknown>):Promise<void> {
   return this.graph.withWriteLock(async()=>{
     const checked=await this.verifiedDetachedOriginal(report,item);
     const baseline=await this.readIndex();
@@ -762,9 +898,6 @@ export class PayrollVault {
     await this.graph.trashPayrollOriginal(checked.path,checked.target,async()=>{
       await checkState?.();
       await this.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});
-      const years=new Set([...this.index.incomeYears,...this.records().map(incomeYear),...requiredIncomeYears]);
-      if((await this.inspectIncomeConsistency(years)).length)
-        throw new Error('Finance連携に未同期の収入情報があります。設定で連携データを再生成してから再検査してください。');
       const latest=await this.readIndex();
       if(latest.file.etag!==report.indexEtag||(latest.index.generation??'')!==report.generation)
         throw new Error('保管庫が更新されました。原本の整理を中断します。');
@@ -830,17 +963,16 @@ export class PayrollVault {
    }
   }
   if(count>MAX_RECORDS||bytes>MAX_TOTAL_PDF_BYTES)throw new Error('孤立年度を戻すと件数またはPDF容量上限を超えます。自動復旧を中止しました。');
-  let restored=0;const incomeYears=new Set<string>();
+  let restored=0;
   for(const entry of expected){
    // A new writer cannot silently overwrite this file: prepareYearForWrite rejects nonempty orphans.
    const {doc,file}=await this.readYear(entry.year);
    if(!file||file.etag!==entry.etag)throw new Error('復旧対象ファイルが更新されました。残りの復旧を中止します。');
-   for(const rec of doc.records)incomeYears.add(incomeYear(rec));
-   await this.registerYear(entry.year,'years');restored++;
+   await this.registerYear(entry.year);restored++;
   }
-  await this.refresh({forceFresh:true});
-  try{if(incomeYears.size)await this.syncIncomeUnderLock(incomeYears);}
-  catch(error){throw new Error(`${restored}年度の索引復旧は完了しましたが、収入ファイルの同期に失敗しました。設定画面の「連携データを再生成」から再実行してください。原因: ${error instanceof Error?error.message:String(error)}`,{cause:error});}
+  await this.confirmAuthoritativeWrite(records=>{
+   if(records.length!==ids.size||records.some(r=>!ids.has(r.id)||canonicalJson(r)!==canonicalJson(ids.get(r.id))))throw new Error('復旧後の明細が一致しません。');
+  });
   return restored;
   });
  }
@@ -877,6 +1009,8 @@ export class PayrollVault {
   bulkYearMetadata?:boolean;
   /** Only the first read of a directly opened PDF may consume a live unlock observation. */
   initialPdfRead?:boolean;
+  /** Cold edit display only; the live unlock observation is single-use. */
+  initialEditRead?:boolean;
   priorityYears?:readonly string[];
   /** Do not serialize display-only snapshots at intermediate operation boundaries. */
   rememberNavigation?:boolean;
@@ -887,15 +1021,21 @@ export class PayrollVault {
   onProgress?:(loaded:number,total:number,year:string)=>void;
   /** Only requested by fresh edit/preflight readers; delivered from this exact index. */
   onEmployerDirectory?:(directory:EmployerEntry[])=>void;
+  /** Single-PDF only: authenticated prior record hint after live root check. Never a verified lookup result. */
+  onOriginalCandidate?:(record:CloudRecord)=>void;
   /** Internal observation for the exact completed refresh, not a later cache read. */
   onVerifiedIndex?:(observation:{index:Index;file:VerifiedFileVersion})=>void;
- }):Promise<CloudRecord[]> {
+ },receiptRoot?:IndexObservation):Promise<CloudRecord[]> {
   if(options?.dashboardStartup && !options.onEmployerDirectory && !options.forceFresh && this.reusedSnapshot && this.snapshotEpoch===mutationEpoch() && Date.now()<this.snapshotDeadline){return this.records();}
   const readEpoch=this.snapshotScope?mutationEpoch():'';
   const fromNavigation=this.reusedSnapshot&&this.snapshotEpoch===readEpoch&&Date.now()<this.snapshotDeadline;
   const navigationIndexVersion=this.verifiedIndex?.file;
   this.reusedSnapshot=false;
-  const verifiedIndex=((options?.dashboardStartup===true && !options.onEmployerDirectory && !options.forceFresh || options?.initialPdfRead===true&&options.recordId!==undefined&&!options.onEmployerDirectory)?this.takeInitialReadIndex():null)??await this.readIndex();
+  // A final single-year receipt carries the exact pre-write root into the
+  // closing inventory. It is never a display/cache-derived observation.
+  if(receiptRoot&&(!this.verifiedIndex||this.verifiedIndex.key!==this.unlocked()||this.verifiedIndex.salt!==this.salt||!same(receiptRoot,{index:this.verifiedIndex.index,file:this.verifiedIndex.file})))
+   throw new Error('保存前の索引確認結果が変更されました。');
+  const verifiedIndex=receiptRoot??((options?.dashboardStartup===true && !options.onEmployerDirectory && !options.forceFresh || options?.initialPdfRead===true&&options.recordId!==undefined&&!options.onEmployerDirectory || options?.initialEditRead===true&&options.recordId!==undefined&&options.requireComplete===true)?this.takeInitialReadIndex():null)??await this.readIndex();
   const index=verifiedIndex.index;
   const readKey=this.unlocked(),readSalt=this.salt;
   let omittedUnrelatedYear=false;
@@ -913,7 +1053,13 @@ export class PayrollVault {
   // Capture the prior verified snapshot before workers await remote metadata.
   const priorDocs=mayReuse?new Map(this.shards):new Map<string,AnnualDocument>();
   const priorVersions=mayReuse?new Map(this.shardVersions):new Map<string,{id:string;etag:string;size?:number}>();
-  // Read-only edit/PDF checks and income publication retain EVERY indexed
+  if(options?.onOriginalCandidate&&options.recordId!==undefined&&!options.requireComplete&&mayReuse&&
+     this.unlocked()===readKey&&this.salt===readSalt&&(!this.snapshotScope||readEpoch===mutationEpoch())&&
+     years.every(year=>priorDocs.has(year)&&priorVersions.has(year))){
+   const candidate=this.records(options.recordId)[0];
+   if(candidate)options.onOriginalCandidate(candidate);
+  }
+  // Read-only edit/PDF checks retain EVERY indexed
   // year at EACH consistency boundary. A fresh paginated Graph folder inventory
   // replaces N individual metadata GETs; changed years are decrypted again.
   // A missing, duplicate, malformed, or oversized indexed item fails closed.
@@ -922,13 +1068,17 @@ export class PayrollVault {
   // For a small display inventory, parallel direct version probes avoid the
   // serial folder-ID and children-list chain. Every indexed year is still checked.
   const smallDirectDisplay=(options?.recordId!==undefined||options?.dashboardStartup===true)&&years.length<=3&&typeof this.graph.readIfChanged==='function';
-  const warmDisplay=smallDirectDisplay&&options?.recordId!==undefined&&options.bulkYearMetadata===true&&mayReuse&&years.length>=2&&
+  const warmDisplay=typeof this.graph.readIfChanged==='function'&&(options?.recordId!==undefined||options?.dashboardStartup===true&&options.forceFresh===true)&&options.bulkYearMetadata===true&&mayReuse&&years.length>=2&&
     years.every(year=>priorDocs.has(year)&&Number.isSafeInteger(priorVersions.get(year)?.size)&&priorVersions.get(year)!.size!>0);
   const bulk=options?.bulkYearMetadata===true&&mayReuse&&years.length>=3&&!smallDirectDisplay&&typeof this.graph.listFolder==='function';
   let inventory:Map<string,{id:string;etag:string;size:number}>|undefined;
   if((bulk||warmDisplay)&&typeof this.graph.listFolder==='function'){
-   const entries=await this.graph.listFolder(this.pathFor(index,'statements'),false,warmDisplay?'display':options?.recordId!==undefined||options?.dashboardStartup===true?true:'strict');
-   if(!entries&&!warmDisplay)throw new Error('年度フォルダーが存在しません。最新状態の確認を中断しました。');
+   const statementPath=this.pathFor(index,'statements');
+   let entries=await this.graph.listFolder(statementPath,false,warmDisplay?'display':options?.recordId!==undefined||options?.dashboardStartup===true?true:'strict');
+   // The direct read-only path needs no extra folder-ID lookup. If the service
+   // rejects it or paginates, a larger inventory retains the normal bulk path.
+   if(!entries&&warmDisplay&&bulk)entries=await this.graph.listFolder(statementPath,false,true);
+   if(!entries&&bulk)throw new Error('年度フォルダーが存在しません。最新状態の確認を中断しました。');
    if(entries){
     const indexed=new Set(years.map(year=>`${year}.enc`));
     inventory=new Map();
@@ -985,7 +1135,7 @@ export class PayrollVault {
      const {doc,file}=await this.readYear(year,index,prefetched,directRead);
      if(!file)throw new Error(`${year}年の明細ファイルがありません。`);
      // A file changed DURING a paginated listing/read. Never install a mixed
-     // snapshot or silently publish its partially observed contents to Finance.
+     // snapshot or accept partially observed contents.
      const listed=inventory?.get(`${year}.enc`);
      if(listed&&(file.id!==listed.id||file.etag!==listed.etag||file.size!==listed.size))
       throw new Error(`${year}年度の暗号明細が一覧照合中に更新されました。同期を中断しました。`);
@@ -1049,7 +1199,7 @@ export class PayrollVault {
   // move時の墓標は別年度の明細を削除しない。
   return [...byId.values()];
  }
- private async commit(year:string,changed:AnnualDocument,checkRemote?:(remote:AnnualDocument)=>void,checkIndex?:(index:Index)=>void,knownExistingYear=false):Promise<void> {
+ private async commit(year:string,changed:AnnualDocument,checkRemote?:(remote:AnnualDocument)=>void,checkIndex?:(index:Index)=>void,knownExistingYear=false,reuseVerifiedTarget=false,confirmReceipt=false):Promise<IndexObservation|undefined> {
   const existingYearChecked=knownExistingYear&&this.index.years.includes(year)||await this.prepareYearForWrite(year);
   const base=copy(this.shards.get(year)??emptyDoc());
   for(let retry=0;retry<5;retry++) {
@@ -1058,7 +1208,13 @@ export class PayrollVault {
    if(!existingYearChecked||retry>0)await this.readIndex();
    let remote:AnnualDocument,file:VerifiedFileVersion|null;
    const prior=this.shardVersions.get(year),cached=this.shards.get(year);
-   if(knownExistingYear&&retry===0&&prior&&cached&&this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===this.index.generation&&typeof this.graph.readIfChanged==='function'){
+   const verifiedTarget=knownExistingYear&&retry===0&&prior&&cached&&this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===this.index.generation;
+   if(reuseVerifiedTarget&&verifiedTarget&&prior.id&&prior.etag&&Number.isSafeInteger(prior.size)&&prior.size!>0&&typeof this.graph.readIfChanged==='function'){
+    // The immediately preceding locked full refresh proved this exact body and
+    // version. The existing conditional upload session rejects a changed ETag.
+    // On collision the next attempt MUST read the live target again.
+    remote=copy(cached);file=prior;
+   }else if(verifiedTarget&&typeof this.graph.readIfChanged==='function'){
     const fresh=await this.graph.readIfChanged(this.storagePath('statements'),`${year}.enc`,MAX_YEAR,prior,true);
     if(fresh===undefined){remote=copy(cached);file=prior;}
     else if(fresh===null){remote=emptyDoc();file=null;}
@@ -1069,29 +1225,45 @@ export class PayrollVault {
    const merged=validateDoc(mergeAnnual(base,changed,remote),year);
    // Refresh the root lock after the annual GET and encryption. A different
    // device may have started rotation while we were awaiting either operation.
-   const encrypted=await encryptJson('year',merged,this.unlocked(),this.salt);
+   const writeKey=this.unlocked(),writeSalt=this.salt,writeGeneration=this.index.generation;
+   const encrypted=await encryptJson('year',merged,writeKey,writeSalt);
    const latestIndex=await this.readIndex();
+   if(this.unlocked()!==writeKey||this.salt!==writeSalt||this.index.generation!==writeGeneration)throw new Error('保存前に保管庫が変更されました。再読み込みしてください。');
    if(knownExistingYear&&!latestIndex.index.years.includes(year))throw new Error('保存対象の年度が索引から変更されました。再読み込みしてください。');
    checkIndex?.(latestIndex.index);
    try {
-    await this.graph.write(this.storagePath('statements'),`${year}.enc`,encrypted,file,MAX_YEAR);
-    const verify=await this.readYear(year,this.index,undefined,true);
+    const receipt=await this.graph.write(this.storagePath('statements'),`${year}.enc`,encrypted,file,MAX_YEAR);
+    // Only the ordinary single-year path, already guarded by a locked full
+    // refresh and followed by source verification, can adopt a final PUT receipt.
+    // Creation, retries, complex writes and incomplete receipts retain readback.
+    const receiptVerified=Boolean(confirmReceipt&&reuseVerifiedTarget&&verifiedTarget&&file&&receipt&&
+     receipt.id===file.id&&receipt.name===`${year}.enc`&&typeof receipt.etag==='string'&&receipt.etag.trim()&&receipt.etag!==file.etag&&
+     receipt.size===new TextEncoder().encode(encrypted).byteLength);
+    const readSavedYear=():Promise<Awaited<ReturnType<PayrollVault['readYear']>>>=>receiptVerified&&receipt
+     ?Promise.resolve({doc:merged,file:{...receipt,text:encrypted}})
+     :this.readYear(year,this.index,undefined,true);
+    const verify=await readSavedYear();
     if(!verify.file)throw new Error('保存後に年別明細が見つかりません。');
     if(annualReadbackSignature(verify.doc)!==annualReadbackSignature(merged))
      throw new Error('年別明細の保存結果が一致しません。金額・勤務先ID・削除履歴などの変更結果を確認できないため、再読み込みしてください。');
     // If rotation started during the PUT/readback, never report success or
     // cache a snapshot that may belong to the superseded generation.
-    await this.readIndex();
+    // The final receipt path will bracket the complete inventory with this
+    // pre-write root and a fresh closing read. All other paths retain the
+    // immediate post-write index check.
+    if(!receiptVerified)await this.readIndex();
+    if(receiptVerified&&(this.unlocked()!==writeKey||this.salt!==writeSalt||this.index.generation!==writeGeneration||!latestIndex.index.years.includes(year)))
+     throw new Error('保存後に保管庫または索引の年度が変更されました。最新データを確認してください。');
     this.shards.set(year,verify.doc);
-    // The full read-back has just validated this shard under its current key.
+    // The exact final upload receipt or authenticated read-back proved this shard.
     if(this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===this.index.generation)
       this.shardVersions.set(year,{id:verify.file.id,etag:verify.file.etag,size:verify.file.size});
-    return;
+    return receiptVerified?latestIndex:undefined;
    }catch(e){if(isCollision(e))continue;throw e;}
   }
   throw new Error(`${year}年の同時更新が続いています。再試行してください。`);
  }
- private async storeOriginal(record:SavedPayrollRecord,uuid:string,month:string,progress?:(stage:string,percent?:number)=>void,allowReceipt=false):Promise<void> {
+ private async storeOriginal(record:SavedPayrollRecord,uuid:string,month:string,progress?:(stage:string,percent?:number)=>void,allowReceipt=false):Promise<VerifiedFileVersion|void> {
   const key=this.unlocked();
   progress?.('原本PDFを暗号化しています…');
   const bytes=new Uint8Array(await record.pdf.arrayBuffer());
@@ -1106,7 +1278,7 @@ export class PayrollVault {
   try{const receipt=await this.graph.write(this.storagePath('originals',year,mm),`${uuid}.enc`,encrypted,null,MAX_ORIGINAL,(sent,total)=>{
    if(sent>0){const percent=Math.round(sent/total*100);progress?.(`暗号化PDFの送信 ${percent}%`,percent);}
   });
-   if(allowReceipt&&receipt){progress?.('PDF原本の保存応答を確認しました');return;}
+   if(allowReceipt&&receipt){progress?.('PDF原本の保存応答を確認しました');return {id:receipt.id,etag:receipt.etag,size:receipt.size};}
   }
   catch(e){
    if(!isCollision(e))throw e;
@@ -1114,17 +1286,18 @@ export class PayrollVault {
    if(!existing)throw new Error('既存原本を照合できません。');
    const restored=await decryptBytes('original',existing.text,key);
    if(restored.length!==bytes.length||restored.some((b,i)=>b!==bytes[i]))throw new Error('同じ原本IDに異なるPDFが保存されています。');
-   return; // Existing authenticated bytes were already compared.
+   return {id:existing.id,etag:existing.etag,size:existing.size}; // Existing authenticated bytes were already compared.
   }
   progress?.('暗号化PDFを読み戻して照合しています…');
   const check=await this.graph.read(this.storagePath('originals',year,mm),`${uuid}.enc`,MAX_ORIGINAL);
   if(!check)throw new Error('暗号化原本を読み戻せません。');
   const decoded=await decryptBytes('original',check.text,key);
   if(decoded.length!==bytes.length||decoded.some((b,i)=>b!==bytes[i]))throw new Error('原本PDFの読み戻し照合に失敗しました。');
+  return {id:check.id,etag:check.etag,size:check.size};
  }
  /**
   * 複数の新規明細を1回のバッチとして保存する。暗号化PDFは最大2件並列、
-  * 解析JSONは対象年度ごと、収入データは支給年ごとにそれぞれ1回だけ確定する。
+  * 解析JSONは対象年度ごとに確定する。
   * 通常登録の原本は確定応答を利用し、復元・不完全な応答では読み戻す。年度ETag・3方向マージは維持。
   * 一部失敗時にOneDrive全体の原子性は保証できないので成功扱いにしない。
   */
@@ -1132,7 +1305,7 @@ export class PayrollVault {
   if(records.length>MAX_RECORDS)throw new Error('給与明細の保存上限2000件を超えます。');
   if(records.reduce((sum,r)=>sum+r.pdfSize,0)>MAX_TOTAL_PDF_BYTES)throw new Error('PDF原本の合計が480MiBを超えます。');
  }
- async saveBatch(records:SavedPayrollRecord[],progress?:PayrollSaveProgress,expectedExisting?:readonly CloudRecord[],authorized:()=>boolean=()=>true,state?:PayrollWriteState,uploadPreflight?:(baseline?:readonly CloudRecord[],initialInventory?:DetachedOriginalReport)=>Promise<{inventory:DetachedOriginalReport;matches:readonly DetachedUploadMatch[];candidateIncomeYears:readonly string[];scope?:readonly string[]}>,lockedInventoryScope?:readonly string[]):Promise<void> {
+ async saveBatch(records:SavedPayrollRecord[],progress?:PayrollSaveProgress,expectedExisting?:readonly CloudRecord[],authorized:()=>boolean=()=>true,state?:PayrollWriteState,uploadPreflight?:(baseline?:readonly CloudRecord[],initialInventory?:DetachedOriginalReport)=>Promise<{inventory:DetachedOriginalReport;matches:readonly DetachedUploadMatch[];scope?:readonly string[]}>,lockedInventoryScope?:readonly string[]):Promise<void> {
   const emit=(phase:PayrollSavePhase,title:string,count='',percent:number|null=null)=>progress?.({phase,title,count,percent});
   emit(0,'保存ロックを取得中');
   await this.graph.withWriteLock(async()=>{
@@ -1146,7 +1319,7 @@ export class PayrollVault {
    if(!record.fileHash||!/^[a-f0-9]{64}$/.test(record.fileHash))throw new Error('PDFのSHA-256が必要です。');
    if(hashes.has(record.fileHash)||accepted.some(r=>payrollPeriodsConflict(r,record)))throw new Error('バッチ内に重複する明細または勤務先ID未確認の明細があります。');
    ids.add(record.id);hashes.add(record.fileHash);accepted.push(record);
-   shardYear(record);incomeYear(record);
+   shardYear(record);validatePaymentDate(record);
   }
   const added:CloudRecord[]=[];
   const snapshot=(items:readonly CloudRecord[])=>canonicalJson([...items].sort((a,b)=>a.id-b.id));
@@ -1171,21 +1344,41 @@ export class PayrollVault {
    if(records.some(candidate=>preflightBaseline.some(r=>r.id===candidate.id||r.fileHash===candidate.fileHash||payrollPeriodsConflict(r,candidate))))
     throw new Error('保存前の照合後に明細が変更されました。再検査してください。');
   }
+  let reusedDetachedBoundary=false;
   if(evidence?.matches.length){
-   const inventory=await this.inspectDetachedOriginals(true,evidence.scope);
-   if(!same(inventory,evidence.inventory))throw new Error('原本一覧か年別明細が更新されました。再検査してください。');
    const matches=evidence.matches.filter(match=>hashes.has(match.fileHash));
    for(const match of matches){
     if(reusable.has(match.fileHash))throw new Error('同じPDFの未参照原本が複数あります。設定で原本を確認してください。');
     reusable.set(match.fileHash,match);
    }
-   // Recheck detached membership and authenticated content before linking;
-   // do not modify, move or delete the original, including across fiscal years.
-   for(const record of records){
-    const match=reusable.get(record.fileHash!);if(!match)continue;
-    await this.verifyDetachedUploadMatch(inventory,match,record);
-   }
+   // One fully matched scoped upload performs no original write. Move the
+   // final strict inventory AFTER the authenticated original read (and
+   // individual probe for unknown or changed versions) and adopt
+   // its complete annual observation as the post-original boundary.
+   const reuseBoundary=Boolean(state&&initialInventory&&evidence.scope?.length===1&&records.length===1&&reusable.size===1);
+   const verifyMatches=async(inventory:DetachedOriginalReport,finalInventoryFollows=false)=>{
+    for(const record of records){
+     const match=reusable.get(record.fileHash!);if(!match)continue;
+     await this.verifyDetachedUploadMatch(inventory,match,record,finalInventoryFollows);
+    }
+   };
+   if(reuseBoundary)await verifyMatches(evidence.inventory,true);
+   const priorRoot=this.verifiedIndex;
+   const opening=reuseBoundary&&priorRoot&&priorRoot.key===this.unlocked()&&priorRoot.salt===this.salt&&priorRoot.file.etag===evidence.inventory.indexEtag&&(priorRoot.index.generation??'')===evidence.inventory.generation
+    ?{index:priorRoot.index,file:priorRoot.file}:undefined;
+   const inventory=await this.inspectDetachedOriginals(true,evidence.scope,undefined,reuseBoundary,opening);
+   if(!same(inventory,evidence.inventory))throw new Error('原本一覧か年別明細が更新されました。再検査してください。');
+   if(!reuseBoundary)await verifyMatches(inventory);
+   reusedDetachedBoundary=reuseBoundary;
   }
+  // An exact final inventory was checked above (or by the preflight for
+  // non-matching originals). Keep only hints bound to that observation.
+  const hintKey=this.unlocked(),hintSalt=this.salt,hintGeneration=this.index.generation??'';
+  const retainHints=Boolean(state&&initialInventory&&records.length===1&&evidence?.scope?.length===1);
+  const scanHints=evidence?this.detachedInspectionHints.get(evidence.matches):undefined;
+  if(evidence)this.detachedInspectionHints.delete(evidence.matches);
+  const savedHints:OriginalHint[]=retainHints&&scanHints&&evidence&&scanHints.key===hintKey&&scanHints.salt===hintSalt&&scanHints.generation===hintGeneration&&scanHints.indexEtag===evidence.inventory.indexEtag
+   ?scanHints.hints.filter(hint=>evidence.inventory.originals.some(item=>originalHintIdentity(hintGeneration,item)===originalHintIdentity(hintGeneration,hint))):[];
   const completed:CloudRecord[]=new Array(records.length);
   let next=0,originalsDone=0,firstFailure:unknown=null,onlyRejectedWrites=true;
   // 独立したPDFのみ少数並列。失敗したら新規投入を止め、処理中は終わるまで待つ。
@@ -1197,7 +1390,12 @@ export class PayrollVault {
     try {
      if(!authorized())throw new Error('認証状態が変更されました。');
      emit(1,'PDF原本を暗号化中',`${i+1} / ${records.length}件 · `);
-     if(!reuse)await this.storeOriginal(record,originalId,month,(stage,percent)=>emit(1,percent===undefined?stage:'OneDriveへ保存中',`${i+1} / ${records.length}件 · `,percent??null),Boolean(uploadPreflight));
+     if(!reuse){
+      const version=await this.storeOriginal(record,originalId,month,(stage,percent)=>emit(1,percent===undefined?stage:'OneDriveへ保存中',`${i+1} / ${records.length}件 · `,percent??null),Boolean(uploadPreflight));
+      if(retainHints&&this.unlocked()===hintKey&&this.salt===hintSalt&&(this.index.generation??'')===hintGeneration){
+       const hint=originalHint(hintGeneration,month,originalId,record.fileHash!,version);if(hint)savedHints.push(hint);
+      }
+     }
      const {pdf,...summary}=record;
      completed[i]={...summary,pdfSize:pdf.size,pdfType:pdf.type,originalId,originalMonth:month};
      originalsDone++;
@@ -1227,7 +1425,7 @@ export class PayrollVault {
   // 別端末が間に保存した同一給与の存在をここで検出する。
   emit(2,'最新の明細と競合を確認中');
   let current:CloudRecord[];
-  try { current=await verifiedBatchRefresh(); }
+  try { current=reusedDetachedBoundary?this.records():await verifiedBatchRefresh(); }
   catch(error) {
    const msg=error instanceof Error?error.message:String(error);
    throw new Error(`原本${records.length}件の保存・照合は完了しましたが、年度データの再取得に失敗しました。解析明細は未確定で、暗号化原本だけが残っている可能性があります。原因: ${msg}`,{cause:error});
@@ -1245,13 +1443,12 @@ export class PayrollVault {
    const list=grouped.get(year)??[];list.push(rec);grouped.set(year,list);
   }
   let committed=0;
+  let receiptRoot:IndexObservation|undefined;
   const shareFinalBoundary=Boolean(state&&uploadPreflight&&expectedExisting);
-  let confirmationAttempted=false,payrollConfirmed=false;
   const confirmPayroll=(after:CloudRecord[])=>{
-   confirmationAttempted=true;
    checkBaseline(after);
    try{this.assertRecordLimits(after);}catch(error){throw new Error('保存直後に別端末との同時更新で上限超過を検出しました。明細は保存済みの可能性があります。追加操作せず確認してください。',{cause:error});}
-   payrollConfirmed=true;if(state)state.payrollSaved=true;
+   if(state)state.payrollSaved=true;
   };
   try {
    for(const [year,items] of grouped) {
@@ -1266,18 +1463,19 @@ export class PayrollVault {
      this.assertRecordLimits([...latest,...items]);
      const doc=copy(this.shards.get(year)??emptyDoc());
      doc.records.push(...items);
-     await this.commit(year,doc,remote=>{
+     if(savedHints.length&&this.unlocked()===hintKey&&this.salt===hintSalt&&(this.index.generation??'')===hintGeneration)
+      doc.originalHints=mergeOriginalHints(originalHints(doc.originalHints).filter(h=>h.generation===hintGeneration),savedHints);
+     receiptRoot=await this.commit(year,doc,remote=>{
       if(!authorized()||(baseline&&snapshot(remote.records)!==snapshot([...baseline,...added].filter(r=>shardYear(r)===year))))
        throw new Error('保存前の照合後に年度明細が変更されました。再検査してください。');
       for(const rec of items)if(remote.records.some(r=>r.id===rec.id)||collides(rec,remote.records))
        throw new Error(`${year}年度に別端末が同じ給与を保存しました。重複登録を防ぐため中止しました。`);
       this.assertRecordLimits([...this.records().filter(r=>!remote.records.some(x=>x.id===r.id)),...remote.records,...items]);
-     },undefined,this.index.years.includes(year));
+     },undefined,this.index.years.includes(year),Boolean(state&&initialInventory&&records.length===1&&(!evidence?.matches.length||reusedDetachedBoundary)),
+       shareFinalBoundary&&records.length===1&&grouped.size===1);
     committed+=items.length;added.push(...items);
-    if(state)await this.graph.markUploadCheckpoint();
-    // The final ordinary-upload boundary can run after the Finance read,
-    // but MUST pass before any derived write. Other years and callers keep
-    // their independent post-commit verification.
+    if(state&&!receiptRoot)await this.graph.markUploadCheckpoint();
+    // The final ordinary-upload boundary is confirmed below.
     if(!shareFinalBoundary||committed!==records.length){
      const after=await verifiedBatchRefresh();
      checkBaseline(after);current=after;
@@ -1285,28 +1483,19 @@ export class PayrollVault {
     }
     emit(2,'年度データを保存・検証中',`${committed} / ${records.length}件 · `);
    }
-   // All originals and annual statements passed their readback. The shared
-   // final baseline must pass inside sync before any Finance mutation.
-   if(!shareFinalBoundary&&state)state.payrollSaved=true;
-   const years=new Set([...records.map(incomeYear),...(evidence?.candidateIncomeYears??[])]);
-   emit(3,'Finance収入連携を確認中');
-   await this.syncIncomeUnderLock(years,undefined,true,Boolean(state),shareFinalBoundary?()=>{
-    if(!payrollConfirmed)confirmPayroll(this.records());
-   }:undefined);
    emit(4,'保存結果を確認中');
+   await this.confirmAuthoritativeWrite(after=>{
+    for(const item of completed){
+     const physical=[...this.shards.values()].flatMap(d=>d.records.filter(r=>r.id===item.id));
+     if(physical.length!==1||canonicalJson(physical[0])!==canonicalJson(item))throw new Error('保存後の明細が一致しません。');
+    }
+    confirmPayroll(after);
+   },receiptRoot);
   }catch(error){
-   // If Finance could not even read its previous projection, still establish
-   // Payroll's final result before classifying it as a partial success.
-   if(shareFinalBoundary&&committed===records.length&&!confirmationAttempted){
-    try{confirmPayroll(await verifiedBatchRefresh());}
-    catch(verificationError){throw new Error('給与明細の最終確認とFinance連携が完了しませんでした。再登録せず最新データを確認してください。',{cause:new AggregateError([error,verificationError])});}
-   }
-   if(state?.payrollSaved)throw new PayrollPartialSuccessError('income-sync','給与明細は保存済みですが、Finance連携を完了できませんでした。給与明細を再登録せず、保存結果を確認してください。',{cause:error});
-   const msg=error instanceof Error?error.message:String(error);
-   throw new Error(`原本${records.length}件を保存後、解析明細${committed}/${records.length}件を確定した段階で失敗しました。一部の年度ファイルや収入連携データが更新済みの可能性があります。保存結果を確認してから再操作してください。原因: ${msg}`,{cause:error});
+   throw new Error('給与明細の保存結果を確定できません。再登録せず最新データを確認してください。'+(error instanceof Error?` ${error.message}`:''),{cause:error});
   }
   },state);
-  emit(4,`${records.length}件のOneDrive保存・読み戻し検証がすべて完了しました`);
+  emit(4,`${records.length}件のOneDrive保存が完了しました`);
  }
  async reconcileUploadLock(state:PayrollWriteState):Promise<void>{this.unlocked();await this.graph.reconcileUploadLock(state);}
  /** 旧暗号ファイルは上書きせず、新世代を全件検証してからルート索引だけを切り替える。
@@ -1337,7 +1526,7 @@ export class PayrollVault {
    await this.graph.write(['payroll'],'index.enc',lockedText,root,MAX_INDEX);
    this.rotationId=gen;locked=true;this.index=lockedIndex;
    const lockedRemote=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
-   if(!lockedRemote||!same(await decryptJson<Index>('index',lockedRemote.text,oldKey),lockedIndex))throw new Error('変更ロックの確認に失敗しました。');
+   if(!lockedRemote||!same(validateIndex(await decryptJson<Index>('index',lockedRemote.text,oldKey)),lockedIndex))throw new Error('変更ロックの確認に失敗しました。');
    const lockedOrphans=await this.inspectOrphanYears();
    if(lockedOrphans.length)throw new Error('変更ロック中に索引未登録の年度を検出しました。旧索引を復旧して中断します。');
    if(!same(await this.listOriginalFiles(originalIndex),originalInventory))throw new Error('PDF原本の一覧が変更されました。旧鍵を保持して中断します。');
@@ -1345,7 +1534,7 @@ export class PayrollVault {
    await this.graph.write(['payroll','versions',gen,'recovery'],'previous-index.enc',root.text,null,MAX_INDEX,undefined,false);
    const sources:Array<{path:string[];name:string;etag:string;size?:number}>=[];
    const activeOriginals=new Map<string,CloudRecord[]>();
-   let total=originalIndex.years.length+originalIndex.incomeYears.length;
+   let total=originalIndex.years.length;
    // 元の年度・給与情報を、ロックした状態でスナップショットとして取得。
    const annual:Array<{year:string;doc:AnnualDocument}>=[];
    for(const year of originalIndex.years) {
@@ -1360,16 +1549,8 @@ export class PayrollVault {
    for(const key of activeOriginals.keys())if(!retainedIds.has(key))throw new Error('現行明細が参照するPDF原本が一覧にありません。鍵変更を中断します。');
    total+=originalInventory.length;
    total+=yearEndInventory.length;
-   const income:Array<{year:string;clear:Uint8Array}>=[];
-   for(const year of originalIndex.incomeYears) {
-    const path=this.pathFor(originalIndex,'income');
-    const old=await this.graph.read(path,`${year}.enc`,MAX_YEAR);
-    if(!old)throw new Error(`${year}年の収入連携データが見つかりません。`);
-    income.push({year,clear:await decryptBytes('income',old.text,oldKey)});
-    sources.push({path,name:`${year}.enc`,etag:old.etag,size:old.size});
-   }
    let done=0;
-   const staged=async(kind:'year'|'income'|'original'|'assist-index'|'assist-profile'|'assist-year'|'assist-original',path:string[],name:string,clear:Uint8Array,limit:number):Promise<void>=>{
+   const staged=async(kind:'year'|'original'|'assist-index'|'assist-profile'|'assist-year'|'assist-original',path:string[],name:string,clear:Uint8Array,limit:number):Promise<void>=>{
     const text=await encryptBytes(kind,clear,newKey,(kind==='original'||kind==='assist-original')?undefined:newSalt);
     await this.graph.write(path,name,text,null,limit);
     const verified=await this.graph.read(path,name,limit);
@@ -1379,11 +1560,10 @@ export class PayrollVault {
     done++;onProgress?.(`新しい鍵で暗号化・照合中：${done}/${total}ファイル`);
    };
    for(const {year,doc} of annual){
+    // Original versions belong to the old generation; do not carry their hints.
+    delete doc.originalHints;
     const clear=new TextEncoder().encode(JSON.stringify(doc));
     await staged('year',['payroll','versions',gen,'statements'],`${year}.enc`,clear,MAX_YEAR);
-   }
-   for(const {year,clear} of income){
-    await staged('income',['payroll','versions',gen,'income'],`${year}.enc`,clear,MAX_YEAR);
    }
    // Deleted and upload-interrupted PDFs have no active record, but still belong to the
    // encrypted archive. Re-encrypt ALL original files, not just referenced ones.
@@ -1407,9 +1587,9 @@ export class PayrollVault {
     const [yyyy,mm]=month.split('-');
     await staged('original',['payroll','versions',gen,'originals',yyyy,mm],name,clear,MAX_ORIGINAL);
    }
-   // Third-party documents are never inserted into the personal annual/Finance payloads.
+   // Third-party documents are never inserted into the personal annual records.
    for(const asset of yearEndInventory){
-    const limit=asset.kind==='assist-original'?MAX_ORIGINAL:asset.kind==='assist-year'?MAX_YEAR:MAX_INDEX;
+    const limit=asset.kind==='assist-original'?MAX_ORIGINAL:asset.kind==='assist-year'?MAX_YEAR:asset.kind==='assist-index'?4_000_000:MAX_INDEX;
     const prior=await this.graph.read(asset.path,asset.name,limit);
     if(!prior||prior.etag!==asset.etag||prior.size!==asset.size)throw new Error('年末調整データが鍵変更中に更新されました。');
     const clear=await decryptBytes(asset.kind,prior.text,oldKey);
@@ -1425,14 +1605,14 @@ export class PayrollVault {
     const now=await this.graph.metadata(src.path,src.name);
     if(!now||now.etag!==src.etag||now.size!==src.size)throw new Error('変更中に別端末の給与データが更新されました。旧データを維持して中止します。');
    }
-   const nextIndex:Index={format:'payroll-index-v1',years:[...originalIndex.years],incomeYears:[...originalIndex.incomeYears],generation:gen,...(originalIndex.employers!==undefined?{employers:copy(originalIndex.employers)}:{}),...(originalIndex.originalTrashHistory!==undefined?{originalTrashHistory:copy(originalIndex.originalTrashHistory)}:{})};
+   const nextIndex:Index={format:originalIndex.format,years:[...originalIndex.years],generation:gen,...(originalIndex.employers!==undefined?{employers:copy(originalIndex.employers)}:{}),...(originalIndex.originalTrashHistory!==undefined?{originalTrashHistory:copy(originalIndex.originalTrashHistory)}:{})};
    const currentRoot=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
-   if(!currentRoot||!same(await decryptJson<Index>('index',currentRoot.text,oldKey),lockedIndex))throw new Error('保管庫の変更ロックが別端末から変更されました。');
+   if(!currentRoot||!same(validateIndex(await decryptJson<Index>('index',currentRoot.text,oldKey)),lockedIndex))throw new Error('保管庫の変更ロックが別端末から変更されました。');
    onProgress?.('暗号索引を新しい鍵に切り替えています…');
    const newIndexText=await encryptJson('index',nextIndex,newKey,newSalt);
    await this.graph.write(['payroll'],'index.enc',newIndexText,currentRoot,MAX_INDEX);
    const verified=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
-   if(!verified||!same(await decryptJson<Index>('index',verified.text,newKey),nextIndex))throw new Error('新しい索引の読み戻し確認に失敗しました。');
+   if(!verified||!same(validateIndex(await decryptJson<Index>('index',verified.text,newKey)),nextIndex))throw new Error('新しい索引の読み戻し確認に失敗しました。');
    this.legacyDigests.clear();this.verifiedIndex=null;this.key=newKey;this.salt=newSalt;this.index=nextIndex;this.firstDashboardIndexUntil=0;completed=true;
    onProgress?.('パスフレーズ変更を完了しました。');
    return {key:newKey,salt:newSalt,generation:gen};
@@ -1478,7 +1658,7 @@ export class PayrollVault {
   const prior={...index};delete prior.rotation;
   await this.graph.write(['payroll'],'index.enc',await encryptJson('index',prior,key,salt),file,MAX_INDEX);
   const verify=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
-  if(!verify||!same(await decryptJson<Index>('index',verify.text,key),prior))throw new Error('復旧後の索引を確認できません。');
+  if(!verify||!same(validateIndex(await decryptJson<Index>('index',verify.text,key)),prior))throw new Error('復旧後の索引を確認できません。');
   return true;
   });
  }
@@ -1522,7 +1702,7 @@ export class PayrollVault {
   };
   const targets:Array<{parent:string[];item:CloudFolderItem}>=[];
   const old=(await this.graph.listFolder(['payroll']))??[];
-  // Finance v1.1.1 が固定パス payroll/income/YYYY.enc を参照する可能性があるため、旧incomeは自動削除しない。
+  // 退役済みの固定パス payroll/income/ は自動削除しない。
   for(const name of ['statements','originals','year-end-assist']) {
    const matching=old.filter(x=>x.name===name);
    if(matching.length>1||matching.some(x=>!x.folder))throw new Error('旧保存領域に想定外の項目があります。');
@@ -1588,7 +1768,7 @@ export class PayrollVault {
   }
   return {generation:gen,indexEtag:file.etag,targets,files,bytes};
  }
- /** 現行世代の明細・原本・収入をすべて検証してから、旧世代のみごみ箱へ送る。 */
+ /** 現行世代の明細・原本をすべて検証してから、旧世代のみごみ箱へ送る。 */
  async cleanupOldEncryptedData(expected:{generation:string;indexEtag:string;targets:Array<{parent:string[];item:CloudFolderItem}>},progress?:(message:string)=>void):Promise<number>{
   return this.graph.withWriteLock(async()=>{
   this.unlocked();
@@ -1605,16 +1785,9 @@ export class PayrollVault {
    await this.original(rec);verified++;
    progress?.(`現行PDFを検証中：${verified}/${records.length}`);
   }
-  for(const year of initial.index.incomeYears){
-   const file=await this.graph.read(this.storagePath('income'),`${year}.enc`,MAX_YEAR);
-   if(!file)throw new Error(`${year}年の収入連携データがありません。整理を中断しました。`);
-   const clear=await decryptBytes('income',file.text,this.unlocked());
-   const data=JSON.parse(new TextDecoder().decode(clear)) as {format?:string;year?:string};
-   if(data.format!=='payroll-income-v1'||data.year!==year)throw new Error('収入連携データの形式が不正です。整理を中断しました。');
-  }
   // Verify the active encrypted third-party archive before trashing any older generation.
   for(const asset of await this.listYearEndFiles(initial.index)){
-   const limit=asset.kind==='assist-original'?MAX_ORIGINAL:asset.kind==='assist-year'?MAX_YEAR:MAX_INDEX;
+   const limit=asset.kind==='assist-original'?MAX_ORIGINAL:asset.kind==='assist-year'?MAX_YEAR:asset.kind==='assist-index'?4_000_000:MAX_INDEX;
    const file=await this.graph.read(asset.path,asset.name,limit);
    if(!file||file.etag!==asset.etag)throw new Error('現行の年末調整データを検証できません。旧世代の整理を中止します。');
    await decryptBytes(asset.kind,file.text,this.unlocked());
@@ -1644,17 +1817,34 @@ export class PayrollVault {
   const [year,mm]=record.originalMonth.split('-');
   const file=await this.graph.read(this.storagePath('originals',year,mm),`${record.originalId}.enc`,MAX_ORIGINAL,true);
   if(!file)throw new Error('暗号化PDF原本が見つかりません。');
+  return {bytes:await this.decodeOriginalBytes(record,file),file};
+ }
+ private async decodeOriginalBytes(record:CloudRecord,file:RemoteFile):Promise<Uint8Array>{
   const bytes=await decryptBytes('original',file.text,this.unlocked());
   if(bytes.byteLength!==record.pdfSize)throw new Error('PDF原本のファイルサイズが記録と一致しません。');
-  return {bytes,file};
+  return bytes;
+ }
+ private async verifiedOriginalBlob(record:CloudRecord,bytes:Uint8Array):Promise<Blob>{
+  if(!record.fileHash||!/^[a-f0-9]{64}$/.test(record.fileHash))throw new Error('PDF原本のSHA-256が欠落または不正です。原本の検証を省略しません。');
+  const digest=await crypto.subtle.digest('SHA-256',new Uint8Array(bytes));
+  const hash=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
+  if(hash!==record.fileHash)throw new Error('PDF原本のSHA-256が明細の記録と一致しません。');
+  return new Blob([new Uint8Array(bytes)],{type:record.pdfType});
  }
  private async readVerifiedOriginal(record:CloudRecord):Promise<{data:Blob;file:RemoteFile}> {
   if(!record.fileHash||!/^[a-f0-9]{64}$/.test(record.fileHash))throw new Error('PDF原本のSHA-256が欠落または不正です。原本の検証を省略しません。');
   const {bytes,file}=await this.readOriginalBytes(record);
-  const digest=await crypto.subtle.digest('SHA-256',new Uint8Array(bytes));
-  const hash=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');
-  if(hash!==record.fileHash)throw new Error('PDF原本のSHA-256が明細の記録と一致しません。');
-  return {data:new Blob([new Uint8Array(bytes)],{type:record.pdfType}),file};
+  return {data:await this.verifiedOriginalBlob(record,bytes),file};
+ }
+ /** Warm viewer only: final original metadata and annual checks may overlap.
+  * The caller must await verify() and the live full inventory before release. */
+ async originalForNavigation(record:CloudRecord):Promise<{pdf:Blob;verify:()=>Promise<void>}>{
+  if(typeof this.graph.readOriginalForNavigation!=='function')return {pdf:await this.original(record),verify:async()=>{}};
+  const [year,mm]=record.originalMonth.split('-');
+  const observed=await this.graph.readOriginalForNavigation(this.storagePath('originals',year,mm),`${record.originalId}.enc`,MAX_ORIGINAL);
+  if(!observed)throw new Error('暗号化PDF原本が見つかりません。');
+  const pdf=await this.verifiedOriginalBlob(record,await this.decodeOriginalBytes(record,observed.file));
+  return {pdf,verify:observed.verify};
  }
  /** Duplicate detection only, not a verified original or a cloud migration. */
  async legacyOriginalDigest(record:CloudRecord):Promise<string> {
@@ -1703,7 +1893,7 @@ export class PayrollVault {
   let verifiedDeletions=approvedDeletions;
   if(approvedDeletions.length){
    if(!editPreflight||approvedDeletions.some(t=>t.id===record.id))throw new Error('重複除外の承認が不正です。');
-   const {grouped}=this.planApprovedDeletion(approvedDeletions);
+   const grouped=this.planApprovedDeletion(approvedDeletions);
    // Bind physical references too, not only the UI-visible approval signature.
    verifiedDeletions=[...grouped.values()].flat().map(item=>({id:item.id,matches:live=>canonicalJson(live)===canonicalJson(item)}));
   }
@@ -1743,14 +1933,16 @@ export class PayrollVault {
   const at=doc.records.findIndex(r=>r.id===record.id);
   if(at>=0)doc.records[at]=next;else doc.records.push(next);
   doc.deleted=doc.deleted.filter(n=>n!==record.id);
+  const ordinaryEdit=Boolean(metadataOnly&&editPreflight&&originalPrior&&shardYear(originalPrior)===year&&!approvedDeletions.length);
+  const directReceipt=ordinaryEdit&&[...this.shards.values()].filter(d=>d.records.some(r=>r.id===record.id)).length===1;
   progress?.('解析済み給与データを保存・検証しています…');
-  await this.commit(year,doc,expectedMatch?remote=>{
+  const receiptRoot=await this.commit(year,doc,expectedMatch?remote=>{
    checkConflicts?.(remote.records,year);
    const current=remote.records.find(r=>r.id===record.id);
    if(originalPrior&&shardYear(originalPrior)===year){
     if(!current||!expectedMatch(current))throw new Error('保存直前に明細が更新されました。再読み込みしてください。');
    }else if(current)throw new Error('年度移動先に同じ明細IDが存在します。保存を中断しました。');
-  }:undefined,checkDirectory,Boolean(editPreflight&&originalPrior&&shardYear(originalPrior)===year));
+  }:undefined,checkDirectory,Boolean(editPreflight&&originalPrior&&shardYear(originalPrior)===year),Boolean(metadataOnly&&editPreflight&&originalPrior&&shardYear(originalPrior)===year),directReceipt);
   // 対象年変更時は移動元を削除履歴へ。原本は回復のため削除しない。
   for(const [other,base] of [...this.shards])if(other!==year&&base.records.some(r=>r.id===record.id)) {
    const changed=copy(base);changed.records=changed.records.filter(r=>r.id!==record.id);changed.deleted.push(record.id);
@@ -1771,7 +1963,6 @@ export class PayrollVault {
     throw new PayrollPartialSuccessError('year-move',`明細ID ${record.id} の年度移動が一部完了しました。${status} 明細を再読込して整合性を確認してください。原因: ${error instanceof Error?error.message:String(error)}`,{cause:error});
    }
   }
-  const paymentYears=new Set([incomeYear(record),...(originalPrior?[incomeYear(originalPrior)]:[])]);
   let finalGuard:(()=>void)|undefined;
   if(approvedDeletions.length){
    // The edit itself is authenticated. A rejected cleanup preflight can
@@ -1784,18 +1975,18 @@ export class PayrollVault {
      if(live.length!==1||canonicalJson(live[0])!==canonicalJson(next))throw new Error('編集した明細が更新されました。再確認してください。');
     };
     const deletion=await this.removeApprovedUnderLock(verifiedDeletions,()=>editPreflight!(this.records()),assertEdited);
-    for(const y of deletion.paymentYears)paymentYears.add(y);
     finalGuard=()=>{
      deletion.checkSource();assertEdited();checkConflicts?.(this.records(),year);
     };
     finalGuard();
-   }catch(error){throw new PayrollPartialSuccessError('duplicate-cleanup','編集した明細は保存済みですが、重複明細の除外・Finance連携は未確認です。最新明細を確認し、必要に応じて設定からFinance連携を再生成してください。',{cause:error});}
+   }catch(error){throw new PayrollPartialSuccessError('duplicate-cleanup','編集した明細は保存済みですが、重複明細の除外は未確認です。最新明細を確認してください。',{cause:error});}
   }
+  await this.confirmAuthoritativeWrite(records=>{
+   const physical=[...this.shards.values()].flatMap(d=>d.records.filter(r=>r.id===record.id));
+   if(physical.length!==1||canonicalJson(physical[0])!==canonicalJson(next))throw new Error('編集後の明細が一致しません。最新データを確認してください。');
+   finalGuard?.();if(editPreflight)checkConflicts?.(records,year);checkDirectory(this.index);
+  },receiptRoot);
   state.payrollSaved=true;
-  await this.graph.markUploadCheckpoint?.();
-  progress?.('Finance連携用の収入データを同期しています…');
-  try{await this.syncIncomeUnderLock(paymentYears,finalGuard,Boolean(editPreflight),true);}
-  catch(error){throw new PayrollPartialSuccessError('income-sync',`明細ID ${record.id} の変更は保存済みですが、Finance連携用収入ファイルの同期に失敗しました。設定画面で連携データを再生成してください。原因: ${error instanceof Error?error.message:String(error)}`,{cause:error});}
   progress?.('クラウド保存と検証が完了しました');
   },state);
  }
@@ -1807,12 +1998,10 @@ export class PayrollVault {
   if(expectedMatch&&(!prior||!expectedMatch(prior)))throw new Error('削除対象が変更されました。再確認してください。');
   const years=[...this.shards].filter(([,d])=>d.records.some(r=>r.id===id)).map(([year])=>year);
   for(const year of years){const d=copy(this.shards.get(year)!);d.records=d.records.filter(r=>r.id!==id);if(!d.deleted.includes(id))d.deleted.push(id);await this.commit(year,d,expectedMatch?remote=>{checkConflicts?.(remote.records,year);const current=remote.records.find(r=>r.id===id);if(!current||!expectedMatch(current))throw new Error('削除対象が変更されました。再確認してください。');}:undefined,undefined,this.shardVersions.has(year)&&this.index.years.includes(year));}
+  await this.confirmAuthoritativeWrite(()=>{
+   if([...this.shards.values()].some(d=>d.records.some(r=>r.id===id)))throw new Error('削除後に対象明細が残っています。');
+  });
   state.payrollSaved=true;
-  await this.graph.markUploadCheckpoint?.();
-  if(prior){
-   try{await this.syncIncomeUnderLock(new Set([incomeYear(prior)]),undefined,false,true);}
-   catch(error){throw new PayrollPartialSuccessError('income-sync',`明細ID ${id} は削除済みですが、Finance連携用収入ファイルの更新に失敗しました。設定画面の「連携データを再生成」で再同期してください。原因: ${error instanceof Error?error.message:String(error)}`,{cause:error});}
-  }
   // PDF原本は事故時の復元と監査のためOneDriveに保持。
   },state);
  }
@@ -1868,7 +2057,7 @@ export class PayrollVault {
   // Orphan discovery is read-only. Validate the approved baseline once after it,
   // immediately before the annual mutations.
   if((await this.inspectOrphanYears()).length)throw new Error('未登録の年度データがあります。設定で復旧してから再検査してください。');
-  // Derived income is updated after the authoritative statements.
+  // The authoritative statements are the only income source.
   const {directory}=await checkState();
   const entry=directory.find(e=>e.id===employerId);
   if(!entry||employerAssignmentSignature(directory,employerId)!==approved||!authorized())throw new Error('勤務先一覧が変更されました。');
@@ -1876,7 +2065,7 @@ export class PayrollVault {
   if(targets.length!==ids.length||targets.some(r=>r.employerId!==undefined||r.form.job!==entry.role||!Number.isSafeInteger((r.revision??0)+1)))
    throw new Error('勤務先未設定で勤務区分が一致する明細だけを選択してください。');
   const changed=targets.map(r=>({...copy(r),employerId,revision:(r.revision??0)+1}));
-  const years=new Set(changed.map(shardYear)),paymentYears=new Set(changed.map(incomeYear));
+  const years=new Set(changed.map(shardYear));
   let attempted=false;
   try{
    for(const year of years){
@@ -1891,14 +2080,9 @@ export class PayrollVault {
     baseline=baseline.map(r=>next.find(x=>x.id===r.id)??r);
     await checkState();
    }
-   state.payrollSaved=true;
-   await this.syncIncomeUnderLock(paymentYears,()=>checkSnapshot(this.records(),validateEmployerDirectory(this.index.employers??[])),true,true);
-   // The Finance identity sweep can itself span remote changes by an older
-   // client. Keep this final observation and publish the current view.
-   return (await checkState(true)).live;
+   const live=await this.confirmAuthoritativeWrite(records=>checkSnapshot(records,validateEmployerDirectory(this.index.employers??[])));state.payrollSaved=true;return live;
   }catch(error){
    if(!attempted)throw error;
-   if(state.payrollSaved)throw new PayrollPartialSuccessError('income-sync','選択した明細の勤務先は保存済みです。Finance連携を確認できませんでした。必要に応じて連携データを再生成してください。',{cause:error});
    throw new PayrollPartialSuccessError('employer-assignment','勤務先設定は一部確定した可能性があります。最新明細を読み直し、未設定の明細だけを選択してください。',{cause:error});
   }
   },state);
@@ -1908,22 +2092,23 @@ export class PayrollVault {
  private planApprovedDeletion(targets:readonly ApprovedDeletion[]){
   if(!targets.length||targets.some(t=>!idOkay(t.id))||new Set(targets.map(t=>t.id)).size!==targets.length)
    throw new Error('削除対象が不正です。');
-  const grouped=new Map<string,CloudRecord[]>(),paymentYears=new Set<string>();
+  const grouped=new Map<string,CloudRecord[]>();
   for(const target of targets){
    const located=[...this.shards].flatMap(([year,doc])=>doc.records.filter(r=>r.id===target.id).map(record=>({year,record})));
    if(located.length!==1||!target.matches(located[0].record)||shardYear(located[0].record)!==located[0].year)
     throw new Error('削除対象が変更・削除されたか、年度移動が未完了です。最新データを確認してください。');
    const {year,record}=located[0],list=grouped.get(year)??[];
-   list.push(copy(record));grouped.set(year,list);paymentYears.add(incomeYear(record));
+   list.push(copy(record));grouped.set(year,list);
   }
-  return {grouped,paymentYears};
+  return grouped;
  }
- private async removeApprovedUnderLock(targets:readonly ApprovedDeletion[],beforeDelete?:()=>void,guard?:()=>void){
+ private async removeApprovedUnderLock(targets:readonly ApprovedDeletion[],beforeDelete?:()=>void,guard?:()=>void,deferFinal=false){
   const options={forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,rememberNavigation:false} as const;
   await this.refresh(options);beforeDelete?.();
-  const {grouped,paymentYears}=this.planApprovedDeletion(targets);
+  const grouped=this.planApprovedDeletion(targets);
   const ids=new Set(targets.map(t=>t.id));
   const completedYears=new Set<string>();
+  let receiptRoot:IndexObservation|undefined;
   try{
    for(const [year,items] of grouped){
     // The initial refresh already proved all targets; only subsequent years
@@ -1944,174 +2129,48 @@ export class PayrollVault {
     const removing=new Set(items.map(item=>item.id));
     doc.records=doc.records.filter(item=>!removing.has(item.id));
     for(const id of removing)if(!doc.deleted.includes(id))doc.deleted.push(id);
-    await this.commit(year,doc,remote=>{
+    receiptRoot=await this.commit(year,doc,remote=>{
      for(const item of items){
       const live=remote.records.find(r=>r.id===item.id);
       if(!live||canonicalJson(live)!==canonicalJson(item))throw new Error('削除直前に明細が変更されました。');
      }
-    },undefined,this.shardVersions.has(year)&&this.index.years.includes(year));
+    },undefined,this.shardVersions.has(year)&&this.index.years.includes(year),deferFinal&&completedYears.size===0,deferFinal&&grouped.size===1);
     completedYears.add(year);
    }
-   await this.refresh(options);
+   if(!deferFinal)await this.refresh(options);
    if([...this.shards.values()].some(doc=>doc.records.some(r=>ids.has(r.id))))throw new Error('削除後に対象明細が残っています。');
   }catch(error){
-   throw new Error('明細削除の結果を確定できません。年度ごとに一部確定した可能性があります。最新データを確認し、設定からFinance連携を再生成してください。',{cause:error});
+   throw new Error('明細削除の結果を確定できません。年度ごとに一部確定した可能性があります。最新データを確認してください。',{cause:error});
   }
   const checkSource=()=>{
-   if([...this.shards.values()].some(doc=>doc.records.some(r=>ids.has(r.id))))throw new Error('収入連携中に削除対象の明細が再登録されました。最新データを確認してください。');
+   if([...this.shards.values()].some(doc=>doc.records.some(r=>ids.has(r.id))))throw new Error('削除対象の明細が再登録されました。最新データを確認してください。');
   };
-  return {paymentYears,checkSource};
+  return {checkSource,receiptRoot};
  }
- async removeBatch(targets:readonly ApprovedDeletion[]):Promise<void> {
+ async removeBatch(targets:readonly ApprovedDeletion[]) {
   const state:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
-  return this.graph.withWriteLock(async()=>{
-  const {paymentYears,checkSource}=await this.removeApprovedUnderLock(targets);
+  const confirmed=await this.graph.withWriteLock(async()=>{
+  const deferFinal=targets.length===1;
+  const {checkSource,receiptRoot}=await this.removeApprovedUnderLock(targets,undefined,undefined,deferFinal);
+  const epoch=mutationEpoch(),key=this.unlocked(),salt=this.salt,scope=this.snapshotScope;
+  let view:{records:CloudRecord[];directory:EmployerEntry[];deadline:number;epoch:string;isCurrent:()=>boolean}|undefined;
+  await this.confirmAuthoritativeWrite(records=>{
+   checkSource();
+   const directory=this.dashboardEmployerDirectory(),deadline=this.navigationDeadline();
+   const index=this.index,docs=this.shards,versions=this.shardVersions;
+   // Bind the view inside the exact final check, before any asynchronous
+   // checkpoint/snapshot publication or lock release can change the scope.
+   const isCurrent=()=>this.key===key&&this.salt===salt&&this.snapshotScope===scope&&
+    this.index===index&&this.shards===docs&&this.shardVersions===versions&&
+    epoch===mutationEpoch()&&Date.now()<deadline;
+   view={records,directory,deadline,epoch,isCurrent};
+  },receiptRoot);
   state.payrollSaved=true;
-  await this.graph.markUploadCheckpoint?.();
-  try{await this.syncIncomeUnderLock(paymentYears,checkSource,true,true);}
-  catch(error){throw new PayrollPartialSuccessError('income-sync','対象明細の削除は確認済みですが、Finance連携の更新が完了していません。',{cause:error});}
   // Preserve encrypted originals. Explicit Settings cleanup is a separate,
   // freshly verified operation with its own remote write lock.
+  return view;
   },state);
- }
- /** Read-only Finance consistency check for payment years, including the live
-  * index registration. Do not regenerate income or overwrite any cloud file. */
- async inspectIncomeConsistency(years:ReadonlySet<string>):Promise<string[]> {
-  const {index,file:indexFile}=await this.readIndex();
-  const records=this.records();
-  const unsynced:string[]=[],observed=new Map<string,{id:string;etag:string}|null>();
-  const path=this.pathFor(index,'income');
-  for(const year of [...years].sort()){
-   if(!/^(19|20|21)\d{2}$/.test(year))throw new Error('収入連携の支給年が不正です。');
-   const current:IncomeDocument={format:'payroll-income-v1',year,records:records.filter(r=>incomeYear(r)===year).map(toPublicIncomeRecord).sort((a,b)=>a.id-b.id)};
-   const file=await this.graph.read(path,`${year}.enc`,MAX_YEAR);
-   observed.set(year,file?{id:file.id,etag:file.etag}:null);
-   const registered=index.incomeYears.includes(year);
-   if(!file){if(registered||current.records.length)unsynced.push(year);continue;}
-   const env=parseEnvelope(file.text,'income');
-   if(env.salt!==this.salt)throw new Error('収入連携ファイルの暗号鍵が異なります。');
-   const saved=await decryptJson<IncomeDocument>('income',file.text,this.unlocked());
-   if(!registered||canonicalJson(saved)!==canonicalJson(current))unsynced.push(year);
-  }
-  for(const [year,prior] of observed){
-   const actual=await this.graph.metadata(path,`${year}.enc`);
-   if(Boolean(prior)!==Boolean(actual)||(prior&&actual&&(prior.id!==actual.id||prior.etag!==actual.etag)))
-    throw new Error('Finance連携データが照合中に変更されました。再確認してください。');
-  }
-  if((await this.readIndex()).file.etag!==indexFile.etag)throw new Error('収入連携の索引が照合中に変更されました。');
-  return unsynced;
- }
- /** One verified source snapshot per batch boundary, with independent
-  * conditional writes/readbacks. A source race retries the whole projection,
-  * not the authoritative payroll writes. No change to the Finance format. */
- async syncIncome(changedYears?:ReadonlySet<string>,state:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'}):Promise<void> {
-  return this.graph.withWriteLock(()=>this.syncIncomeUnderLock(changedYears,undefined,false,true),state,true);
- }
- private async syncIncomeUnderLock(changedYears?:ReadonlySet<string>,checkSource?:()=>void,reuseFirstSource=false,settledCheckpoint=false,confirmPayroll?:()=>void):Promise<void> {
-  const perf=beginPerfOperation('finance-income-sync');
-  let success=false;
-  const requested=changedYears?new Set(changedYears):undefined;
-  const options={forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true} as const;
-  const yearsForSource=()=>[...(requested??new Set([...this.index.incomeYears,...this.records().map(incomeYear)]))].sort();
-  const documents=(years:readonly string[]):IncomeDocument[]=>{
-   const records=this.records();
-   return years.map(year=>({format:'payroll-income-v1',year,records:records.filter(r=>incomeYear(r)===year).map(toPublicIncomeRecord).sort((a,b)=>a.id-b.id)}));
-  };
-  try {
-   for(let attempt=0;attempt<8;attempt++){
-    // The caller may have just verified all years under the same lock.
-    // The mandatory prewrite refresh still checks the entire live source.
-    if(!reuseFirstSource||attempt>0)await perf.measure('source-refresh',()=>this.refresh({...options,rememberNavigation:false}));
-    checkSource?.();
-    const years=yearsForSource();
-    if(years.some(year=>!/^(19|20|21)\d{2}$/.test(year)))throw new Error('収入連携の支給年が不正です。');
-    if(!years.length){success=true;return;}
-    const expected=documents(years),path=this.storagePath('income');
-    const plans:Array<{current:IncomeDocument;file:Pick<RemoteFile,'id'|'etag'|'size'>|null;equal:boolean}>=[];
-    for(let offset=0;offset<expected.length;offset+=3){
-     const group=await Promise.allSettled(expected.slice(offset,offset+3).map(async current=>{
-      const file=await perf.measure('income-read',()=>this.graph.read(path,`${current.year}.enc`,MAX_YEAR,true));
-      let equal=false;
-      if(file){
-       const env=parseEnvelope(file.text,'income');if(env.salt!==this.salt)throw new Error('収入連携ファイルの暗号鍵が異なります。');
-       equal=same(await decryptJson<IncomeDocument>('income',file.text,this.unlocked()),current);
-      }
-      return {current,file:file?{id:file.id,etag:file.etag,size:file.size}:null,equal};
-     }));
-     for(const result of group){if(result.status==='rejected')throw result.reason;plans.push(result.value);}
-    }
-    // Recheck all source years once before the first write, including new
-    // payment years discovered during a full rebuild.
-    await perf.measure('income-prewrite-refresh',()=>this.refresh({...options,rememberNavigation:false}));
-    confirmPayroll?.();
-    checkSource?.();
-    if(!same(yearsForSource(),years)||!same(documents(years),expected))continue;
-    const verified=new Map<string,Pick<RemoteFile,'id'|'etag'|'size'>>();
-    let collision=false;
-    for(const {current,file,equal} of plans){
-     const name=`${current.year}.enc`;
-     if(!equal){
-      try{await perf.measure('income-write',async()=>this.graph.write(path,name,await encryptJson('income',current,this.unlocked(),this.salt),file,MAX_YEAR));}
-      catch(error){if(isCollision(error)){collision=true;break;}throw error;}
-     }
-     // An unchanged authenticated income document only needs a fresh identity
-     // check. Changed or incomplete metadata takes the full readback path.
-     if(equal&&file&&typeof this.graph.metadata==='function'){
-      const live=await perf.measure('income-verify',()=>this.graph.metadata(path,name,true));
-      if(live&&live.id===file.id&&live.etag===file.etag&&typeof file.size==='number'&&Number.isSafeInteger(file.size)&&file.size>0&&live.size===file.size){
-       verified.set(name,file);
-       continue;
-      }
-     }
-     const live=await perf.measure('income-verify',()=>this.graph.read(path,name,MAX_YEAR,true));
-     if(!live)throw new Error(`${current.year}年の収入ファイルを確認できません。`);
-     if(!same(await decryptJson<IncomeDocument>('income',live.text,this.unlocked()),current)){collision=true;break;}
-     verified.set(name,{id:live.id,etag:live.etag,size:live.size});
-     // A verified derived-file write is another safe interruption boundary.
-     // The next dispatched write revokes the receipt durably before sending.
-     if(settledCheckpoint)await this.graph.markUploadCheckpoint?.();
-    }
-    if(collision)continue;
-    // Register once, then revalidate the authoritative source. This also
-    // catches a source change during the index write itself.
-    // The prewrite refresh checked the live index. For every sync,
-    // registered years need no intermediate no-op read; the final refresh
-    // still verifies registration and retries if the source changed.
-    if(!years.every(year=>this.index.incomeYears.includes(year)))
-     await perf.measure('income-register',()=>this.registerYears(years,'incomeYears'));
-    let observed:{index:Index;file:VerifiedFileVersion}|undefined;
-    await perf.measure('income-postwrite-refresh',()=>this.refresh(checkSource?{...options,onVerifiedIndex:value=>{observed=value;}}:options));
-    checkSource?.();
-    if(!years.every(year=>this.index.incomeYears.includes(year))||!same(yearsForSource(),years)||!same(documents(years),expected))continue;
-    // Earlier income files can change while later ones are written. Verify
-    // their identities at the shared final boundary, without decrypting again.
-    // Bulk mutations previously performed a separate full income audit here.
-    // Reuse the authenticated readbacks, checking their live identities and
-    // the index around that sweep (also for a single payment year).
-    const finalIndex=checkSource?(observed&&same(observed.index,this.index)?observed:await this.readIndex()):undefined;
-    if(finalIndex&&!same(finalIndex.index,this.index))continue;
-    if(years.length>1||checkSource){
-     const entries=[...verified];
-     for(let offset=0;offset<entries.length;offset+=3){
-      const group=await Promise.allSettled(entries.slice(offset,offset+3).map(async ([name,prior])=>{
-       const live=typeof this.graph.metadata==='function'?await this.graph.metadata(path,name,true):await this.graph.read(path,name,MAX_YEAR,true);
-       return Boolean(live&&live.id===prior.id&&live.etag===prior.etag&&live.size===prior.size);
-      }));
-      for(const result of group){if(result.status==='rejected')throw result.reason;if(!result.value)collision=true;}
-      if(collision)break;
-     }
-     if(collision)continue;
-    }
-    if(finalIndex){
-     const live=await this.readIndex();
-     if(live.file.id!==finalIndex.file.id||live.file.etag!==finalIndex.file.etag||live.file.size!==finalIndex.file.size||!same(live.index,finalIndex.index))continue;
-    }
-    checkSource?.();
-    if(settledCheckpoint)await this.graph.markUploadCheckpoint?.();
-    success=true;return;
-   }
-   throw new Error('収入同期中に明細または連携データが更新され続けたため、中断しました。後で「連携データを再生成」を実行してください。');
-  } finally{perf.finish(success);}
+  return confirmed?.isCurrent()?confirmed:null;
  }
 
 }

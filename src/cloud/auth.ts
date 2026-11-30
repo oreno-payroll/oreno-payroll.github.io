@@ -523,6 +523,9 @@ function installHomeLock(scope:string):void {
  * 別途明示的に記憶したブラウザ鍵以外は永続化しない。 */
 async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
  const id=clientId();
+ const reportResume=(route:'shared-worker'|'remembered-browser',candidate:PayrollVault):void=>{
+  try{if(sessionStorage.getItem('payroll-perf-diagnostics')==='1')console.info(`[Payroll startup] key-source=${route}, snapshot=${candidate.isShowingSnapshot()?'restored':'miss'}`);}catch{/* optional diagnostics only */}
+ };
  clearTabUnlock();
  const startEpoch=tabLocks.epoch();
  const workerGeneration=await captureKeyGeneration();
@@ -551,7 +554,7 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
       vault=candidate;
       await rememberKey(scope,session.key,session.salt,workerGeneration);
       requireCurrentLockEpoch(startEpoch);
-      installHomeLock(scope);
+      installHomeLock(scope);reportResume('shared-worker',candidate);
       return candidate;
      } catch(error) {
       if(!tabLocks.check())throw error;
@@ -562,7 +565,8 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
      }
     }
     // Only a separately approved, per-browser CryptoKey may unlock across restarts.
-    // Always verify the current OneDrive index, never the short-lived navigation snapshot.
+    // Always decrypt the current OneDrive index first. An exact root match may
+    // then restore the existing tab-scoped display snapshot, never write authority.
     if(!indexReadFailure&&tabLocks.canAutoResumePersistent()){
      try {
       const stored=await readRememberedBrowserKey(scope);
@@ -582,10 +586,12 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
        }
        requireCurrentLockEpoch(startEpoch);
        const session=candidate.sessionKey();
+       await candidate.resumeFromSnapshot(session.key,session.salt,true);
+       requireCurrentLockEpoch(startEpoch);
        await rememberKey(scope,session.key,session.salt,workerGeneration);
        requireCurrentLockEpoch(startEpoch);
        if(!tabLocks.acceptUnlock(startEpoch))throw new Error('ロック状態が変更されました。');
-       vault=candidate;installHomeLock(scope);return candidate;
+       vault=candidate;installHomeLock(scope);reportResume('remembered-browser',candidate);return candidate;
       }
       // Browser storage was evicted or the local key was corrupt. No automatic retry.
       tabLocks.suspendPersistentAutoResume();

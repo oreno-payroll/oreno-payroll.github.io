@@ -39,6 +39,7 @@ const pdf=new Blob(['%PDF-1.7 synthetic-only'],{type:'application/pdf'});
 const rec={id:7,savedAt:'2026-01-01',revision:1,fileName:'synthetic-only.pdf',form:{targetMonth:'2026-01'},pages:1,pdfSize:pdf.size,pdfType:pdf.type,fileHash:'a'.repeat(64),warningsAcknowledged:true,originalId:'fixture-one',originalMonth:'2026-01'};
 let before,after,reads,downloads,failAt;
 const vault={
+ async pdfNavigationCandidate(){return null;},
  async refresh(opts){assert.equal(opts.forceFresh,true);assert.equal(opts.reuseVerifiedYears,true);assert.equal(opts.bulkYearMetadata,true);reads++;if(failAt===reads)throw Error('fixture network failure');return structuredClone(reads===1?before:after);},
  records(){throw Error('single viewer must not use a stale in-memory snapshot');},
  async original(record){downloads++;assert.equal(record.id,7);return pdf;},

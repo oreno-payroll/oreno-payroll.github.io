@@ -31,7 +31,8 @@ assert.match(navigationFeedback({operation:'delete-income-partial'}).message,/�
 assert.equal(navigationFeedback({operation:'edit-year-partial'}).kind,'partial');
 rememberNavigationNotice({operation:'delete-original-partial'},authEpoch());
 assert.match(navigationFeedback(takeNavigationNotice(authEpoch())).message,/原本の整理は未確認/);
-assert.match(navigationFeedback(notice).message,/3件.*Finance/);
+assert.equal(navigationFeedback(notice).message,'明細3件を保存しました。');
+for(const operation of ['edit-saved','delete-saved'])assert.doesNotMatch(navigationFeedback({operation}).message,/Finance/);
 rememberNavigationNotice(notice,authEpoch());clearNavigationNotice();assert.equal(items.has(key),false);
 console.log('PASS: bounded outcome-only tab handoff, one-time consume, expiry, account invalidation');
 class StubElement{
@@ -130,8 +131,8 @@ assert.equal(noticeReason(classified('GraphReadStageError',{stage:'transport'}))
 assert.equal(noticeReason(classified('GraphReadStageError',{stage:'auth'})),'graph-auth');
 assert.equal(noticeReason(classified('MicrosoftSignInRequiredError')),'auth');
 assert.equal(noticeReason(classified('GraphLockError')),'lock');
-assert.equal(noticeReason(classified('PayrollPartialSuccessError',{stage:'income-sync',cause:classified('GraphTimeoutError')})),'finance');
-assert.equal(noticeReason(classified('PayrollPartialSuccessError',{stage:'income-sync',cause:classified('GraphWriteUncertainError')})),'unknown');
+assert.equal(noticeReason(classified('PayrollPartialSuccessError',{stage:'original-trash',cause:classified('GraphTimeoutError')})),'graph-timeout');
+assert.equal(noticeReason(classified('PayrollPartialSuccessError',{stage:'original-trash',cause:classified('GraphWriteUncertainError')})),'unknown');
 recordNotification('edit-income-partial','partial','unknown');
 assert.match(noticeSummary(notificationHistory().entries[0]),/一部完了.*保存結果が不明/);
 assert.doesNotMatch(items.get(NOTICE_HISTORY_KEY)??'',/synthetic private detail/);

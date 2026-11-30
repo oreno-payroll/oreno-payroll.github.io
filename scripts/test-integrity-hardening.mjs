@@ -74,32 +74,12 @@ const put=async(graph,path,text)=>{const bytes=encoder.encode(text).byteLength;g
  console.log('PASS: orphan annual file can be authenticated, inspected, and explicitly recovered');
 }
 {
- const {graph,vault}=await open();
- await vault.saveBatch([await sample(17,'2026-04')]);
- let injected=false;
- graph.hooks.write=async(path)=>{
-  if(path!=='payroll/income/2026.enc'||injected)return;
-  injected=true;
-  const other=await sample(18,'2026-05');const current=vault.records()[0];
-  const yearPath='payroll/statements/2026.enc';
-  await put(graph,yearPath,await encryptJson('year',{
-   format:'payroll-annual-v1',records:[current,cloudRecord(other,crypto.randomUUID(),'2026-05')],deleted:[]
-  },vault.sessionKey().key,vault.sessionKey().salt));
- };
- // Make the income document stale so a second, conflicting update is required.
- const incomePath='payroll/income/2026.enc';
- await put(graph,incomePath,await encryptJson('income',{format:'payroll-income-v1',year:'2026',records:[]},vault.sessionKey().key,vault.sessionKey().salt));
- await vault.syncIncome(new Set(['2026']));
- const actual=await decryptJson('income',graph.files.get(incomePath).text,vault.sessionKey().key);
- assert.deepEqual(actual.records.map(r=>r.id),[17,18]);
- console.log('PASS: a source update during income write is detected and stale income is regenerated');
-}
-{
- const {graph,vault}=await open();await vault.saveBatch([await sample(19)]);
- graph.hooks.write=async path=>{if(path==='payroll/income/2026.enc')throw new Error('income offline');};
- await assert.rejects(vault.remove(19),/削除済みですが/);
- assert.equal((await vault.refresh({forceFresh:true})).length,0);
- console.log('PASS: partial deletion reports committed statement and unsynced income distinctly');
+ const {graph,vault}=await open();const path='payroll/income/2026.enc';
+ await put(graph,path,await encryptJson('income',{format:'payroll-income-v1',year:'2026',records:[]},vault.sessionKey().key,vault.sessionKey().salt));
+ const old=graph.files.get(path);graph.hooks.read=graph.hooks.write=async p=>{if(p.includes('/income/'))throw Error('retired path');};
+ await vault.saveBatch([await sample(17,'2026-04')]);await vault.remove(17);
+ assert.equal((await vault.refresh({forceFresh:true})).length,0);assert.deepEqual(graph.files.get(path),old);
+ console.log('PASS: retired income untouched through registration and deletion');
 }
 {
  const {graph,vault}=await open();

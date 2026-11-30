@@ -19,7 +19,7 @@ const form=year=>({targetMonth:`${year}-05`,paymentDate:`${year}-06-01`,job:'sid
 const originalId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const record=(year,revision=1)=>({id:Number(year),revision,form:form(year),savedAt:'2026-06-01',fileName:`synthetic-${year}.pdf`,
  originalId,originalMonth:'2026-05',pdfSize:pdf.length,pdfType:'application/pdf',fileHash:hash,pages:1,warningsAcknowledged:true});
-const index={format:'payroll-index-v1',years:[...years],incomeYears:[]};
+const index={format:'payroll-index-v2',years:[...years]};
 const document=records=>({format:'payroll-annual-v1',records,deleted:[]});
 const files=new Map();let serial=0,snapshot=null;
 const put=(path,content)=>{const text=typeof content==='string'?content:JSON.stringify(content);
@@ -116,7 +116,7 @@ assert.match(source,/const old=await vault\.refresh\(\{forceFresh:true,reuseVeri
 assert.match(source,/await vault\.refresh\(\{forceFresh:true\}\)/);
 // Two additional live checks are required for the direct PDF viewer.
 const direct=source.slice(source.indexOf('export async function getRecord('),source.indexOf('export async function getOriginalForBatchExport('));
-assert.equal(direct.match(/vault\.refresh\(\{\.\.\.freshReadOnlyOptions,recordId:id(?:,initialPdfRead:true)?\}\)/g)?.length,2);
+assert.equal(direct.match(/vault\.refresh\(\{\.\.\.freshReadOnlyOptions,recordId:id(?:,initialPdfRead:true,onOriginalCandidate:original!\.start)?\}\)/g)?.length,2);
 assert.equal(direct.match(/initialPdfRead:true/g)?.length,1,'only the pre-download direct read may reuse live unlock');
 assert.equal(source.match(/vault\.refresh\(freshReadOnlyOptions\)/g)?.length,3);
 assert.doesNotMatch(source.slice(source.indexOf('export async function saveRecordsSkippingDuplicates'),source.indexOf('export async function updateRecordMetadata')),/freshReadOnlyOptions/);

@@ -10,7 +10,7 @@ const uploadCss = source('public/styles/upload.css');
 const uploadTs = source('src/upload.ts');
 assert.match(home, /<nav class="site-nav"/);
 assert.match(home, /<a class="site-nav__link" href=".\/backup\/index.html">設定<\/a>/);
-assert.match(home, /<div class="page-heading">[\s\S]*?<a class="btn btn--primary dashboard-upload" data-status-actions href=".\/upload\/index.html" aria-label="PDFを追加">/);
+assert.match(home, /<div class="page-heading">[\s\S]*?<a class="btn btn--primary dashboard-upload" href=".\/upload\/index.html" aria-label="PDFを追加">/);
 assert.doesNotMatch(home, /本業と副業の収入を、ひとつの場所で。/);
 const dashboardCss = source('public/styles/dashboard.css');
 

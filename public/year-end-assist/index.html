@@ -2,7 +2,7 @@
 <html lang="ja"><head>
 
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1, interactive-widget=resizes-content"><meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: https://graph.microsoft.com https://login.microsoftonline.com https://my.microsoftpersonalcontent.com https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.blob.core.windows.net; frame-src 'self' blob: https://login.microsoftonline.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: https://graph.microsoft.com https://login.microsoftonline.com https://my.microsoftpersonalcontent.com https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.blob.core.windows.net; frame-src 'self' blob: https://login.microsoftonline.com https://login.live.com https://account.live.com; object-src 'none'; base-uri 'self'; form-action 'self'">
   <script src="../frame-guard.js"></script>
 <script src="../theme.js"></script>
 <meta name="theme-color" content="#f5f7fb"><title>年末調整サポート | Payroll</title>
@@ -31,7 +31,7 @@
 
   <section id="yea-directory" class="yea-directory" aria-labelledby="yea-people-heading">
    <section class="card yea-directory-card">
-    <div class="yea-directory-heading"><h2 id="yea-people-heading">従業員一覧</h2><div class="yea-directory-actions" data-status-actions><button type="button" class="btn btn--ghost btn--small" id="yea-people-refresh">最新データを確認</button><button type="button" class="btn btn--secondary btn--small" id="yea-create-open">従業員を追加</button></div></div>
+    <div class="yea-directory-heading"><h2 id="yea-people-heading">従業員一覧</h2><div class="yea-directory-actions"><button type="button" class="btn btn--ghost btn--small" id="yea-people-refresh">最新データを確認</button><button type="button" class="btn btn--secondary btn--small" id="yea-create-open">従業員を追加</button></div></div>
     <p class="read-result read-result--warning" id="yea-people-freshness" role="status" hidden></p>
     <div id="yea-person-list" class="yea-person-list"></div>
     <p id="yea-person-empty" class="yea-empty">読み込み中…</p>
@@ -48,7 +48,7 @@
     </div>
    </section>
     <div id="yea-year-error" class="read-result read-result--warning" role="alert" hidden>暦年データを取得できませんでした。</div>
-    <button type="button" class="btn btn--secondary btn--small" id="yea-year-retry" data-status-actions hidden>再読み込み</button>
+    <button type="button" class="btn btn--secondary btn--small" id="yea-year-retry" hidden>再読み込み</button>
     <p class="read-result read-result--warning" id="yea-name-warning" role="status" hidden></p>
     <section class="yea-stats" aria-label="課税支給額の集計">
      <div class="card yea-stat yea-stat--total"><span>年間課税支給額</span><strong id="yea-total" title="この金額を選択してコピーできます">0円</strong><p id="yea-draft-annual" class="yea-draft-preview" role="status" aria-live="polite" hidden></p><p id="yea-total-missing" class="yea-total-missing" role="status" aria-live="polite" hidden></p><p id="yea-total-missing-note" class="yea-total-missing-note" hidden></p></div>
@@ -74,7 +74,7 @@
               <input id="yea-pdfs" type="file" accept=".pdf,application/pdf" multiple hidden>
             </section>
             <section class="card file-panel" aria-labelledby="yea-files-heading">
-              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools" data-status-actions><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて外す</button></div></div>
+              <div class="panel-title-row"><div><h2 id="yea-files-heading">明細一覧 <span class="count-badge" id="yea-file-count">0件</span></h2></div><div class="yea-file-tools"><button type="button" class="btn btn--ghost btn--small" id="yea-download-pdfs" disabled title="保存済みのPDFをZIP保存">PDFをZIP保存</button><button type="button" class="btn btn--ghost btn--small" id="yea-clear-all" hidden>新規をすべて外す</button></div></div>
               <div class="file-list-empty" id="yea-files-empty"><span class="file-list-empty__icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/></svg></span><strong>明細はまだありません</strong><p>PDFを追加してください。</p></div>
               <ul class="file-list" id="yea-drafts" aria-label="保存済み・追加予定の明細一覧" hidden></ul>
               <div class="file-panel__foot"><span class="status-dot"></span><span id="yea-parse-state" role="status" aria-live="polite">PDF追加待ち</span></div>
@@ -126,10 +126,10 @@
             </div>
           </section>
         </div>
-        <div class="yea-upload-savebar"><div class="yea-upload-status"><span id="yea-upload-progress" role="status" aria-live="polite"></span></div><button type="button" class="btn btn--primary" id="yea-save-all" data-status-actions disabled>すべて保存</button>
+        <div class="yea-upload-savebar"><div class="yea-upload-status"><span id="yea-upload-progress" role="status" aria-live="polite"></span></div><button type="button" class="btn btn--primary" id="yea-save-all" disabled>すべて保存</button>
         <section id="yea-save-recovery" class="yea-save-recovery" hidden>
           <p id="yea-save-recovery-status" role="status" aria-live="polite"></p>
-          <div class="yea-save-recovery__actions" data-status-actions><button type="button" class="btn btn--secondary" id="yea-save-recheck">保存結果を確認</button></div>
+          <div class="yea-save-recovery__actions"><button type="button" class="btn btn--secondary" id="yea-save-recheck">保存結果を確認</button></div>
         </section></div>
         <section id="yea-save-result" class="yea-save-result" role="status" aria-live="polite" hidden></section>
 
@@ -159,7 +159,7 @@
           </div>
           <p class="validation-message is-error" id="yea-forecast-error" hidden></p>
           <p class="validation-message is-error" id="yea-bonus-error" hidden></p>
-          <div class="yea-forecast-actions"><span class="yea-save-hint" id="yea-forecast-state" role="status" aria-live="polite"></span><button type="button" class="btn btn--primary" id="yea-commit" data-status-actions disabled>見込みをまとめて保存</button></div>
+          <div class="yea-forecast-actions"><span class="yea-save-hint" id="yea-forecast-state" role="status" aria-live="polite"></span><button type="button" class="btn btn--primary" id="yea-commit" disabled>見込みをまとめて保存</button></div>
         </div>
       </div>
     </details>
@@ -170,9 +170,9 @@
      <section id="yea-memo-conflict" aria-labelledby="yea-memo-conflict-heading" hidden>
       <h3 id="yea-memo-conflict-heading">現在保存されているメモ</h3>
       <textarea id="yea-memo-latest" class="yea-memo-textarea" aria-labelledby="yea-memo-conflict-heading" rows="5" readonly></textarea>
-      <div class="yea-memo-actions"><span>確認後も入力中のメモは保持します。再度保存すると入力欄の内容を保存します。</span><button class="btn btn--ghost" id="yea-memo-review" data-status-actions type="button" disabled>確認して編集を続ける</button></div>
+      <div class="yea-memo-actions"><span>確認後も入力中のメモは保持します。再度保存すると入力欄の内容を保存します。</span><button class="btn btn--ghost" id="yea-memo-review" type="button" disabled>確認して編集を続ける</button></div>
      </section>
-     <div class="yea-memo-actions"><span id="yea-memo-state" role="status" aria-live="polite"></span><button class="btn btn--primary" id="yea-save-memo" data-status-actions type="button" disabled>メモを保存</button></div>
+     <div class="yea-memo-actions"><span id="yea-memo-state" role="status" aria-live="polite"></span><button class="btn btn--primary" id="yea-save-memo" type="button" disabled>メモを保存</button></div>
     </section>
    </div>
   </div>

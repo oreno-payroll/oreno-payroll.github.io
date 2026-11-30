@@ -9,14 +9,9 @@ assert.deepEqual({net:converted.netPaymentYen,gross:converted.grossPaymentYen,ta
 const src=readFileSync(new URL('../src/cloud/vault.ts',import.meta.url),'utf8');
 const backup=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/backup/index.html',import.meta.url),'utf8');
-assert.match(src,/\.map\(toPublicIncomeRecord\)/);
-assert.match(src,/async syncIncome\(/);
-assert.match(backup,/['"]payroll-income-publish['"]/);
-assert.match(backup,/vault\.syncIncome\(\)/);
-assert.match(ui,/id="payroll-income-publish"/);
-// The numeric grossPaymentYen field is verified above using real conversion.
-// Display text is not part of the Finance data contract.
-assert.match(ui, /<h3 id="settings-finance-income-title">Finance連携用の収入データ<\/h3>/);
+assert.doesNotMatch(src,/syncIncome|inspectIncomeConsistency|toPublicIncomeRecord/);
+assert.match(src,/confirmAuthoritativeWrite/);
+assert.doesNotMatch(backup+ui,/payroll-income-(?:publish|cutover)/);
 assert.match(ui,/id="cloud-cleanup-check"/);
 assert.match(ui,/id="legacy-cleanup-check"/);
 console.log('PASS: Finance income fields, sync, manual republish and cleanup controls coexist');

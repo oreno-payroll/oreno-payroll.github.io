@@ -5,7 +5,7 @@ export type YearFileId = string & {readonly __yearEndYearFileId:unique symbol};
 export type PayKind = 'salary' | 'bonus';
 export type EstimateMethod = 'latest' | 'average3' | 'manual';
 export type PersonState = 'active'|'deleting'|'deleted';
-export interface PersonIndexEntry {id:PersonId;state:PersonState;createdAt:string;updatedAt:string}
+export interface PersonIndexEntry {id:PersonId;state:PersonState;createdAt:string;updatedAt:string;label?:{displayName:string;alias:string}}
 export interface PersonIndex {format:'payroll-year-end-index-v1';persons:PersonIndexEntry[]}
 export interface PersonProfile {format:'payroll-year-end-person-v1';id:PersonId;displayName:string;alias:string;createdAt:string;updatedAt:string;yearFiles:Record<string,YearFileId>}
 export interface DocumentRecord {
@@ -62,7 +62,7 @@ export function emptyIndex():PersonIndex{return {format:'payroll-year-end-index-
 export function emptyYear(personId:PersonId,year:number):YearData{if(!validYear(year))throw new Error('暦年が不正です。');return {format:'payroll-year-end-year-v1',personId,calendarYear:year,documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[],confirmedAt:null,history:[],memo:''};}
 export function validateIndex(raw:unknown):PersonIndex{
  const v=raw as PersonIndex;if(v?.format!=='payroll-year-end-index-v1'||!Array.isArray(v.persons)||v.persons.length>2000)throw new Error('従業員索引の形式が不正です。');
- const ids=new Set<string>();for(const p of v.persons){if(!isUuid(p?.id)||ids.has(p.id)||!['active','deleting','deleted'].includes(p.state)||typeof p.createdAt!=='string'||typeof p.updatedAt!=='string')throw new Error('従業員索引が破損しています。');ids.add(p.id);}return v;
+ const ids=new Set<string>();for(const p of v.persons){if(!isUuid(p?.id)||ids.has(p.id)||!['active','deleting','deleted'].includes(p.state)||typeof p.createdAt!=='string'||typeof p.updatedAt!=='string')throw new Error('従業員索引が破損しています。');if(p.label!==undefined&&(!p.label||typeof p.label.displayName!=='string'||p.label.displayName.length<1||p.label.displayName.length>80||typeof p.label.alias!=='string'||p.label.alias.length>80))throw new Error('従業員索引の表示名が不正です。');ids.add(p.id);}return v;
 }
 export function validateProfile(raw:unknown,id:PersonId):PersonProfile{
  const p=raw as PersonProfile;if(p?.format!=='payroll-year-end-person-v1'||p.id!==id||typeof p.displayName!=='string'||p.displayName.length<1||p.displayName.length>80||typeof p.alias!=='string'||p.alias.length>80||typeof p.createdAt!=='string'||typeof p.updatedAt!=='string'||!p.yearFiles||typeof p.yearFiles!=='object'||Array.isArray(p.yearFiles))throw new Error('従業員情報が破損しています。');

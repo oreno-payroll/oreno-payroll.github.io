@@ -125,7 +125,7 @@ const vaultApi=runInNewContext(strip(read('src/cloud/vault.ts'))+'\n({PayrollVau
  PayrollPartialSuccessError:class extends Error{},
 });
 const emptyDoc=()=>({format:'payroll-annual-v1',records:[],deleted:[]});
-const vaultIndex=(year)=>({format:'payroll-index-v1',years:year?['2026']:[],incomeYears:[]});
+const vaultIndex=(year)=>({format:'payroll-index-v2',years:year?['2026']:[]});
 const simulate=async({existing,conflict,known=false})=>{
  const state={indexReads:0,yearReads:0,writes:0,registered:0,existing,conflicted:false,record:emptyDoc()};
  const g={async write(_parts,name){state.writes++;

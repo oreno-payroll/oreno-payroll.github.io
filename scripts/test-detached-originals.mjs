@@ -14,7 +14,7 @@ async function fixture(){
  const key=await crypto.subtle.importKey('raw',new Uint8Array(32),{name:'AES-GCM'},false,['encrypt','decrypt']);
  const cipher=await encryptBytes('original',new TextEncoder().encode('%PDF-1.4\nbody'),key);
  const state={yearEtag:'y1',indexEtag:'i1',otherYear:false,referenceOrphan:false,deletes:[],reads:0};
- const index={format:'payroll-index-v1',years:['2026'],incomeYears:[]};
+ const index={format:'payroll-index-v2',years:['2026']};
  const graph={
  async withWriteLock(operation){return operation();},
   async listFolder(p){if(p.at(-1)==='statements')return [{name:'2026.enc',folder:false,etag:state.yearEtag},...(state.otherYear?[{name:'2025.enc',folder:false,etag:'orphan-year'}]:[])];throw new Error('unexpected listFolder');},

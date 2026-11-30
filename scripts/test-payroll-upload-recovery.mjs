@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {inspectUploadRecovery,requireSafeUploadRecovery,uploadRecoveryMessage} from '../src/storage/uploadRecovery.ts';
-import {incompleteDeleteIncomeNotice,incompleteDeleteOriginalNotice} from '../src/ui/deleteOutcome.ts';
+import {incompleteDeleteOriginalNotice} from '../src/ui/deleteOutcome.ts';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const signature=r=>JSON.stringify([r.id,r.fileHash,r.form,r.employerId,r.revision]);
 const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
@@ -15,15 +15,13 @@ const mock=(data=records,originals=[],options={})=>({
  refresh:async()=>{inspections++;if(options.changeOnSecond&&inspections===2)return [...data,{id:99,fileHash:b,form:form('2026-12','2027'),revision:1}];return data;},
  inspectDetachedOriginals:async()=>({generation:'',indexEtag:'synthetic-index',years:[],originals:options.newOrphan&&inspections>=2?[{month:'2026-12',hash:b}]:originals}),
  inspectDetachedUploadMatches:async(report,pending)=>report.originals.filter(o=>pending.some(p=>p.fileHash===o.hash)).map(o=>({targetMonth:o.month,fileHash:o.hash})),
- inspectIncomeConsistency:async requested=>{years=[...requested].sort();return options.staleYears??[];},
  original:async()=>{verified++;if(options.failOriginal)throw new Error('PDF_SHA_MISMATCH');return new Blob(['%PDF-SYNTHETIC']);},
  write:async()=>{writes++;throw new Error('Read-only recovery must not write');},
 });
 {
  inspections=0;verified=0;const r=await inspectUploadRecovery(mock(),attempt,signature);
- assert.deepEqual(r,{saved:1,attempted:2,originalsVerified:1,detached:0,incomeUnsyncedYears:[]});
+ assert.deepEqual(r,{saved:1,attempted:2,originalsVerified:1,detached:0});
  assert.equal(inspections,2);assert.equal(verified,1);assert.equal(writes,0);
- assert.deepEqual(years,['2026','2027'],'payment year, not target year');
  requireSafeUploadRecovery(r);
 }
 {
@@ -45,12 +43,6 @@ const mock=(data=records,originals=[],options={})=>({
  assert.equal(r.saved,0,'wrong employer cannot count as saved');
 }
 {
- inspections=0;const r=await inspectUploadRecovery(mock(records,[],{staleYears:['2026']}),attempt,signature);
- assert.equal(r.saved,1);assert.deepEqual(r.incomeUnsyncedYears,['2026']);
- assert.throws(()=>requireSafeUploadRecovery(r),/Finance連携/);
- assert.match(uploadRecoveryMessage(r),/PDF原本.*給与明細.*Finance連携：未同期/);
-}
-{
  inspections=0;await assert.rejects(()=>inspectUploadRecovery(mock(records,[],{failOriginal:true}),attempt,signature),/PDF_SHA_MISMATCH/);
 }
 {
@@ -70,41 +62,37 @@ const mock=(data=records,originals=[],options={})=>({
  inspections=0;let evidence;
  const vault=mock();vault.inspectIncomeConsistency=async()=>{throw new Error('Finance must not be read before payroll commit');};
  vault.inspectDetachedUploadMatches=async()=>{throw new Error('Empty inventory must not trigger another read');};
- await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},false);
- assert.deepEqual(evidence.candidateIncomeYears,['2026']);
+ await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},true);
+ assert.deepEqual(evidence.matches,[]);
 }
 {
  let scans=0;const vault=mock();vault.inspectDetachedOriginals=async()=>({generation:'',indexEtag:'synthetic-index',years:[],originals:++scans===1?[{month:'2025-01',hash:c}]:[{month:'2026-12',hash:b}]});
- await assert.rejects(()=>inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,false),/PDF原本の一覧が照合中に変更/);
+ await assert.rejects(()=>inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,true),/PDF原本の一覧が照合中に変更/);
  assert.equal(scans,2);
 }
 {
  let scans=0;const vault=mock();inspections=0;
  const original=vault.inspectDetachedOriginals;
  vault.inspectDetachedOriginals=async()=>{assert.equal(inspections,1,'clean inventory follows latest record verification');scans++;return original();};
- await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,false);
+ await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,true);
  assert.equal(scans,1,'clean locked upload scans the full original tree once');
 }
 {
  let scans=0;const vault=mock(records,[{month:'2025-01',hash:b}]);
  const original=vault.inspectDetachedOriginals;vault.inspectDetachedOriginals=async()=>{scans++;return original();};
- const result=await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,false);
+ const result=await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,true);
  assert.equal(scans,2);assert.equal(result.detached,1,'cross-month recovery still scans twice');
 }
 {
  let evidence;const scopes=[];const vault=mock();
  inspections=0;
  vault.inspectDetachedOriginals=async(_reuse,scope,expected)=>{assert.deepEqual(expected,records);scopes.push(scope);return {generation:'',indexEtag:'synthetic-index',years:[],originals:[]};};
- await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},false,['2026-12']);
+ await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},true,['2026-12']);
  assert.deepEqual(scopes,[['2026-12']]);assert.deepEqual(evidence.scope,['2026-12']);
  assert.equal(inspections,0,'scoped ordinary inventory owns the physical baseline verification');
 }
 await assert.rejects(()=>inspectUploadRecovery(mock(),[{...attempt[0],fileHash:'INVALID'}],signature),/保存対象を確認できません/);
 assert.equal(writes,0);
-assert.match(incompleteDeleteIncomeNotice(),/明細の削除は完了しました/);
-assert.match(incompleteDeleteIncomeNotice(),/もう一度削除する必要はありません/);
-assert.match(incompleteDeleteIncomeNotice(),/連携データを再生成/);
-assert.doesNotMatch(incompleteDeleteIncomeNotice(),/削除できませんでした/);
 assert.match(incompleteDeleteOriginalNotice(),/もう一度削除する必要はありません/);
 assert.match(incompleteDeleteOriginalNotice(),/未参照PDF原本の管理/);
 const upload=read('src/upload.ts'),main=read('src/main.ts'),edit=read('src/edit.ts'),html=read('public/upload/index.html');
@@ -119,8 +107,6 @@ assert.match(html,/id="upload-save-recheck"/);
 assert.doesNotMatch(html,/id="upload-save-reload"/);
 assert.match(html,/id="clear-files" hidden>すべて外す/);
 assert.match(read('public/year-end-assist/index.html'),/id="yea-download-pdfs"[^>]*>PDFをZIP保存/);
-assert.match(main,/await showOperationMessage\(\{title:'明細削除・一部完了',details:\[incompleteDeleteIncomeNotice\(\)\]/);
-assert.match(edit,/await showOperationMessage\(\{title:'明細削除・一部完了',details:\[incompleteDeleteIncomeNotice\(\)\]/);
 assert.doesNotMatch(main,/window\.alert\(`明細の削除は完了していますが/);
 assert.doesNotMatch(edit,/window\.alert\(`給与明細の削除は完了しました/);
 console.log('PASS: fail-closed Payroll upload recovery, no writes, real original verification, cross-tab change, double inspection, unified partial-delete messages, upload/ZIP labels');
@@ -132,7 +118,7 @@ console.log('PASS: fail-closed Payroll upload recovery, no writes, real original
  vault.inspectDetachedOriginals=async(reuse,scope,expected)=>{
   assert.deepEqual(expected,records);assert.deepEqual(scope,['2026-12']);scans++;return original();
  };
- await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,false,['2026-12']);
+ await inspectUploadRecovery(vault,attempt,signature,undefined,records,undefined,true,['2026-12']);
  assert.equal(scans,2,'both strict inventory boundaries retained');
  assert.equal(inspections,0,'second strict inventory replaces separate record refresh');
  console.log('PASS: scoped detached recovery integrates the physical baseline into both inventories');
@@ -142,12 +128,12 @@ console.log('PASS: fail-closed Payroll upload recovery, no writes, real original
  let scans=0,evidence;const vault=mock(records,[{month:'2026-12',hash:b}]);
  const original=vault.inspectDetachedOriginals;
  vault.inspectDetachedOriginals=async()=>{scans++;return original();};
- const result=await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},false,['2026-12'],true);
+ const result=await inspectUploadRecovery(vault,attempt,signature,undefined,records,value=>{evidence=value;},true,['2026-12'],true);
  assert.equal(result.detached,1);assert.equal(scans,1);assert.equal(evidence.matches.length,1);
  // Without a match, no saveBatch final scan would run: keep both checks.
  const unmatched=mock(records,[{month:'2026-12',hash:'d'.repeat(64)}]);scans=0;
  const scan=unmatched.inspectDetachedOriginals;unmatched.inspectDetachedOriginals=async()=>{scans++;return scan();};
- await inspectUploadRecovery(unmatched,attempt,signature,undefined,records,()=>{},false,['2026-12'],true);
+ await inspectUploadRecovery(unmatched,attempt,signature,undefined,records,()=>{},true,['2026-12'],true);
  assert.equal(scans,2);
  console.log('PASS: scoped matched recovery defers only the duplicate inventory to the mandatory saveBatch boundary');
 }
@@ -159,11 +145,11 @@ console.log('PASS: fail-closed Payroll upload recovery, no writes, real original
  const inventory=await vault.inspectDetachedOriginals();
  let scans=0;const scan=vault.inspectDetachedOriginals;vault.inspectDetachedOriginals=async(...args)=>{scans++;return scan(...args);};
  inspections=0;
- await inspectUploadRecovery(vault,incoming,signature,undefined,records,()=>{},false,scope,true,inventory);
+ await inspectUploadRecovery(vault,incoming,signature,undefined,records,()=>{},true,scope,true,inventory);
  assert.equal(scans,0);assert.equal(inspections,0);
  // Existing duplicate candidates require their own original verification and
  // a subsequent fresh strict inventory, not reuse of the earlier observation.
- await inspectUploadRecovery(vault,attempt,signature,undefined,records,()=>{},false,scope,true,inventory);
+ await inspectUploadRecovery(vault,attempt,signature,undefined,records,()=>{},true,scope,true,inventory);
  assert.equal(scans,1);
  console.log('PASS R14: ordinary locked strict inventory reuse; candidate read retains later boundary');
 }

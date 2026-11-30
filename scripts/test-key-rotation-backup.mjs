@@ -78,11 +78,20 @@ async function prepared(){
 }
 {
  const {graph,vault}=await prepared(),records=vault.records();
+ const oldYear=graph.files.get('payroll/statements/2026.enc'),r=records[0],secret=vault.sessionKey();
+ const oldOriginal=graph.files.get(`payroll/originals/2026/11/${r.originalId}.enc`);
+ const doc=await decryptJson('year',oldYear.text,secret.key);
+ doc.originalHints=[{generation:'',month:r.originalMonth,uuid:r.originalId,id:oldOriginal.id,etag:oldOriginal.etag,size:oldOriginal.size,fileHash:r.fileHash}];
+ await graph.write(['payroll','statements'],'2026.enc',await encryptJson('year',doc,secret.key,secret.salt),oldYear,30_000_000);
+ const originalAnnual=graph.files.get('payroll/statements/2026.enc');
  const directory=[{id:'emp_'+'d'.repeat(32),name:'架空勤務先',role:'main',current:true}];
  await vault.writeEmployerDirectory([],directory);
  const priorPaths=[...graph.files.keys()];
  const result=await vault.changePassphrase(previous,changed);
  assert.ok(result.generation);
+ const nextYear=graph.files.get(`payroll/versions/${result.generation}/statements/2026.enc`);
+ assert.equal((await decryptJson('year',nextYear.text,vault.sessionKey().key)).originalHints,undefined,'old-generation hints must not be copied');
+ assert.deepEqual(graph.files.get('payroll/statements/2026.enc'),originalAnnual,'old encrypted annual remains intact');
  assert.equal(vault.records().length,1);
  assert.equal((await vault.original(records[0])).size,records[0].pdfSize);
  const reopened=new PayrollVault(graph);
@@ -100,7 +109,7 @@ async function prepared(){
 }
 {
  const {graph,vault}=await prepared();
- graph.failOn='/income/2026.enc';
+ graph.failOn='/statements/2026.enc';
  await assert.rejects(vault.changePassphrase(previous,changed),/test offline/);
  graph.failOn=null;
  const reopened=new PayrollVault(graph);
@@ -319,7 +328,7 @@ async function preservedOriginalAfterDeletion(graph,vault,record,current,old){
  const current=`payroll/versions/${generation}/originals/2026/11/${record.originalId}.enc`,old=`payroll/originals/2026/11/${record.originalId}.enc`;
  const annualPath=`payroll/versions/${generation}/statements/2026.enc`,beforeAnnual=graph.files.get(annualPath);
  const {report,candidate}=await preservedOriginalAfterDeletion(graph,vault,record,current,old);
- await vault.trashDetachedOriginal(report,candidate,new Set(['2026']));
+ await vault.trashDetachedOriginal(report,candidate);
  assert.ok(!graph.files.has(current));assert.ok(graph.files.has(old));
  const reopened=new PayrollVault(graph);await reopened.unlock(changed);await reopened.refresh({forceFresh:true});
  const key=reopened.sessionKey().key;
@@ -343,7 +352,7 @@ for(const failReceipt of [false,true]){
  const current=`payroll/versions/${generation}/originals/2026/11/${record.originalId}.enc`,old=`payroll/originals/2026/11/${record.originalId}.enc`;
  const {report,candidate}=await preservedOriginalAfterDeletion(graph,vault,record,current,old);
  graph.failTrash=!failReceipt;graph.failReceipt=failReceipt;
- await assert.rejects(vault.trashDetachedOriginal(report,candidate,new Set(['2026'])),failReceipt?/test offline/:/synthetic trash failure/);
+ await assert.rejects(vault.trashDetachedOriginal(report,candidate),failReceipt?/test offline/:/synthetic trash failure/);
  graph.failOn=null;graph.failTrash=false;graph.failReceipt=false;
  const reopened=new PayrollVault(graph);await reopened.unlock(changed);await reopened.refresh({forceFresh:true});
  const index=await decryptJson('index',graph.files.get('payroll/index.enc').text,reopened.sessionKey().key);
@@ -351,4 +360,45 @@ for(const failReceipt of [false,true]){
  if(failReceipt){assert.ok(!graph.files.has(current));await assert.rejects(reopened.inspectOldEncryptedData(),/旧保存世代のPDF原本.*現行世代にありません/);}
  else assert.ok(graph.files.has(current));
  console.log('PASS A2: '+(failReceipt?'failed receipt preserves old-only original':'failed DELETE produces no receipt'));
+}
+
+// Phase 8B candidate: switching is explicit, preserves old ciphertext, and
+// never reintroduces income when the index, key or storage generation changes.
+{
+ const {graph,vault}=await prepared();
+ const secret=vault.sessionKey(),rootPath='payroll/index.enc',oldRoot=graph.files.get(rootPath);
+ const before=await decryptJson('index',oldRoot.text,secret.key);
+ const retired='payroll/income/2026.enc';graph.files.set(retired,{id:retired,etag:'retired',text:'retired ciphertext',size:18});const originalIncome=graph.files.get(retired);
+ const legacy=await encryptJson('index',{...before,format:'payroll-index-v1',incomeYears:['2026']},secret.key,secret.salt);
+ graph.files.set(rootPath,{...oldRoot,text:legacy,etag:'legacy',size:new TextEncoder().encode(legacy).length});
+ graph.writes=[];graph.reads=[];
+ await assert.rejects(new PayrollVault(graph).unlockWithKey(secret.key,secret.salt),/直接参照/);
+ await assert.rejects(vault.refresh({forceFresh:true}),/直接参照/);
+ assert.deepEqual(graph.writes,[]);
+ const compatible=await encryptJson('index',{...before,incomeYears:[]},secret.key,secret.salt);
+ graph.files.set(rootPath,{...oldRoot,text:compatible,etag:'compatible',size:new TextEncoder().encode(compatible).length});
+ const reopenedBefore=new PayrollVault(graph);await reopenedBefore.unlockWithKey(secret.key,secret.salt);await reopenedBefore.refresh({forceFresh:true});
+ graph.writes=[];graph.reads=[];
+ const directory=[{id:'emp_'+'c'.repeat(32),name:'架空勤務先',role:'main',current:true}];
+ await vault.writeEmployerDirectory([],directory);
+ await vault.saveBatch([await sample(152,'2027-05')]);
+ const existing=vault.records().find(r=>r.id===151),replacement=await sample(151,'2026-11');
+ replacement.form.gross='240000';
+ // Full backup replacement uses a pre-write callback, not a post-write comparison.
+ await vault.save(replacement,undefined,r=>r.id===existing.id,(remote,year)=>{
+  assert.equal(year,'2026');assert.equal(remote.find(r=>r.id===151).form.gross,existing.form.gross);
+ });
+ const moved=vault.records().find(r=>r.id===151);
+ await vault.save({...moved,form:{...moved.form,targetMonth:'2027-04',paymentDate:'2027-04-27'}},undefined,r=>r.id===151,undefined,undefined,()=>{});
+ assert.equal(vault.records().filter(r=>r.id===151).length,1);
+ const {generation}=await vault.changePassphrase(previous,changed);
+ assert.ok(!graph.writes.some(p=>p.includes('/income/')));assert.ok(!graph.reads.some(p=>p.includes('/income/')));
+ assert.deepEqual(graph.files.get('payroll/income/2026.enc'),originalIncome);
+ const newIndex=await decryptJson('index',graph.files.get('payroll/index.enc').text,vault.sessionKey().key);
+ assert.equal(newIndex.format,'payroll-index-v2');assert.equal(newIndex.incomeYears,undefined);assert.equal(newIndex.generation,generation);
+ assert.deepEqual(newIndex.employers,directory);assert.deepEqual(newIndex.years,['2026','2027']);
+ const reopened=new PayrollVault(graph);await reopened.unlock(changed);assert.equal((await reopened.refresh()).length,2);
+ for(const r of reopened.records())assert.equal((await reopened.original(r)).size,r.pdfSize);
+ assert.deepEqual(graph.files.get('payroll/income/2026.enc'),originalIncome);
+ console.log('PASS 8B candidate: explicit v2 cutover, stale tab refusal, new annual registration, directory, rotation, retired income untouched');
 }

@@ -11,7 +11,7 @@ import type {YearEndBackupData} from './backup';
 import {
  asPersonId,asDocumentId,randomPersonId,randomDocumentId,isUuid,validYear,validDate,monthOf,checkedMoney,documentAmountWarnings,
  emptyIndex,emptyYear,validateIndex,validateProfile,validateYear,forecastPreview,bonusEstimatePreview,validYearMemo,type PersonId,type PersonIndex,
- type PersonProfile,type YearData,type DocumentRecord,type DraftDocument,type ForecastPreview,type EstimateMethod,type Estimate,
+ type PersonProfile,type PersonIndexEntry,type YearData,type DocumentRecord,type DraftDocument,type ForecastPreview,type EstimateMethod,type Estimate,
 } from './model';
 
 /** The conflicting plaintext is available only to the current editor, never in an error message. */
@@ -23,11 +23,16 @@ export class YearMemoConflictError extends Error {
  }
  get latestMemo():string{return this.#latestMemo;}
 }
-const MAX_INDEX=1_500_000, MAX_PROFILE=200_000,MAX_YEAR=8_000_000,MAX_PDF=70_000_000,MAX_UPLOAD=25_000_000;
+// Two thousand bounded display labels fit within the same 4 MB envelope limit used by rotation.
+const MAX_INDEX=4_000_000, MAX_PROFILE=200_000,MAX_YEAR=8_000_000,MAX_PDF=70_000_000,MAX_UPLOAD=25_000_000;
 const kinds={index:'assist-index',profile:'assist-profile',year:'assist-year',original:'assist-original'} as const;
 type Kind=keyof typeof kinds;
 interface Access {path:string[];key:CryptoKey;salt:string;graph:Awaited<ReturnType<typeof cloudVault>>['graph']}
 interface Read<T> {value:T;file:RemoteFile|null}
+export type DirectoryPerson=PersonProfile & {state:'active'|'deleting';indexLabelMissing?:boolean};
+const directoryLabel=(profile:PersonProfile):NonNullable<PersonIndexEntry['label']>=>({displayName:profile.displayName,alias:profile.alias});
+const withoutDirectoryLabel=(row:PersonIndexEntry):PersonIndexEntry=>{const {label:_,...rest}=row;return rest;};
+const sameDirectoryLabel=(row:PersonIndexEntry,profile:PersonProfile):boolean=>row.label?.displayName===profile.displayName&&row.label?.alias===profile.alias;
 /** Bound to one year-end edit only. Never saved to storage or shared between operations. */
 interface ActiveWriteProof {profile:Read<PersonProfile>; activeIndex:Read<PersonIndex>}
 interface VerifiedRead {value:unknown;id:string;etag:string;size?:number}
@@ -145,12 +150,15 @@ export class YearEndRepository {
  }
  /** Independent display reads. Do not return a profile or its proof unless
   * the current index identifies an active employee. Writes stay sequential. */
- private async readOnlyProfile(a:Access,id:PersonId,captureVerified?:(entry:VerifiedRead)=>void):Promise<PersonProfile>{
+ private async readOnlyProfile(a:Access,id:PersonId,captureVerified?:(entry:VerifiedRead)=>void,onActive?:()=>void):Promise<PersonProfile>{
   asPersonId(id);this.checkReadOnlyScope(a);
   const scope=this.readOnlyScope;
   let proof:VerifiedRead|undefined;
   const [index,value]=await Promise.all([
-   this.displayIndex(a),
+   this.displayIndex(a).then(index=>{
+    if(scope===this.readOnlyScope&&index.value.persons.some(p=>p.id===id&&p.state==='active'))onActive?.();
+    return index;
+   }),
    this.readOnlyJson<PersonProfile>(a,'profile',this.personPath(a,id),'profile.enc',MAX_PROFILE,
     profile=>validateProfile(profile,id),entry=>{proof=entry;},true),
   ]);
@@ -195,40 +203,66 @@ export class YearEndRepository {
   if(unexpected?.length)throw new Error('暗号化された従業員フォルダーがありますが索引がありません。自動初期化を拒否しました。');
   return {value:emptyIndex(),file:null};
  }
- private decodePeopleNavigation(cached:unknown):Array<PersonProfile & {state:'active'|'deleting'}>|null{
+ /** Only the initial selection screen needs authenticated display values, not
+  * write/version proofs. Never populate readOnlyIndex/readOnlyProfiles from it. */
+ private async peopleDisplayIndex(a:Access):Promise<Read<PersonIndex>>{
+  if(typeof a.graph.readPeopleDisplaySnapshot!=='function')return this.displayIndex(a);
+  const text=await a.graph.readPeopleDisplaySnapshot(a.path,'index.enc',MAX_INDEX);
+  if(text===null)return this.readIndex(a,true); // retain missing-index/orphan diagnosis
+  return {value:validateIndex(await decryptJson<PersonIndex>(kinds.index,text,a.key)),file:null};
+ }
+ private async peopleDisplayProfile(a:Access,id:PersonId):Promise<PersonProfile|null>{
+  if(typeof a.graph.readPeopleDisplaySnapshot!=='function')return this.readOnlyJson<PersonProfile>(a,'profile',this.personPath(a,id),'profile.enc',MAX_PROFILE,value=>validateProfile(value,id),undefined,true);
+  const text=await a.graph.readPeopleDisplaySnapshot(this.personPath(a,id),'profile.enc',MAX_PROFILE);
+  return text===null?null:validateProfile(await decryptJson<PersonProfile>(kinds.profile,text,a.key),id);
+ }
+ private decodePeopleNavigation(cached:unknown):DirectoryPerson[]|null{
   if(!Array.isArray(cached)||cached.length>2000)return null;
   try{
    const ids=new Set<string>();
    return cached.map(row=>{
     if(!row||!['active','deleting'].includes(row.state)||ids.has(row.id))throw new Error('invalid employee cache');
     const profile=validateProfile(row,asPersonId(row.id));ids.add(profile.id);
-    return {...profile,state:row.state as 'active'|'deleting'};
+    return {...profile,state:row.state as 'active'|'deleting',...(row.state==='active'?{indexLabelMissing:row.indexLabelMissing!==false}:{})};
    });
   }catch{return null;}
  }
  async people(useNavigation=false,forceFresh=false,onProgress?:(done:number,total:number)=>void,
-  onPreview?:(list:Array<PersonProfile & {state:'active'|'deleting'}>)=>void):Promise<Array<PersonProfile & {state:'active'|'deleting'}>>{
+  onPreview?:(list:DirectoryPerson[])=>void):Promise<DirectoryPerson[]>{
   const perf=yearEndPerf('yearend-people');let success=false;
   try{
   const vault=useNavigation?await cloudVault():null;
   const epoch=useNavigation?mutationEpoch():'',authorized=useNavigation?captureOperationAuthorization():()=>true;
   const guard=()=>authorized()&&(!useNavigation||epoch===mutationEpoch());
-  // Paint a cached list while the existing live root verification is pending.
-  // The UI must leave operations disabled until this function returns normally.
-  if(vault&&!forceFresh&&onPreview&&typeof vault.previewPeopleNavigation==='function'){
-   const preview=this.decodePeopleNavigation(await vault.previewPeopleNavigation());
+  // Authenticated, unexpired navigation snapshots are display-only. Selection
+  // loads live root/profile/year; mutations independently verify the live root
+  // and expected name/state under lock. Explicit refresh bypasses the snapshot.
+  let preview:DirectoryPerson[]|null=null;
+  if(vault&&!forceFresh&&typeof vault.previewPeopleNavigation==='function'){
+   preview=this.decodePeopleNavigation(await vault.previewPeopleNavigation());
    if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
-   if(preview)onPreview(preview);
+   if(preview){onPreview?.(preview);if(!guard())throw new Error('接続状態が変更されました。読み直してください。');success=true;return preview;}
   }
-  const a=await perf.measure('yearend-access',()=>vault?vault.yearEndAccess(!forceFresh):this.access(!forceFresh));
+  // Only on a cache miss: start the requested index from the authenticated
+  // navigation path while the live root is checked. Never publish this result
+  // if the root, key, authorization or generation has changed.
+  const hint=vault&&!forceFresh&&!preview&&typeof vault.previewYearEndAccess==='function'?vault.previewYearEndAccess():null;
+  const pending=hint?perf.measure('yearend-index',()=>this.peopleDisplayIndex(hint)).then(value=>({value}),error=>({error})):undefined;
+  let a:Access;
+  try{a=await perf.measure('yearend-access',()=>vault?vault.yearEndAccess(!forceFresh):this.access(!forceFresh));}
+  catch(error){await pending;throw error;}
+  const observed=await pending;
+  if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
   if(vault&&!forceFresh){
    const list=this.decodePeopleNavigation(await vault.readPeopleNavigation(a.path));
    if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
    if(list){success=true;return list;}
   }
-  const idx=await perf.measure('yearend-index',()=>forceFresh?this.readIndex(a):this.displayIndex(a));
+  const useObserved=observed&&hint&&this.sameAccess(a,hint);
+  if(useObserved&&'error' in observed)throw observed.error;
+  const idx=useObserved&&'value' in observed?observed.value:await perf.measure('yearend-index',()=>forceFresh?this.readIndex(a):vault?this.peopleDisplayIndex(a):this.displayIndex(a));
   const rows=idx.value.persons.filter(row=>row.state!=='deleted');
-  const result:Array<PersonProfile & {state:'active'|'deleting'}|undefined>=new Array(rows.length);
+  const result:Array<DirectoryPerson|undefined>=new Array(rows.length);
   // Profile GETs are independent. Limit concurrency to avoid Graph throttling, and
   // publish the list only after every profile passes its existing validation.
   let cursor=0,completed=0;
@@ -236,12 +270,19 @@ export class YearEndRepository {
   const worker=async():Promise<void>=>{
    while(cursor<rows.length){
     const position=cursor++,row=rows[position];
-    const profile=await perf.measure('yearend-profile',()=>this.readOnlyJson<PersonProfile>(a,'profile',this.personPath(a,row.id),'profile.enc',MAX_PROFILE,
+    // Only active, indexed display labels may bypass profile reads. Detail,
+    // explicit refresh and mutation paths always read the authoritative profile.
+    if(vault&&!forceFresh&&row.state==='active'&&row.label){
+     result[position]={format:'payroll-year-end-person-v1',id:row.id,displayName:row.label.displayName,alias:row.label.alias,createdAt:row.createdAt,updatedAt:row.updatedAt,yearFiles:{},state:'active',indexLabelMissing:false};
+     if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
+     onProgress?.(++completed,rows.length);continue;
+    }
+    const profile=await perf.measure('yearend-profile',()=>vault&&!forceFresh?this.peopleDisplayProfile(a,row.id):this.readOnlyJson<PersonProfile>(a,'profile',this.personPath(a,row.id),'profile.enc',MAX_PROFILE,
      value=>validateProfile(value,row.id),undefined,true));
     if(!profile){
      if(row.state!=='deleting')throw new Error('従業員プロフィールが存在しません。');
      result[position]={format:'payroll-year-end-person-v1',id:row.id,displayName:'削除未完了',alias:'',createdAt:row.createdAt,updatedAt:row.updatedAt,yearFiles:{},state:'deleting'};
-    }else result[position]={...profile,state:row.state==='active'?'active':'deleting'};
+    }else result[position]={...profile,state:row.state==='active'?'active':'deleting',...(row.state==='active'?{indexLabelMissing:!sameDirectoryLabel(row,profile)}:{})};
     if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
     onProgress?.(++completed,rows.length);
    }
@@ -291,7 +332,7 @@ export class YearEndRepository {
   await this.writeJson(a,'profile',this.personPath(a,id),'profile.enc',profile,null,MAX_PROFILE);
   for(let attempt=0;attempt<4;attempt++){
    const idx=await this.readIndex(a);if(idx.value.persons.some(p=>p.id===id))throw new Error('従業員IDが重複しました。');
-   const next:PersonIndex={...idx.value,persons:[...idx.value.persons,{id,state:'active',createdAt:at,updatedAt:at}]};
+   const next:PersonIndex={...idx.value,persons:[...idx.value.persons,{id,state:'active',createdAt:at,updatedAt:at,label:directoryLabel(profile)}]};
    try{await this.writeJson(a,'index',a.path,'index.enc',next,idx.file,MAX_INDEX);return profile;}
    catch(error){if(isCollision(error))continue;throw error;}
   }
@@ -304,7 +345,42 @@ export class YearEndRepository {
   const {profile:current,activeIndex}=await this.activeProfile(a,id);
   if(expectedName!==undefined&&(current.value.displayName!==expectedName||current.value.alias!==alias))throw new Error('従業員名が更新されました。最新の一覧を確認してください。');
   const next={...current.value,displayName:clean(name),alias:clean(alias),updatedAt:new Date().toISOString()};
-  await this.assertActive(a,id,activeIndex);await this.writeJson(a,'profile',this.personPath(a,id),'profile.enc',next,current.file,MAX_PROFILE,true);return next;
+  await this.assertActive(a,id,activeIndex);
+  // Clear the old display label BEFORE changing the authoritative profile.
+  // If either write fails, the missing label falls back to the live profile.
+  let index=await this.readIndex(a);
+  const row=index.value.persons.find(p=>p.id===id&&p.state==='active');
+  if(!row)throw new Error('対象の従業員は未登録または削除処理中です。');
+  const changed=current.value.displayName!==next.displayName||current.value.alias!==next.alias;
+  if(changed&&row.label){
+   const invalidated={...index.value,persons:index.value.persons.map(p=>p.id===id?withoutDirectoryLabel(p):p)};
+   const file=await this.writeJson(a,'index',a.path,'index.enc',invalidated,index.file,MAX_INDEX);
+   index={value:invalidated,file};
+  }
+  const profile=changed?next:current.value;
+  if(changed)await this.writeJson(a,'profile',this.personPath(a,id),'profile.enc',profile,current.file,MAX_PROFILE);
+  const updated={...index.value,persons:index.value.persons.map(p=>p.id===id?{...p,label:directoryLabel(profile)}:p)};
+  if(JSON.stringify(updated)!==JSON.stringify(index.value))await this.writeJson(a,'index',a.path,'index.enc',updated,index.file,MAX_INDEX);
+  return profile;
+  });
+ }
+ /** Explicit one-time migration. Never write on a directory read. Under the
+  * same mutation lock, fetch authoritative profiles and update only the index. */
+ async upgradePeopleIndex():Promise<void>{
+  return this.withMutation(async a=>{
+   const index=await this.readIndex(a);
+   const rows=index.value.persons.filter(row=>row.state==='active');
+   const labels=new Map<PersonId,NonNullable<PersonIndexEntry['label']>>();
+   let cursor=0;
+   await Promise.all(Array.from({length:Math.min(5,rows.length)},async()=>{
+    while(cursor<rows.length){
+     const row=rows[cursor++],profile=await this.readJson<PersonProfile>(a,'profile',this.personPath(a,row.id),'profile.enc',MAX_PROFILE);
+     if(!profile)throw new Error('従業員プロフィールが見つかりません。');
+     labels.set(row.id,directoryLabel(validateProfile(profile.value,row.id)));
+    }
+   }));
+   const next={...index.value,persons:index.value.persons.map(row=>row.state==='active'?{...row,label:labels.get(row.id)!}:withoutDirectoryLabel(row))};
+   if(JSON.stringify(next)!==JSON.stringify(index.value))await this.writeJson(a,'index',a.path,'index.enc',next,index.file,MAX_INDEX);
   });
  }
  private async yearContext(a:Access,id:PersonId,year:number,create:boolean):Promise<{profile:Read<PersonProfile>;activeIndex:Read<PersonIndex>;data:YearData;file:RemoteFile|null;yearFile:string|null}>{
@@ -333,19 +409,44 @@ export class YearEndRepository {
   if(!data)throw new Error('年度ファイルが見つかりません。');
   return data;
  }
+ /** A previously authenticated profile may supply a read-only year-file hint.
+  * Start that read after the live active-person check, while the live profile
+  * probe is pending. Accept it only if the fresh profile names the same file.
+  * Never use the hint for mutations or for an inactive employee. */
+ private async displayYearContext(a:Access,id:PersonId,year:number,perf:ReturnType<typeof yearEndPerf>,displayHint?:PersonProfile):Promise<{profile:PersonProfile;data:YearData;verified?:VerifiedRead}>{
+  this.checkReadOnlyScope(a);
+  const scope=this.readOnlyScope;
+  const prior=(this.readOnlyProfiles.get(this.personPath(a,id).join('/')+'/profile.enc')?.value as PersonProfile|undefined)??(displayHint?validateProfile(displayHint,id):undefined);
+  const hint=prior?.yearFiles[String(year)];
+  let pending:Promise<{data:YearData}|{error:unknown}>|undefined,verified:VerifiedRead|undefined;
+  let profile:PersonProfile,accepting=true;
+  try{
+   profile=await perf.measure('yearend-profile',()=>this.readOnlyProfile(a,id,entry=>{verified=entry;},()=>{
+    if(accepting&&prior&&hint)pending=perf.measure('yearend-context',()=>this.verifiedDisplayYear(a,id,year,prior)).then(data=>({data}),error=>({error}));
+   }));
+  }catch(error){accepting=false;await pending;throw error;}
+  const observed=await pending;
+  if(scope!==this.readOnlyScope)throw new Error('保管庫の接続先または鍵が変更されました。読み直してください。');
+  if(observed&&hint===profile.yearFiles[String(year)]){
+   if('error' in observed)throw observed.error;
+   return {profile,data:observed.data,verified};
+  }
+  const data=await perf.measure('yearend-context',()=>this.verifiedDisplayYear(a,id,year,profile));
+  if(scope!==this.readOnlyScope)throw new Error('保管庫の接続先または鍵が変更されました。読み直してください。');
+  return {profile,data,verified};
+ }
  /** Return the year immediately, with a deferred read-only name comparison.
   * The deferred job shares the initial validated profile, but probes its live
   * ETag before and after comparing names so recently added years are included.
   */
- async yearWithOtherYearNames(id:PersonId,year:number):Promise<{data:YearData;otherYearNames:()=>Promise<string[]>}>{
+ async yearWithOtherYearNames(id:PersonId,year:number,displayHint?:PersonProfile):Promise<{data:YearData;profile:PersonProfile;otherYearNames:()=>Promise<string[]>}>{
   asPersonId(id);if(!validYear(year))throw new Error('暦年が不正です。');
   const perf=yearEndPerf('yearend-year');let success=false;
   let a:Access,profile:PersonProfile,data:YearData;
   let verified:VerifiedRead|undefined;
   try{
    a=await perf.measure('yearend-access',()=>this.access(true));
-   profile=await perf.measure('yearend-profile',()=>this.readOnlyProfile(a,id,entry=>{verified=entry;}));
-   data=await perf.measure('yearend-context',()=>this.verifiedDisplayYear(a,id,year,profile));
+   ({profile,data,verified}=await this.displayYearContext(a,id,year,perf,displayHint));
    success=true;
   }finally{perf.finish(success);}
   // The profile/version pair is captured atomically by the validated read.
@@ -359,7 +460,7 @@ export class YearEndRepository {
   };
   const matches=(meta:{id:string;etag:string;size?:number}|null,entry:VerifiedRead|undefined)=>
    Boolean(meta&&entry&&meta.id===entry.id&&meta.etag===entry.etag&&meta.size===entry.size);
-  return {data,otherYearNames:async()=>{
+  return {data,profile:copyReadOnly(profile),otherYearNames:async()=>{
    let currentProfile=profile;
    for(let attempt=0;attempt<3;attempt++){
     await stillUnlocked();
@@ -388,8 +489,7 @@ export class YearEndRepository {
   try{
    asPersonId(id);if(!validYear(year))throw new Error('暦年が不正です。');
    const a=await perf.measure('yearend-access',()=>this.access(true));
-   const profile=await perf.measure('yearend-profile',()=>this.readOnlyProfile(a,id));
-   const data=await perf.measure('yearend-context',()=>this.verifiedDisplayYear(a,id,year,profile));
+   const {data}=await this.displayYearContext(a,id,year,perf);
    success=true;return data;
   }finally{perf.finish(success);}
  }
@@ -1235,7 +1335,7 @@ export class YearEndRepository {
     const saved=await this.writeJson(a,'profile',root,'profile.enc',person.profile,null,MAX_PROFILE);
     tracked.set('profile.enc',saved);
    }
-   entries.push({id,state:'active',createdAt:person.profile.createdAt,updatedAt:person.profile.updatedAt});
+   entries.push({id,state:'active',createdAt:person.profile.createdAt,updatedAt:person.profile.updatedAt,label:directoryLabel(person.profile)});
    resumed.set(id,tracked);
   }
   // Recheck every file, including resumed files, and refuse unexpected additions before index commit.
@@ -1316,7 +1416,7 @@ export class YearEndRepository {
     const p=validateProfile(live.value,id);
     if(p.displayName!==expected.displayName||p.alias!==expected.alias)throw new Error('従業員名が更新されました。最新の一覧を確認してください。');
    }
-   const next:PersonIndex={...index.value,persons:index.value.persons.map(p=>p.id===id?{...p,state:'deleting',updatedAt:new Date().toISOString()}:p)};
+   const next:PersonIndex={...index.value,persons:index.value.persons.map(p=>p.id===id?{...withoutDirectoryLabel(p),state:'deleting',updatedAt:new Date().toISOString()}:p)};
    await this.writeJson(a,'index',a.path,'index.enc',next,index.file,MAX_INDEX);
    index=await this.readIndex(a);person=index.value.persons.find(p=>p.id===id);
   }
@@ -1335,7 +1435,7 @@ export class YearEndRepository {
   }
   index=await this.readIndex(a);
   if(index.value.persons.find(p=>p.id===id)?.state!=='deleting')throw new Error('削除記録が他端末で更新されました。');
-  await this.writeJson(a,'index',a.path,'index.enc', {...index.value,persons:index.value.persons.map(p=>p.id===id?{...p,state:'deleted',updatedAt:new Date().toISOString()}:p)},index.file,MAX_INDEX);
+  await this.writeJson(a,'index',a.path,'index.enc', {...index.value,persons:index.value.persons.map(p=>p.id===id?{...withoutDirectoryLabel(p),state:'deleted',updatedAt:new Date().toISOString()}:p)},index.file,MAX_INDEX);
   return {trashed,otherVersions:checked-1};
   });
  }

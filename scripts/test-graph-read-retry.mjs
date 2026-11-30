@@ -427,7 +427,7 @@ console.log('PASS: PDF original bypass, write invalidation, If-Match and no-bear
   const annual=await f.graph.read([...f.base,'statements'],'2026.enc',1024,true);
   assert.equal(annual.text,body);
   assert.equal(await f.graph.readIfChanged([...f.base,'statements'],'2026.enc',1024,annual,true),undefined);
-  assert.equal((await f.graph.read([...f.base,'income'],'2026.enc',1024,true)).text,body);
+  await assert.rejects(f.graph.read([...f.base,'income'],'2026.enc',1024,true),/直接参照先/);
   f.enableRace();await assert.rejects(f.graph.read(parts,name,1024,true),/世代が変更/);
   await assert.rejects(f.graph.read([...f.base,'originals','2026','..'],name,1024,true),/直接参照先/);
  }
@@ -533,10 +533,11 @@ console.log('PASS: PDF original bypass, write invalidation, If-Match and no-bear
   }
   throw Error('unexpected folder lookup or continuation');
  },undefined,undefined,undefined,false);
- assert.equal(await graph.listFolder(['payroll','statements'],false,'display'),null);assert.equal(calls.length,0);
+ assert.equal((await graph.listFolder(['payroll','statements'],false,'display')).length,1);assert.equal(calls.length,3,'cold display resolves AppFolder and Payroll once');
  await graph.metadata(['payroll'],'index.enc');
  let before=calls.length;assert.equal((await graph.listFolder(['payroll','statements'],false,'display')).length,1);assert.equal(calls.length-before,1);
- const base=['payroll','versions',generation,'statements'];await graph.metadata(base,'2026.enc',true);
+ const base=['payroll','versions',generation,'statements'];
+ before=calls.length;assert.equal((await graph.listFolder(base,false,'display')).length,1);assert.equal(calls.length-before,2,'first generation inventory resolves reserved parent and lists once, no annual probe');
  before=calls.length;assert.equal((await graph.listFolder(base,false,'display')).length,1);assert.equal(calls.length-before,1);
  nextPage=true;before=calls.length;assert.equal(await graph.listFolder(base,false,'display'),null);assert.equal(calls.length-before,1);
  nextPage=false;missing=true;assert.equal(await graph.listFolder(base,false,'display'),null);
@@ -556,3 +557,82 @@ console.log('PASS: PDF original bypass, write invalidation, If-Match and no-bear
  assert.equal(calls,3);
 }
 console.log('PASS PRA-07: mixed transport/JSON failure shares one metadata retry budget');
+
+// Phase 8D: complete locked path listing reuses exact annual ID/ETag/size.
+// Incomplete/unsupported paths fall back to the ordinary fully paginated route.
+{
+ const calls=[],parts=['payroll','statements'],month=['payroll','originals','2026','05'];
+ const item={id:'annual-id',name:'2026.enc',eTag:'annual-etag',size:10,file:{}};
+ const original={id:'pdf-id',name:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.enc',eTag:'pdf-etag',size:20,file:{}};
+ let fallbackMode='none';
+ const graph=new PayrollGraph('synthetic',async(raw,init={})=>{
+  const url=new URL(raw),path=url.pathname,method=init.method??'GET';calls.push(path);
+  if(url.hostname==='upload.example.test'){assert.equal(method,'PUT');return Response.json({...item,eTag:'new-etag',size:init.body.length},{status:200});}
+  if(method==='POST'&&path.endsWith('/annual-id/createUploadSession')){assert.equal(init.headers['If-Match'],item.eTag);return Response.json({uploadUrl:'https://upload.example.test/session'});}
+  assert.equal(method,'GET');
+  if(path.endsWith('/special/approot'))return Response.json({id:'root'});
+  if(path.endsWith('/root:/payroll'))return Response.json({id:'payroll-id',name:'payroll',folder:{}});
+  if(path.endsWith('/root:/payroll/statements:/children')){
+   if(fallbackMode==='unsupported')return new Response(null,{status:400});
+   return Response.json({value:fallbackMode==='duplicate'?[item,item]:[item],...(fallbackMode==='page'?{'@odata.nextLink':'https://example.invalid/never-follow'}:{})});
+  }
+  if(path.endsWith('/root:/payroll/originals/2026/05:/children'))return Response.json({value:[original]});
+  if(path.endsWith('/payroll-id:/statements'))return Response.json({id:'statement-folder',name:'statements',folder:{}});
+  if(path.endsWith('/statement-folder/children'))return Response.json({value:[item]});
+  throw Error('unexpected synthetic locked inventory request');
+ },undefined,undefined,undefined,false);
+ graph.writeOwner={id:'lock',etag:'owner',text:'synthetic'};graph.verifyWriteOwner=async()=>{};
+ assert.equal((await graph.listFolder(parts,false,'strict'))[0].id,item.id);
+ assert.equal(calls.length,2,'root and complete direct annual list only');
+ const before=calls.length;assert.equal((await graph.listFolder(month,false,'strict'))[0].id,original.id);assert.equal(calls.length-before,1);
+ assert.equal(graph.updatePaths.size,1);
+ const receipt=await graph.write(parts,item.name,'new-encrypted-body',{id:item.id,etag:item.eTag,size:item.size},1000);
+ assert.equal(receipt?.etag,'new-etag');assert.ok(!calls.some(path=>path.endsWith('/payroll-id:/statements')),'exact list proof avoids separate folder lookup before conditional write');
+ assert.equal(graph.updatePaths.size,0,'business write invalidates previous path evidence');
+ for(const mode of ['unsupported','page']){
+  fallbackMode=mode;graph.folders.delete(parts.join('/'));const start=calls.length;
+  assert.equal((await graph.listFolder(parts,false,'strict'))[0].id,item.id);
+  assert.equal(calls.length-start,4,'direct attempt, fresh payroll and folder lookup, full ordinary inventory');
+  const retryStart=calls.length;await graph.listFolder(parts,false,'strict');assert.equal(calls.length-retryStart,1,'reuse resolved folder after direct fallback');
+ }
+ graph.folders.delete(parts.join('/'));fallbackMode='duplicate';assert.equal((await graph.listFolder(parts,false,'strict')).length,2);assert.equal(graph.updatePaths.size,0,'ambiguous listing cannot bind an existing write path');
+ assert.ok(!calls.some(path=>path.includes('never-follow')));
+ console.log('PASS 8D: locked direct annual/month inventory, conditional update by exact ID, invalidation, strict fallback and duplicate evidence refusal');
+}
+
+// 8F: app-root paths on locked reads, with full canonical hierarchy fallback.
+{
+ const gen='11111111-1111-4111-8111-111111111111',uuid='22222222-2222-4222-8222-222222222222',base=['payroll','versions',gen],month=[...base,'originals','2026','05'];
+ const bytes='synthetic-ciphertext',name=uuid+'.enc',version={id:'pdf',name,eTag:'pdf-tag',size:bytes.length,file:{},'@microsoft.graph.downloadUrl':'https://storage.example.test/pdf'};
+ const index={id:'index',name:'index.enc',eTag:'index-tag',size:10,file:{}};
+ const annual={id:'year',name:'2026.enc',eTag:'year-tag',size:10,file:{}};
+ const calls=[];let mode='normal',pdfReads=0;
+ const graph=new PayrollGraph('fixture',async(raw,init={})=>{
+  const url=new URL(raw),path=url.pathname;calls.push(path);assert.equal(init.method??'GET','GET');
+  if(url.hostname==='storage.example.test')return new Response(bytes);
+  if(path.endsWith('/special/approot'))return Response.json({id:'root'});
+  if(path.endsWith('/root:/payroll/index.enc'))return mode==='fallback'?new Response(null,{status:404}):Response.json(mode==='bad-name'?{...index,name:'wrong.enc'}:index);
+  if(path.endsWith('/root:/payroll'))return Response.json({id:'fresh-payroll',name:'payroll',folder:{}});
+  if(path.endsWith('/fresh-payroll:/index.enc'))return Response.json(index);
+  if(path.endsWith('/fresh-payroll/children'))return Response.json({value:[{id:'fresh-versions',name:'versions',folder:{}}]});
+  if(path.endsWith(`/root:/${base.join('/')}/statements:/children`))return mode==='fallback'?new Response(null,{status:400}):Response.json({value:[annual]});
+  if(path.endsWith(`/fresh-versions:/${gen}/statements`))return Response.json({id:'fresh-statements',name:'statements',folder:{}});
+  if(path.endsWith('/fresh-statements/children'))return Response.json({value:[annual]});
+  if(path.endsWith(`/root:/${month.join('/')}/${name}`))return Response.json({...version,eTag:mode==='raced'&&++pdfReads===2?'changed':version.eTag});
+  throw Error('unexpected path '+path);
+ },undefined,undefined,undefined,false);
+ graph.writeOwner={id:'lock',etag:'lock-tag',text:'synthetic'};
+ const proof={id:index.id,etag:index.eTag,size:index.size};
+ assert.equal(await graph.readIfChanged(['payroll'],'index.enc',1024,proof),undefined);
+ assert.deepEqual(await graph.listFolder([...base,'statements'],false,'strict'),[{id:annual.id,name:annual.name,etag:annual.eTag,folder:false,size:annual.size}]);
+ assert.equal((await graph.read(month,name,1024,true)).text,bytes);
+ assert.equal(calls.length,6,'root + index + annual inventory + original metadata/download/metadata');
+ assert.equal(graph.folders.size,0,'no intermediate folders resolved');
+ mode='raced';await assert.rejects(graph.read(month,name,1024,true),/世代/);
+ mode='bad-name';await assert.rejects(graph.readIfChanged(['payroll'],'index.enc',1024,proof),/直接参照先/);
+ graph.folders.set('payroll','stale-payroll');graph.folders.set('payroll/versions','stale-versions');mode='fallback';
+ assert.equal(await graph.readIfChanged(['payroll'],'index.enc',1024,proof),undefined);
+ assert.equal((await graph.listFolder([...base,'statements'],false,'strict'))[0].id,annual.id);
+ assert.ok(!calls.some(p=>p.includes('stale-')),'direct rejection must not trust old intermediate IDs');
+ console.log('PASS 8F: complete locked generation paths, exact read boundaries, wrong name/race rejection, canonical fallback');
+}

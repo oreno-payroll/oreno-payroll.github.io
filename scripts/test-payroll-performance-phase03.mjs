@@ -45,7 +45,7 @@ const form={job:'main',kind:'salary',targetMonth:'2026-10',paymentDate:'2026-11-
 const source={id,fileName:'synthetic.pdf',originalFileName:'source.pdf',fileHash:hash,pdfSize:pdfBytes.byteLength,pdfType:'application/pdf',
  originalId,originalMonth:'2026-10',savedAt:'2026-11-25T00:00:00Z',revision:1,pages:1,warningsAcknowledged:true,form};
 const sourceYear='2026';
-graph.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v1',years:['2026'],incomeYears:[]},key,salt));
+graph.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v2',years:['2026']},key,salt));
 graph.put('payroll/statements/2026.enc',await encryptJson('year',{format:'payroll-annual-v1',records:[source],deleted:[]},key,salt));
 graph.put(`payroll/originals/2026/10/${originalId}.enc`,await encryptBytes('original',pdfBytes,key));
 await vault.unlockWithKey(key,salt);globalThis.__phase03Vault=vault;
@@ -64,7 +64,7 @@ for(const field of ['originalId','originalMonth','pdfSize','pdfType','fileHash']
 assert.equal(graph.count('payroll/originals/'),0,'editing uses no PDF read');
 assert.equal(graph.writesCount('payroll/originals/'),0,'editing must not rewrite the original');
 assert.equal(graph.writesCount('payroll/statements/2026.enc'),1,'one ETag annual update');
-assert.equal(graph.writesCount('payroll/income/2026.enc'),1,'Finance income still synchronized');
+assert.equal(graph.writesCount('payroll/income/2026.enc'),0,'Finance income still synchronized');
 console.log('PASS: initial edit and metadata-only update avoid original PDF I/O, preserve physical reference and Finance sync');
 // A stale edit must be rejected *before* cloud changes.
 await assert.rejects(updateRecordMetadata({...initial,form:{...form,net:'1'}},[],oldSignature),/別端末/);
@@ -89,7 +89,7 @@ await assert.rejects(getRecordSummary(id),/保管庫|解除|索引/);
 console.log('PASS: remote edits reject stale save; locked vault never serves a stale summary');
 const edit=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
 const dashboard=readFileSync(new URL('../src/main.ts',import.meta.url),'utf8');
-assert.match(edit,/await getRecordSummary\(id,yearHint,directory=>\{freshDirectory=directory;\}\)/);
+assert.match(edit,/await getRecordSummary\(id,yearHint,directory=>\{freshDirectory=directory;\},initialDisplay\)/);
 assert.doesNotMatch(edit,/URL\.createObjectURL\(record\.pdf\)/);
 assert.match(edit,/preparePdfHandoff\(/);
 assert.match(edit,/getOriginalForVerifiedEdit\(/);
@@ -108,7 +108,7 @@ console.log('PASS: UI keeps safe view handoff and bulk export uses two verificat
   const fiscal=Number(y),r={...source,id:fiscal,originalId:crypto.randomUUID(),fileHash:fiscal.toString(16).padStart(64,'0'),form:{...form,targetMonth:`${y}-10`,paymentDate:'2026-11-25'}};
   rows.push(r);g.put(`payroll/statements/${y}.enc`,await encryptJson('year',{format:'payroll-annual-v1',records:[r],deleted:[]},key,salt));
  }
- g.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v1',years,incomeYears:['2026']},key,salt));
+ g.put('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v2',years},key,salt));
  g.put('payroll/income/2026.enc',await encryptJson('income',{format:'payroll-income-v1',year:'2026',records:rows.map(r=>({id:r.id,paymentDate:r.form.paymentDate,targetMonth:r.form.targetMonth,job:r.form.job,kind:r.form.kind,netPaymentYen:Number(r.form.net),grossPaymentYen:Number(r.form.gross),taxablePaymentYen:Number(r.form.taxable),revision:1}))},key,salt));
  await v.unlockWithKey(key,salt);const initial=await getRecordSummary(2026),signature=recordSignature(initial);
  const changed={...initial,form:{...initial.form,transportation:'0'}};
@@ -126,22 +126,15 @@ console.log('PASS: UI keeps safe view handoff and bulk export uses two verificat
  const start=performance.now();
  await updateRecordMetadata(changed,[],signature);
  console.log('[Synthetic edit performance]',JSON.stringify({refreshes,reads,metadata,listings,writes,ms:Math.round(performance.now()-start)}));
- assert.equal(refreshes,3,'normal edit has one locked preflight and two Finance boundaries');
- assert.equal(listings,3);assert.equal(writes,2,'one annual and one Finance write, no index write');
+ assert.equal(refreshes,2,'normal edit has one locked preflight and two Finance boundaries');
+ assert.equal(listings,2);assert.equal(writes,1,'one annual and one Finance write, no index write');
  assert.equal(g.writesCount('payroll/originals/'),0);
- const income=await decryptJson('income',g.files.get('payroll/income/2026.enc').text,key);
- assert.deepEqual(income.records.map(r=>r.id),[2023,2024,2025,2026]);assert.equal(income.records.at(-1).revision,2);
- // A concurrent external source update during the first income read must
- // invalidate the inherited candidate; the retry publishes the fresh source.
- const latest=await getRecordSummary(2026);let raced=false;
- g.read=async(parts,name)=>{
-  if(!raced&&parts.includes('income')){raced=true;const r={...rows[0],revision:2,form:{...rows[0].form,net:'220000'}};g.put('payroll/statements/2023.enc',await encryptJson('year',{format:'payroll-annual-v1',records:[r],deleted:[]},key,salt));}
-  return read(parts,name);
- };
+ const retired=g.files.get('payroll/income/2026.enc');
+ assert.equal(v.records().find(r=>r.id===2026).revision,2);
+ const latest=await getRecordSummary(2026);
+ g.read=async(parts,name)=>{if(parts.includes('income'))throw Error('retired path');return read(parts,name);};
  await updateRecordMetadata({...latest,form:{...latest.form,net:'225000'}},[],recordSignature(latest));
- const published=await decryptJson('income',g.files.get('payroll/income/2026.enc').text,key);
- assert.ok(raced);assert.equal(published.records[0].netPaymentYen,220000);assert.equal(published.records.at(-1).netPaymentYen,225000);assert.equal(published.records.at(-1).revision,3);
- assert.deepEqual(await v.inspectIncomeConsistency(new Set(['2026'])),[]);
+ assert.equal(v.records().find(r=>r.id===2026).form.net,'225000');assert.deepEqual(g.files.get('payroll/income/2026.enc'),retired);
  // An unexpected duplicate found under the lock is rejected before any business write.
  const edit=await getRecordSummary(2026),other={...rows[1],id:9999,form:{...edit.form},fileHash:'9'.repeat(64),originalId:crypto.randomUUID()};
  g.put('payroll/statements/2026.enc',await encryptJson('year',{format:'payroll-annual-v1',records:[v.records().find(r=>r.id===2026),other],deleted:[]},key,salt));

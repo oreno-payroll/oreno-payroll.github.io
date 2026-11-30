@@ -51,12 +51,12 @@ assert.match(html,/id="ye-restore-people"/,'large restore preview can collapse')
 for(const [id,title] of [['settings-backup-title','本人のバックアップ'],['settings-yearend-backup-title','年末調整のバックアップ'],['settings-auth-title','Microsoft接続・認証'],['settings-details-title','メンテナンス']]){
  assert.ok(html.includes(`<h2 id="${id}">${title}</h2>`));
 }
-for(const [id,title] of [['settings-finance-income-title','Finance連携用の収入データ'],['settings-orphan-title','年度データの復旧'],['settings-legacy-title','旧データの整理・移行']]){
+for(const [id,title] of [['settings-orphan-title','年度データの復旧'],['settings-legacy-title','旧データの整理・移行']]){
  assert.ok(html.includes(`<h3 id="${id}">${title}</h3>`));
 }
 assert.equal((html.match(/class="settings-group(?: [^"]+)?"/g)??[]).length,5,'employer management, shared backup, auth, maintenance and notifications groups');
 assert.match(html,/<div class="card settings-details-grid">/);
-assert.equal((html.match(/class="settings-details-column/g)??[]).length,5);
+assert.equal((html.match(/class="settings-details-column/g)??[]).length,4);
 const authSection=html.slice(html.indexOf('id="settings-auth-panel"'),html.indexOf('id="settings-notifications-panel"'));
 const maintenance=html.slice(html.indexOf('id="settings-details-panel"'));
 assert.equal((authSection.match(/class="card settings-panel/g)??[]).length,2);
@@ -70,7 +70,7 @@ assert.match(css,/\.settings-page \.settings-details-grid\s*\{[^}]*grid-template
 assert.match(css,/\.settings-page \.settings-details-column \+ \.settings-details-column\s*\{\s*border-top:/);
 assert.ok(html.indexOf('id="settings-backup-title"')<html.indexOf('id="settings-auth-title"'));
 assert.ok(html.indexOf('id="settings-auth-title"')<html.indexOf('id="settings-details-title"'));
-assert.ok(html.indexOf('id="settings-finance-income-title"')<html.indexOf('id="settings-orphan-title"'));
+assert.doesNotMatch(html,/settings-finance-income-title/);
 assert.ok(html.indexOf('id="settings-orphan-title"')<html.indexOf('id="settings-legacy-title"'));
 assert.match(css,/\.settings-page \.settings-auth-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0, 1fr\)\)/);
 assert.match(css,/\.settings-page \.backup-key-change__fields\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
@@ -82,7 +82,7 @@ assert.doesNotMatch(html,/id="restore-password-row"[^>]*hidden/);
 assert.match(html,/id="backup-status"[^>]*aria-live="polite"/);
 assert.match(script,/await approveSettings\(\{title:'本人用バックアップを置き換えて復元'/,'destructive restore confirmation must remain');
 assert.doesNotMatch(html,/style="/,'no inline CSS');
-assert.match(html,/id="payroll-income-publish"/);
+assert.doesNotMatch(html,/id="payroll-income-(?:publish|cutover)"/);
 assert.match(html,/id="orphan-year-check"/);
 assert.match(html,/id="legacy-cleanup-delete"/);
 assert.doesNotMatch(html,/payroll\/income\//);

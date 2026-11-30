@@ -72,13 +72,13 @@ const entries=async months=>Promise.all(months.map((month,i)=>sample(101+i,month
  assert.equal(graph.count('payroll/originals/'),8,'each PDF must be independently uploaded');
  assert.ok(graph.maxOriginals<=2&&graph.maxOriginals===2,'no more than 2 concurrent original uploads');
  assert.equal(graph.count('payroll/statements/'),2,'initial empty year + one annual JSON update for 8 records');
- assert.equal(graph.count('payroll/income/'),1,'one income JSON update for same payment year');
- assert.equal(graph.writes.get('payroll/index.enc'),3,'index created once plus two distinct year registrations');
+ assert.equal(graph.count('payroll/income/'),0,'no derived writes');
+ assert.equal(graph.writes.get('payroll/index.enc'),2,'index created once plus two distinct year registrations');
  assert.equal(vault.records().length,8,'all 8 records visible after commit');
  assert.equal(updates.at(-1).phase,4);
  assert.ok(updates.some(e=>e.phase===1&&e.percent===100));
  assert.ok(updates.every(e=>e.percent===null||e.phase===1));
- assert.match(updates.at(-1).title,/8件のOneDrive保存・読み戻し検証がすべて完了/);
+ assert.match(updates.at(-1).title,/8件のOneDrive保存が完了/);
  const data=await graph.read(['payroll','statements'],'2026.enc');
  assert.equal((await decryptJson('year',data.text,vault.sessionKey().key)).records.length,8);
  for(const rec of vault.records()) {
@@ -91,7 +91,7 @@ const entries=async months=>Promise.all(months.map((month,i)=>sample(101+i,month
  const {vault,graph}=await start();
  await vault.saveBatch(await entries(['2025-12','2026-01','2026-04','2026-05']));
  assert.equal(graph.count('payroll/statements/'),4,'two fiscal years => two verified empty + two populated year files');
- assert.equal(graph.count('payroll/income/'),2,'two payment years => two income files');
+ assert.equal(graph.count('payroll/income/'),0,'no derived writes');
  assert.equal(vault.records().length,4);
  console.log('PASS: independent fiscal-year partitions and payment-year income partitions');
 }
@@ -142,26 +142,13 @@ const entries=async months=>Promise.all(months.map((month,i)=>sample(101+i,month
 }
 
 {
- const {vault,graph}=await start();
- graph.hooks.write=async path=>{if(path==='payroll/income/2026.enc')throw new Error('simulated income outage');};
- await assert.rejects(vault.saveBatch(await entries(['2026-04','2026-05'])),/一部の年度ファイルや収入連携データが更新済みの可能性/);
- assert.equal(graph.count('payroll/statements/'),2,'empty creation plus annual records committed before income outage');
- assert.equal(graph.count('payroll/income/'),1,'income write fails and is never reported as success');
- assert.equal(vault.records().length,2,'confirmed annual records remain visible for recovery');
- console.log('PASS: failure after annual commit reports partial state, never claims all saved');
-}
-{
- const {vault,graph}=await start();
- const state={attempted:false,uncertain:false,completed:false,lock:'none'};
- graph.hooks.read=async path=>{if(path==='payroll/income/2026.enc')throw new Error('synthetic Finance read outage');};
- await assert.rejects(vault.saveBatch(await entries(['2026-04','2026-05']),undefined,[],()=>true,state),error=>error.name==='PayrollPartialSuccessError'&&error.stage==='income-sync');
- assert.equal(state.payrollSaved,true,'annual commit and original verification precede Finance');
- assert.equal(vault.records().length,2);assert.equal(graph.count('payroll/income/'),0);
- const originalWrites=graph.count('payroll/originals/'),annualWrites=graph.count('payroll/statements/');
- graph.hooks.read=undefined;await vault.syncIncome(new Set(['2026']),{attempted:false,uncertain:false,completed:false,lock:'none'});
- assert.equal(graph.count('payroll/originals/'),originalWrites);assert.equal(graph.count('payroll/statements/'),annualWrites);
- assert.equal(graph.count('payroll/income/'),1);
- console.log('PASS: confirmed payroll survives Finance-only failure; derived retry never rewrites originals or annual statements');
+ const {vault,graph}=await start(),state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ const retired={id:'retired',etag:'old',text:'retired ciphertext',size:18};graph.files.set('payroll/income/2026.enc',retired);
+ graph.hooks.read=graph.hooks.write=async path=>{if(path.includes('/income/'))throw Error('retired path must not be accessed');};
+ await vault.saveBatch(await entries(['2026-04','2026-05']),undefined,[],()=>true,state);
+ assert.equal(state.payrollSaved,true);assert.equal(vault.records().length,2);
+ assert.equal(graph.count('payroll/income/'),0);assert.deepEqual(graph.files.get('payroll/income/2026.enc'),retired);
+ console.log('PASS: retired artifact is untouched and never required for batch confirmation');
 }
 {
  const code=readFileSync(new URL('../src/storage/payrollStore.ts',import.meta.url),'utf8');

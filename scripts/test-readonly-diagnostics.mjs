@@ -8,7 +8,7 @@ const {outputFiles}=await build({stdin:{contents:"export {PayrollVault} from './
 const {PayrollVault,createSalt,deriveKey,encryptJson}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
 const pass='diagnostic-passphrase-long';
 const salt=createSalt(),key=await deriveKey(pass,salt);
-const index={format:'payroll-index-v1',years:['2026'],incomeYears:[]};
+const index={format:'payroll-index-v2',years:['2026']};
 const indexText=await encryptJson('index',index,key,salt);
 const malformed=await encryptJson('year',{format:'payroll-annual-v1',records:[],deleted:[]},key,salt);
 const brokenPlain='{ "format": "payroll-annual-v1", "records": [1,], "deleted": [] }';

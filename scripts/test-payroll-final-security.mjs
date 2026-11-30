@@ -24,9 +24,9 @@ const doc={format:'payroll-annual-v1',records:[rec],deleted:[]};
   const bad=structuredClone(doc);bad.records[0].form[name]=value;assert.throws(()=>validateDoc(bad,'2025'));
  }
  const legacy=structuredClone(doc);delete legacy.records[0].form.gross;assert.equal(validateDoc(legacy,'2025').records.length,1);
- vault.setNavigationScope('fixture');cached={data:{index:{format:'payroll-index-v1',years:['2026'],incomeYears:[]},years:[['2026',doc]]},expires:Date.now()+1000};
+ vault.setNavigationScope('fixture');cached={data:{index:{format:'payroll-index-v2',years:['2026']},years:[['2026',doc]]},expires:Date.now()+1000};
  assert.equal(await vault.resumeFromSnapshot(key,salt),false);assert.equal(cleared,1);
- cached={data:{index:{format:'payroll-index-v1',years:['2025'],incomeYears:[]},years:[['2025',doc]]},expires:Date.now()+1000};
+ cached={data:{index:{format:'payroll-index-v2',years:['2025']},years:[['2025',doc]]},expires:Date.now()+1000};
  assert.equal(await vault.resumeFromSnapshot(key,salt),true);
 }
 // Same-size concurrent replacement cannot poison the encrypted read cache.

@@ -117,7 +117,7 @@ export async function previewRecordSummary(id:number):Promise<{record:SavedPayro
  return {record,directory:preview.directory};
 }
 /** Edit screen: fetch and authenticate statement metadata only, never the original PDF. */
-export async function getRecordSummary(id:number,untrustedYearHint?:string,onEmployerDirectory?:(directory:EmployerEntry[])=>void):Promise<SavedPayrollSummary|undefined> {
+export async function getRecordSummary(id:number,untrustedYearHint?:string,onEmployerDirectory?:(directory:EmployerEntry[])=>void,initialDisplay=false):Promise<SavedPayrollSummary|undefined> {
  if(!Number.isSafeInteger(id)||id<=0)throw new Error('明細IDが不正です。');
  // The URL hint only determines fetch priority. Never use it for the record
  // identity, physical PDF path, year selection, or any write target.
@@ -126,7 +126,7 @@ export async function getRecordSummary(id:number,untrustedYearHint?:string,onEmp
  try{
  const vault=await perf.measure('edit-access',()=>cloudVault());
  const list=await perf.measure('edit-inventory',()=>vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,
-  priorityYears:hint?[hint]:[],recordId:id,requireComplete:true,onEmployerDirectory}));
+  priorityYears:hint?[hint]:[],recordId:id,requireComplete:true,onEmployerDirectory,initialEditRead:initialDisplay}));
  completed=true;
  const record=list.find(r=>r.id===id);
  if(!record)return undefined;
@@ -138,42 +138,96 @@ export async function getRecordSummary(id:number,untrustedYearHint?:string,onEmp
 function originalReferenceSignature(record:CloudRecord):string {
  return JSON.stringify([record.originalId,record.originalMonth]);
 }
-/** All single-PDF operations verify the live annual inventory before and after fetching. */
+/** Overlap a requested original with live annual verification, never expose it
+ * until the selected record and both live boundaries agree. A changed hint is
+ * discarded; its failure cannot prevent fetching the newly verified original. */
+function prepareOriginalRead(vault:Awaited<ReturnType<typeof cloudVault>>,perf:ReturnType<typeof beginPerfOperation>,expectedSignature?:string){
+ let pending:Promise<{pdf:Blob}|{error:unknown}>|undefined,signature:string|undefined,reference:string|undefined;
+ const start=(record:CloudRecord)=>{
+  if(pending||!record.fileHash||expectedSignature!==undefined&&recordSignature(record)!==expectedSignature)return;
+  signature=recordSignature(record);reference=originalReferenceSignature(record);
+  pending=perf.measure('pdf-original',()=>vault.original(record)).then(pdf=>({pdf}),error=>({error}));
+ };
+ return {start,async read(record:CloudRecord):Promise<Blob>{
+  const observed=await pending;
+  if(observed&&signature===recordSignature(record)&&reference===originalReferenceSignature(record)){
+   if('error' in observed)throw observed.error;
+   return observed.pdf;
+  }
+  return perf.measure('pdf-original',()=>vault.original(record));
+ },async drain(){await pending;}};
+}
+ /** On a valid navigation snapshot, the initial full annual scan adds no
+ * authorization for a read-only Blob. Verify the exact original, then verify
+ * every indexed year live before release. A changed candidate uses the strict
+ * existing path; no candidate version is ever used for a write. */
+async function readNavigationOriginal(vault:Awaited<ReturnType<typeof cloudVault>>,perf:ReturnType<typeof beginPerfOperation>,id:number,expectedSignature?:string):Promise<{record:CloudRecord;pdf:Blob}|null>{
+ const candidate=await perf.measure('pdf-before',()=>vault.pdfNavigationCandidate(id));
+ if(!candidate||expectedSignature!==undefined&&recordSignature(candidate.record)!==expectedSignature)return null;
+ candidate.assertCurrent();
+ const observed=await perf.measure('pdf-original',()=>vault.originalForNavigation(candidate.record)).then(value=>({value}),error=>({error}));
+ candidate.assertCurrent();
+ // Both checks start after the authenticated PDF download. Neither is a
+ // substitute for the other; drain both before displaying or retrying.
+ const [after,originalProof]=await Promise.allSettled([
+  perf.measure('pdf-after',()=>vault.refresh({...freshReadOnlyOptions,recordId:id})),
+  'value' in observed?perf.measure('pdf-original',()=>observed.value.verify()):Promise.resolve(),
+ ]);
+ candidate.assertCurrent();
+ if(after.status==='rejected')throw after.reason;
+ const latest=after.value.find(r=>r.id===id);
+ if(!latest||recordSignature(latest)!==recordSignature(candidate.record)||originalReferenceSignature(latest)!==originalReferenceSignature(candidate.record)){
+  if(expectedSignature!==undefined)throw new Error('PDF取得中に明細が更新されました。再読み込みしてください。');
+  return null;
+ }
+ if('error' in observed)throw observed.error;
+ if(originalProof.status==='rejected')throw originalProof.reason;
+ return {record:latest,pdf:observed.value.pdf};
+}
+/** Cold single-PDF reads retain both full boundaries; warm reads verify the original first, then the live root and full annual inventory before release. */
 export async function getOriginalForVerifiedEdit(id:number,expectedSignature:string):Promise<Blob> {
  if(!Number.isSafeInteger(id)||id<=0||!expectedSignature)throw new Error('原本の取得条件が不正です。');
  const perf=beginPerfOperation('payroll-pdf-verified');let completed=false;
+ let original:ReturnType<typeof prepareOriginalRead>|undefined;
  try{
  const vault=await perf.measure('pdf-access',()=>cloudVault());
- const current=await perf.measure('pdf-before',()=>vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id}));
+ const navigation=await readNavigationOriginal(vault,perf,id,expectedSignature);
+ if(navigation){completed=true;return navigation.pdf;}
+ original=prepareOriginalRead(vault,perf,expectedSignature);
+ const current=await perf.measure('pdf-before',()=>vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id,onOriginalCandidate:original!.start}));
  const record=current.find(r=>r.id===id);
  if(!record||recordSignature(record)!==expectedSignature)
   throw new Error('明細が別の画面で更新されました。再読み込みして原本を開いてください。');
  const reference=originalReferenceSignature(record);
- const pdf=await perf.measure('pdf-original',()=>vault.original(record)); // size + SHA-256 authenticated
+ const pdf=await original.read(record); // size + SHA-256 authenticated
  const after=await perf.measure('pdf-after',()=>vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id}));
  const latest=after.find(r=>r.id===id);
  if(!latest||recordSignature(latest)!==expectedSignature||originalReferenceSignature(latest)!==reference)
   throw new Error('PDF取得中に明細が更新されました。再読み込みしてください。');
  completed=true;return pdf;
- }finally{perf.finish(completed);}
+ }finally{await original?.drain();perf.finish(completed);}
 }
 export async function getRecord(id:number):Promise<SavedPayrollRecord|undefined> {
  if(!Number.isSafeInteger(id)||id<=0)throw new Error('明細IDが不正です。');
  const perf=beginPerfOperation('payroll-pdf-direct');let completed=false;
+ let original:ReturnType<typeof prepareOriginalRead>|undefined;
  try{
  const vault=await perf.measure('pdf-access',()=>cloudVault());
- const list=await perf.measure('pdf-before',()=>vault.refresh({...freshReadOnlyOptions,recordId:id,initialPdfRead:true}));
+ const navigation=await readNavigationOriginal(vault,perf,id);
+ if(navigation){const {originalId:_,originalMonth:__,pdfSize:___,pdfType:____,...rest}=navigation.record;completed=true;return {...rest,pdf:navigation.pdf};}
+ original=prepareOriginalRead(vault,perf);
+ const list=await perf.measure('pdf-before',()=>vault.refresh({...freshReadOnlyOptions,recordId:id,initialPdfRead:true,onOriginalCandidate:original!.start}));
  const rec=list.find(r=>r.id===id);
  if(!rec){completed=true;return undefined;}
  const signature=recordSignature(rec),reference=originalReferenceSignature(rec);
  const {originalId:_,originalMonth:__,pdfSize:___,pdfType:____,...rest}=rec;
- const pdf=await perf.measure('pdf-original',()=>vault.original(rec));
+ const pdf=await original.read(rec);
  const after=await perf.measure('pdf-after',()=>vault.refresh({...freshReadOnlyOptions,recordId:id}));
  const latest=after.find(r=>r.id===id);
  if(!latest||recordSignature(latest)!==signature||originalReferenceSignature(latest)!==reference)
   throw new Error('PDF取得中に明細が更新されました。再読み込みしてください。');
  completed=true;return {...rest,pdf};
- }finally{perf.finish(completed);}
+ }finally{await original?.drain();perf.finish(completed);}
 }
 /** Only for a batch export bracketed by fresh full-inventory checks in the caller.
  * Single-PDF viewing and downloads must use the verified pre/post paths above.
@@ -269,7 +323,7 @@ export async function saveRecordsSkippingDuplicates(records:SavedPayrollRecordIn
   accepted.push(record);batchHashes.add(record.fileHash!);
  }
  // The ordinary upload preflight runs under the batch lock when writing.
- // Skipped-only requests verify originals and repair only stale derived income.
+ // Skipped-only requests verify originals.
  const uploadPreflight=async(baseline?:readonly CloudRecord[],initialInventory?:DetachedOriginalReport):Promise<UploadRecoveryEvidence>=>{
   if(baseline!==undefined){
    // Only records relevant to the original selection/skip decision must remain
@@ -284,13 +338,7 @@ export async function saveRecordsSkippingDuplicates(records:SavedPayrollRecordIn
   let evidence:UploadRecoveryEvidence|undefined;
   const scope=recoverAcrossMonths?undefined:[...new Set((baseline===undefined?records:accepted).map(r=>r.form.targetMonth))].sort();
   const selected=new Map(accepted.map(r=>[r.fileHash!,r.pdf]));
-  const preflight=await inspectUploadRecovery(vault,records.map(uploadRecoveryAttempt),recordSignature,report,baseline,value=>{evidence=value;},baseline===undefined,scope,baseline!==undefined,initialInventory,selected);
-  if(baseline===undefined&&preflight.incomeUnsyncedYears.length){
-   if(!authorized())throw new Error('認証状態が変更されました。');
-   report('Finance連携を更新中…');
-   await vault.syncIncome(new Set(preflight.incomeUnsyncedYears),state);
-   if(!authorized())throw new Error('認証状態が変更されました。');
-  }
+  await inspectUploadRecovery(vault,records.map(uploadRecoveryAttempt),recordSignature,report,baseline,value=>{evidence=value;},baseline!==undefined,scope,baseline!==undefined,initialInventory,selected);
   if(!evidence)throw new Error('PDF原本の照合結果を確認できません。');
   return evidence;
  };
@@ -345,11 +393,15 @@ export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:
   },approvals.map(approval=>({id:approval.id,matches:remote=>recordSignature(remote)===approval.signature})),state);
 }
 /** All selected revisions are checked before the first annual mutation. */
-export async function deleteRecords(targets:readonly {id:number;signature:string}[]):Promise<void> {
+export async function deleteRecords(targets:readonly {id:number;signature:string}[]) {
  if(!targets.length||targets.some(t=>!Number.isSafeInteger(t.id)||t.id<=0||!t.signature)||new Set(targets.map(t=>t.id)).size!==targets.length)
   throw new Error('削除対象が不正です。');
- const vault=await cloudVault();
- await vault.removeBatch(targets.map(t=>({id:t.id,matches:remote=>recordSignature(remote)===t.signature})));
+ const perf=beginPerfOperation('payroll-delete');let success=false;
+ try{
+  const vault=await cloudVault();
+  const confirmed=await vault.removeBatch(targets.map(t=>({id:t.id,matches:remote=>recordSignature(remote)===t.signature})));
+  success=true;return confirmed;
+ }finally{perf.finish(success);}
 }
 export function payrollSnapshot(records:readonly SavedPayrollSummary[]):string[] {return records.map(recordSignature).sort();}
 /** The plan is read-only and binds exact records, physical references and directory. */
@@ -458,8 +510,6 @@ export async function restoreAdditiveRecords(records:readonly SavedPayrollRecord
   if(physicalRestoreSnapshot(latest.filter(r=>!ids.has(r.id)))!==physicalRestoreSnapshot(plan.live)||batch.some(r=>!latest.some(v=>v.id===r.id&&recordSignature(v)===recordSignature(r))))
    throw new Error('追加復元後の明細照合が一致しません。再検査してください。');
   for(const r of latest.filter(r=>ids.has(r.id)))await vault.original(r);
-  const years=new Set(batch.map(r=>r.form.paymentDate.slice(0,4)));
-  if((await vault.inspectIncomeConsistency(years)).length)throw new Error('追加復元後のFinance連携が一致しません。連携データを再生成してください。');
  }
  return plan.preview;
 }
@@ -475,7 +525,7 @@ export async function inspectReplacementRestoreBaseline():Promise<ReplacementRes
  return {physical,directory,count:records.length,bytes:records.reduce((sum,r)=>sum+r.pdfSize,0)};
 }
 /** 全件置換は事前承認した明細と勤務先を境界ごとに照合する。
- * 置換対象外の原本は全明細・Finance照合後も保全する。複数年度にまたがる処理は原子的ではない。 */
+ * 置換対象外の原本は全明細照合後も保全する。複数年度にまたがる処理は原子的ではない。 */
 export async function replaceAllRecords(records:SavedPayrollRecord[],baseline:ReplacementRestoreBaseline,employers?:readonly EmployerEntry[],authorized:()=>boolean=()=>true):Promise<void> {
  const vault=await cloudVault();
  const old=await vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true}),directory=await vault.readEmployerDirectory();
@@ -544,8 +594,6 @@ export async function replaceAllRecords(records:SavedPayrollRecord[],baseline:Re
  }
  const latest=await checkState();
  if(JSON.stringify(payrollSnapshot(latest))!==JSON.stringify(payrollSnapshot(records.map(toSummary))))throw new Error('復元後の照合に失敗しました。旧IndexedDBやバックアップは削除していません。');
- const years=new Set([...old,...latest].map(r=>r.form.paymentDate.slice(0,4)));
- if((await vault.inspectIncomeConsistency(years)).length)throw new Error('全件置換後のFinance連携が一致しません。連携データを再生成してください。');
  await checkState();
  // Keep excluded encrypted originals; explicit Settings cleanup is separate.
 }

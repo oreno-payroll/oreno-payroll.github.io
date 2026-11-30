@@ -23,7 +23,7 @@ import { validatePayrollForm, normalizeWorkDays, applicablePayrollForm } from '.
 import { storedPdfName } from './storage/fileNaming';
 import { showInlineError, clearInlineError } from './ui/feedback';
 import {PayrollPartialSuccessError} from './storage/operationError';
-import {incompleteDeleteIncomeNotice,incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
+import {incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
@@ -318,7 +318,7 @@ saveButton.addEventListener('click', async () => {
         appStatus.clear();
         if(!await confirmOperation({title:'重複する明細を整理',subject:`残す明細：${employerDisplayName(employerDirectory,updated.employerId,updated.form.job)} / ${updated.fileName}`,tone:'danger',acceptLabel:'保存して重複明細を除外',details:[
           `一覧・収入情報から除外する明細：${conflicts.length}件\n${lines}`,
-          '明細とFinance連携を更新します。除外対象の暗号化PDF原本は保全し、設定から別途整理できます。',
+          '明細を更新します。除外対象の暗号化PDF原本は保全し、設定から別途整理できます。',
         ]},authorized)||!authorized()) {
           saving=false;appStatus.clear();updateUI();return;
         }
@@ -333,7 +333,6 @@ saveButton.addEventListener('click', async () => {
       try{
         await updateRecordMetadata(updated, conflicts, recordSignature(record),stage=>{
           if(stage.startsWith('解析済み給与データ'))perf.mark('save-annual');
-          else if(stage.startsWith('Finance連携用'))perf.mark('save-finance');
           else if(stage.startsWith('クラウド保存と検証'))perf.mark('save-finish');
           appStatus.loading(stage);
         },employerDirectorySignature(employerDirectory),writeState);
@@ -355,17 +354,15 @@ saveButton.addEventListener('click', async () => {
     saving = false;
     if(!authorized()||(!(error instanceof PayrollPartialSuccessError)&&authorizationFailure(error))){discardUnauthorizedRecord();return;}
     const detail=error instanceof Error?error.message:String(error);
-    if(error instanceof PayrollPartialSuccessError){
+    if(error instanceof PayrollPartialSuccessError&&(error.stage==='duplicate-cleanup'||error.stage==='year-move')){
       const heading=error.stage==='duplicate-cleanup'
         ? '編集内容は保存済みですが、重複明細・PDF原本の整理は一部未確認です。'
-        : error.stage==='year-move'
-          ? '編集内容は移動先年度に保存済みですが、移動元年度の明細整理が未完了の可能性があります。'
-          : '編集内容は保存済みですが、Finance連携用の収入同期が未完了です。';
-      recordNotification(error.stage==='duplicate-cleanup'?'edit-cleanup-partial':error.stage==='year-move'?'edit-year-partial':'edit-income-partial','partial',noticeReason(error));
+        : '編集内容は移動先年度に保存済みですが、移動元年度の明細整理が未完了の可能性があります。';
+      recordNotification(error.stage==='duplicate-cleanup'?'edit-cleanup-partial':'edit-year-partial','partial',noticeReason(error));
       appStatus.clear();saving=true;updateUI();
       await showOperationMessage({title:'明細編集・一部完了',details:[heading,detail],tone:'warning',acceptLabel:'閉じる'},authorized);
       if(!authorized()){saving=false;updateUI();return;}
-      if(operationEpoch===authEpoch())rememberNavigationNotice({operation:error.stage==='duplicate-cleanup'?'edit-cleanup-partial':error.stage==='year-move'?'edit-year-partial':'edit-income-partial'},operationEpoch,true);
+      if(operationEpoch===authEpoch())rememberNavigationNotice({operation:error.stage==='duplicate-cleanup'?'edit-cleanup-partial':'edit-year-partial'},operationEpoch,true);
       leavingAfterSave=true;window.location.assign(homeHref);return;
     }
     appStatus.clear();
@@ -386,8 +383,8 @@ async function confirmRecordDeletion():Promise<void>{
   deletionConfirming=true;updateUI();
   const guard=()=>authorized()&&canUseRecord()&&record===target&&recordSignature(record)===signature&&!saving&&!employerRefreshing&&!deletionNeedsReload;
   const approved=await confirmOperation({title:'給与明細を削除',subject:`${job} / ${employerDisplayName(employerDirectory,target.employerId,target.form.job)} / ${target.form.targetMonth}分 / ${kind}\n${target.fileName}`,tone:'danger',acceptLabel:'明細を削除',details:[
-    '保存済みの入力情報とFinance連携用の収入情報から除外します。',
-    '明細とFinance連携を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
+    '保存済みの明細を収入集計から除外します。',
+    '明細を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
     '編集中の未保存内容も破棄されます。復元には削除前のバックアップなどが必要です。',
   ]},guard);
   deletionConfirming=false;
@@ -406,16 +403,6 @@ async function confirmRecordDeletion():Promise<void>{
     saving = false;
     if(!authorized()||(!(error instanceof PayrollPartialSuccessError)&&authorizationFailure(error))){discardUnauthorizedRecord();return;}
     const detail=error instanceof Error?error.message:String(error);
-    if(error instanceof PayrollPartialSuccessError && error.stage==='income-sync'){
-      recordNotification('delete-income-partial','partial',noticeReason(error));
-      saving=true;updateUI();
-      await showOperationMessage({title:'明細削除・一部完了',details:[incompleteDeleteIncomeNotice()],tone:'warning',acceptLabel:'閉じる'},authorized);
-      if(!authorized()){saving=false;updateUI();return;}
-      if(operationEpoch===authEpoch())rememberNavigationNotice({operation:'delete-income-partial'},operationEpoch,true);
-      leavingAfterSave=true;
-      window.location.assign(homeHref);
-      return;
-    }
     if(error instanceof PayrollPartialSuccessError&&error.stage==='original-trash'){
       recordNotification('delete-original-partial','partial',noticeReason(error));
       saving=true;updateUI();
@@ -425,7 +412,7 @@ async function confirmRecordDeletion():Promise<void>{
       leavingAfterSave=true;window.location.assign(homeHref);return;
     }
     deletionNeedsReload=true;
-    showError(`削除処理を完了できませんでした。処理が一部確定した可能性があるため、最新の明細一覧を確認し、設定からFinance連携を再生成してください。\n${detail}`,noticeReason(error));
+    showError(`削除処理を完了できませんでした。処理が一部確定した可能性があるため、最新の明細一覧を確認してください。\n${detail}`,noticeReason(error));
     updateUI();
   }
 }
@@ -473,11 +460,11 @@ downloadLink.addEventListener('click',async event=>{
  }catch(error){if(!authorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}showError(`PDF原本を取得できませんでした：${error instanceof Error?error.message:String(error)}`,noticeReason(error));}
  finally{pdfDownloading=false;}
 });
-async function verifyRecord(id:number,yearHint?:string):Promise<void>{
+async function verifyRecord(id:number,yearHint?:string,initialDisplay=false):Promise<void>{
  verification='checking';updateUI();appStatus.loading('最新の明細を確認しています…');
  try{
   let freshDirectory:EmployerEntry[]|undefined;
-  const fresh=await getRecordSummary(id,yearHint,directory=>{freshDirectory=directory;});
+  const fresh=await getRecordSummary(id,yearHint,directory=>{freshDirectory=directory;},initialDisplay);
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
   if(!freshDirectory)throw new Error('勤務先一覧を確認できませんでした。');
   if(!fresh){
@@ -496,7 +483,8 @@ async function verifyRecord(id:number,yearHint?:string):Promise<void>{
    record=fresh;verification='ready';updateUI();
   }else if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';appStatus.warning('明細が更新されています。最新の明細を開き直してください。',true);updateUI();return;}
   else{verification='ready';renderRecord(fresh,freshDirectory);}
-  appStatus.show('success','明細を読み込みました',false,{record:false});
+  if(initialDisplay)appStatus.clear();
+  else appStatus.show('success','明細を読み込みました',false,{record:false});
  }catch(error){
   if(!editAuthorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}
   verification='failed';
@@ -516,10 +504,10 @@ void (async () => {
   editAuthorized=()=>session()&&unlocked();
   const preview=await perf.measure('edit-preview',()=>previewRecordSummary(id));
   if(!editAuthorized()){discardUnauthorizedRecord();return;}
-  if(preview){verification='preview';renderRecord(preview.record,preview.directory);appStatus.show('success','明細を表示しました',false,{record:false});}
+  if(preview){verification='preview';renderRecord(preview.record,preview.directory);appStatus.clear();}
   completed=true;
  }catch(error){showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));return;}
  finally{perf.finish(completed);}
  recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionConfirming&&!employerRefreshing)void verifyRecord(id,yearHint);});
- if(verification!=='preview')await verifyRecord(id,yearHint);
+ if(verification!=='preview')await verifyRecord(id,yearHint,true);
 })();

@@ -68,6 +68,7 @@ assert.equal(initialRestore.restored,1);
 assert.ok(writes>=4,'original, year, profile and index must all be persisted');
 const index=JSON.parse(remote.get(path(access.path,'index.enc')).text);
 assert.equal(index.persons.length,1,'index is committed last after every original');
+assert.deepEqual(index.persons[0].label,{displayName:profile.displayName,alias:profile.alias});
 const fromCloud=await repo.exportBackupSnapshot();
 assert.equal(fromCloud.persons[0].years[0].memo,year.memo);
 assert.equal(fromCloud.persons[0].originals[0].bytes.length,pdf.length);

@@ -6,7 +6,7 @@ import type {PayrollWriteState} from './cloud/graph';
 import {NAVIGATION_MUTATION_KEY,sharedNavigationEpoch} from './cloud/snapshot';
 import { createAppStatus, type AppStatusKind } from './ui/appStatus';
 /** UI entry for isolated year-end support. No imports from the personal payrollStore. */
-import {YearEndRepository,YearMemoConflictError} from './yearEnd/repository';
+import {YearEndRepository,YearMemoConflictError,type DirectoryPerson} from './yearEnd/repository';
 import {parseAssistedPdf} from './yearEnd/pdf';
 import {openYearEndPdf} from './pdf/yearEndHandoff';
 import {asVerifiedPdfBlob} from './pdf/safePdf';
@@ -35,7 +35,7 @@ const selectedMethod=():EstimateMethod=>(methodChoices.querySelector<HTMLInputEl
 const currentName=$<HTMLElement>('yea-current-name');
 const backDirectory=$<HTMLButtonElement>('yea-back-directory');
 const currentYear=new Date().getFullYear();
-let people:Array<PersonProfile & {state:'active'|'deleting'}>=[];
+let people:DirectoryPerson[]=[];
 let selected:PersonId|null=null;
 let activeYear=currentYear;
 let data:YearData|null=null;
@@ -415,12 +415,21 @@ function renderPeople(){
   pending.append(button);
  }
  pending.hidden=!pending.childElementCount;
+ if(active.some(p=>p.indexLabelMissing)){
+  const migrate=el('button','btn btn--secondary btn--small','従業員一覧を高速化（初回のみ）');migrate.type='button';
+  migrate.addEventListener('click',()=>{
+   if(busy||peopleStale||selected||personList.querySelector('.yea-person-rename'))return;
+   const authorized=captureOperationAuthorization();
+   void action('従業員一覧の高速化',async()=>{await repo.upgradePeopleIndex();if(!authorized())throw new Error('認証状態が変更されました。');await loadPeople(true);});
+  });
+  personList.append(migrate);
+ }
  if(initial&&!active.some(p=>p.id===initial))resetSelection();
  updateDirectoryControls();
 }
 function person(){const p=people.find(x=>x.id===selected&&x.state==='active');if(!p)throw new Error('従業員を選択してください。');return p;}
 function renderYearOptions(){
- const p=person();const min=Math.max(1990,Math.min(currentYear-5,...Object.keys(p.yearFiles).map(Number)));const max=Math.min(2120,Math.max(currentYear+2,...Object.keys(p.yearFiles).map(Number)));
+ const p=person();const min=Math.max(1990,Math.min(currentYear-5,activeYear,...Object.keys(p.yearFiles).map(Number)));const max=Math.min(2120,Math.max(currentYear+2,activeYear,...Object.keys(p.yearFiles).map(Number)));
  yearSelect.replaceChildren();for(let y=max;y>=min;y--){const opt=el('option','',`${y}年`);opt.value=String(y);yearSelect.append(opt);}
  if(activeYear<min||activeYear>max)activeYear=currentYear;yearSelect.value=String(activeYear);
 }
@@ -482,8 +491,15 @@ async function loadYear(){
  uploadAccordion.open=false;data=null;otherYearNames=[];loadOtherYearNames=undefined;uiPdf.disabled=true;
  showYearPlaceholders();
  try{
-  const id=selected,year=activeYear;
-  const view=await repo.yearWithOtherYearNames(id,year);
+  const id=selected,year=activeYear,displayed=person(),authorized=captureOperationAuthorization();
+  const view=await repo.yearWithOtherYearNames(id,year,displayed);
+  if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。読み直してください。');
+  const renamed=displayPerson(displayed)!==displayPerson(view.profile);
+  if(renamed)displayed.indexLabelMissing=true;
+  Object.assign(displayed,{displayName:view.profile.displayName,alias:view.profile.alias,yearFiles:view.profile.yearFiles,updatedAt:view.profile.updatedAt});
+  currentName.textContent=displayPerson(displayed);
+  renderYearOptions();
+  if(renamed){const observed=directoryObservedEpoch;renderPeople();directoryObservedEpoch=observed;}
   data=view.data;
   renderYear();
   // The verified reader is lazy: browsing and estimate/memo edits never read other years.

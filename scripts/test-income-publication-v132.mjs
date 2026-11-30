@@ -8,9 +8,8 @@ assert.equal(toPublicIncomeRecord({id:102,form:{...form,kind:'bonus',taxable:''}
 assert.throws(()=>toPublicIncomeRecord({id:102,form:{...form,net:'-2'}}),/不正/);
 assert.throws(()=>toPublicIncomeRecord({id:102,form:{...form,gross:'invalid'}}),/不正/);
 const vault=readFileSync(new URL('../src/cloud/vault.ts',import.meta.url),'utf8');
-assert.match(vault,/filter\(r=>incomeYear\(r\)===year\)\.map\(toPublicIncomeRecord\)/);
-assert.match(vault,/encryptJson\('income',current,this\.unlocked\(\),this\.salt\)/);
-assert.match(vault,/await this\.graph\.read\(this\.storagePath\('income'\)/);
+assert.doesNotMatch(vault,/syncIncome|inspectIncomeConsistency|toPublicIncomeRecord|encryptJson\('income'/);
+assert.match(vault,/confirmAuthoritativeWrite/);
 const backup=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
-assert.match(backup,/await vault\.syncIncome\(\)/);
+assert.doesNotMatch(backup,/syncIncome|payroll-income-publish/);
 console.log('OK: Finance公開データの手取り・額面・課税額・再生成操作のテスト');

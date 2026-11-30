@@ -4,7 +4,7 @@
 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content"><meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: https://graph.microsoft.com https://login.microsoftonline.com https://my.microsoftpersonalcontent.com https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.blob.core.windows.net; frame-src 'self' blob: https://login.microsoftonline.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: https://graph.microsoft.com https://login.microsoftonline.com https://my.microsoftpersonalcontent.com https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.blob.core.windows.net; frame-src 'self' blob: https://login.microsoftonline.com https://login.live.com https://account.live.com; object-src 'none'; base-uri 'self'; form-action 'self'">
   <script src="../frame-guard.js"></script>
 <script src="../theme.js"></script>
   <meta name="theme-color" content="#f5f7fb">
@@ -187,7 +187,7 @@
       </section>
 
       <div class="save-bar is-empty" aria-label="明細の一括保存">
-        <div class="zero-approval" id="zero-approval" data-status-actions hidden>
+        <div class="zero-approval" id="zero-approval" hidden>
           <label class="zero-approval__choice" for="zero-missing-amounts">
             <input id="zero-missing-amounts" type="checkbox" autocomplete="off">
             <span>未入力の任意金額を0円にする</span>
@@ -204,7 +204,7 @@
           <div id="upload-save-recovery" class="upload-save-recovery" hidden>
             <strong>保存結果の再確認が必要です</strong>
             <p id="upload-save-recovery-status" role="status" aria-live="polite">OneDriveの状態を確認するまで再保存できません。</p>
-            <div class="upload-save-recovery__actions" data-status-actions>
+            <div class="upload-save-recovery__actions">
               <button type="button" class="btn btn--secondary" id="upload-save-recheck">保存結果を確認</button>
             </div>
           </div>
@@ -214,7 +214,7 @@
             <a class="save-duplicates__home" href="../index.html">確認してホームへ戻る</a>
           </div>
         </div>
-        <div class="save-bar__actions" data-status-actions>
+        <div class="save-bar__actions">
           <button class="btn btn--primary save-bar__button" id="save-all" type="button" disabled>
             <svg class="icon" aria-hidden="true"><use href="#icon-check"></use></svg>
             <span id="save-all-label">すべて保存</span>

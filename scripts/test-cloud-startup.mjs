@@ -111,7 +111,7 @@ class FakeGraph {
   },key,salt));
  }
  g.put('payroll/index.enc',await encryptJson('index',{
-  format:'payroll-index-v1',years,incomeYears:[],
+  format:'payroll-index-v2',years,
  },key,salt));
  await v.unlockWithKey(key,salt);
  const indexBefore=g.count('payroll/index.enc');

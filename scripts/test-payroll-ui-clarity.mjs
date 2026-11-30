@@ -13,8 +13,8 @@ const readme=read('README.md');
 assert.match(edit,/title="明細を削除（暗号化PDF原本は保全）"/);
 assert.doesNotMatch(edit,/保存済みの明細とPDF原本を削除/);
 assert.match(editor,/暗号化PDF原本は保全します/);
-assert.match(setup,/Finance連携用の収入データ/);
-assert.match(setup,/初回連携はFinanceで行います/);
+assert.doesNotMatch(setup,/Finance連携用の収入データ/);
+assert.doesNotMatch(setup,/payroll-income-(?:publish|cutover)/);
 assert.match(readme,/### Financeへの収入連携（実装済み）/);
 assert.doesNotMatch(setup,/Finance側での読み込みは未対応/);
 assert.match(upload,/case "error": return \{ label: "読み取り失敗", variant: "error" \}/);
@@ -37,7 +37,7 @@ assert.match(readme,/専用IndexedDB/);
 const listRender=upload.slice(upload.indexOf('function renderFileList()'),upload.indexOf('fileList.replaceChildren()',upload.indexOf('function renderFileList()')));
 assert.match(listRender,/progressWrap.hidden = !active/);
 assert.doesNotMatch(listRender,/appStatus|wasParsing/,'inline PDF progress must not overwrite operation notices');
-assert.match(editor,/appStatus.show\('success','明細を読み込みました',false,\{record:false\}\)/);
+assert.match(editor,/if\(initialDisplay\)appStatus.clear\(\);\s*else appStatus.show\('success','明細を読み込みました',false,\{record:false\}\)/);
 assert.doesNotMatch(backup,/appStatus.success\('設定を読み込みました'\)/);
 console.log('PASS: delete tooltip, Finance real contract, upload flow, failure state, remembered-browser actions');
 
@@ -62,8 +62,8 @@ assert.doesNotMatch(yearCSS,/\.yea-file-month-heading/);
 assert.match(main,/periodMode==='calendar' \? record\.form\.paymentDate\.slice\(0,7\) : record\.form\.targetMonth/);
 // Exactly one advanced settings panel contains the five independent operations.
 assert.match(settingsHTML,/<h2 id="settings-details-title">メンテナンス<\/h2>/);
-assert.equal((settingsHTML.match(/class="settings-details-column/g)??[]).length,5);
-for (const id of ['payroll-income-publish','orphan-year-check','orphan-year-recover','legacy-cleanup-delete','legacy-cleanup-check','migrate-legacy-cloud']) {
+assert.equal((settingsHTML.match(/class="settings-details-column/g)??[]).length,4);
+for (const id of ['orphan-year-check','orphan-year-recover','legacy-cleanup-delete','legacy-cleanup-check','migrate-legacy-cloud']) {
  assert.equal((settingsHTML.match(new RegExp(`id="${id}"`,'g'))??[]).length,1,id);
 }
 assert.match(vaultCSS,/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
@@ -84,6 +84,10 @@ for (const file of ['src/main.ts','src/upload.ts','src/edit.ts','src/backup.ts',
  assert.match(source,/createAppStatus\(/,file);
 }
 assert.match(sharedCSS,/\.app-status\{position:fixed;right:/);
+assert.match(edit,/<div class="edit-heading-actions"><button id="edit-recheck" class="btn btn--ghost btn--small" type="button" hidden>最新を取得<\/button><a class="btn btn--secondary btn--small edit-home"/);
+assert.doesNotMatch(edit.slice(edit.indexOf('<div class="vault-bottom">')),/id="edit-recheck"/);
+assert.doesNotMatch(statusUI,/data-status-actions|protectedNodes|keepAnchor|ResizeObserver/);
+assert.match(statusUI,/win\.innerHeight-bottom/);
 assert.match(sharedCSS,/\.app-status\[data-state="loading"\]::before/);
 assert.match(sharedCSS,/\.app-status\[data-state="error"\]/);
 assert.match(statusUI,/if\(item.kind!=='loading'&&!item.sticky\)timer=setTimeout/);
@@ -111,7 +115,6 @@ assert.match(vaultCSS,/\.settings-page \{ max-width: none; width: 100%;/);
 assert.doesNotMatch(vaultCSS,/\.settings-page \{ max-width: 1050px/);
 // Three matching column hierarchies: title, supporting text, then the action (never crammed into the title).
 assert.doesNotMatch(settingsHTML,/settings-detail-head/);
-assert.match(settingsHTML,/<h3 id="settings-finance-income-title">[^<]+<\/h3>\s*<p class="settings-note">[\s\S]*?<div class="settings-action-row">\s*<button[^>]+id="payroll-income-publish"/);
 assert.match(settingsHTML,/<h3 id="settings-orphan-title">[^<]+<\/h3>\s*<p class="settings-note">[\s\S]*?<div class="settings-action-row">\s*<button[^>]+id="orphan-year-check"/);
 assert.match(settingsHTML,/id="orphan-year-recover"[^>]*hidden disabled/);
 assert.match(vaultCSS,/\.settings-page \.settings-details-column \.settings-action-row,/);
@@ -143,7 +146,7 @@ assert.doesNotMatch(list[0],/statement-month-heading|statement-item__meta/);
 assert.doesNotMatch(list[0],/caption\.textContent.*targetMonth/);
 assert.match(dash,/\.statement-item__amounts\s*\{[^}]*flex-wrap:\s*wrap/);
 assert.match(dash,/\.statement-item__amounts > span\s*\{[^}]*white-space:\s*nowrap/);
-for(const id of ['settings-finance-income-title','settings-orphan-title']){
+for(const id of ['settings-orphan-title']){
  const node=settingsHTML.indexOf(`<h3 id="${id}">`);
  const next=settingsHTML.indexOf('<p class="settings-note">',node);
  const action=settingsHTML.indexOf('<div class="settings-action-row">',node);

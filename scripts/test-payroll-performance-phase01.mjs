@@ -65,7 +65,7 @@ for(const year of years){
   const doc={format:'payroll-annual-v1',records:[salary(Number(year),year+'-05')],deleted:[]};
   graph.set(`payroll/statements/${year}.enc`,await encryptJson('year',doc,key,salt));
 }
-graph.set('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v1',years,incomeYears:[]},key,salt));
+graph.set('payroll/index.enc',await encryptJson('index',{format:'payroll-index-v2',years},key,salt));
 await vault.unlockWithKey(key,salt);
 graph.delayBody=45;graph.delayMeta=1;
 graph.reset();
@@ -95,27 +95,11 @@ assert.deepEqual(vault.records().map(x=>x.id).sort(),before,'failed ETag check c
 graph.files.set('payroll/statements/2025.enc',saved);
 await vault.refresh({forceFresh:true,reuseVerifiedYears:true});
 
-// On the first income read, another device updates the source year.
-// The prewrite check must notice and regenerate from the new source, not overwrite it.
-let raced=false;
-graph.hook=async path=>{
-  if(!path.endsWith('/income/2026.enc')||raced)return;
-  raced=true;
-  const changedAgain={format:'payroll-annual-v1',records:[...changed.records,salary(3001,'2026-07')],deleted:[]};
-  graph.set('payroll/statements/2026.enc',await encryptJson('year',changedAgain,key,salt));
-};
-graph.delayBody=1;graph.reset();
-await vault.syncIncome(new Set(['2026']));
-const incomeFile=graph.files.get('payroll/income/2026.enc');
-assert.ok(incomeFile,'verified encrypted Finance income must exist');
-const decoded=await decryptJson('income',incomeFile.text,key);
-assert.deepEqual(decoded.records.map(r=>r.id),[2026,3000,3001], 'income must reflect the concurrent update');
-assert.equal(graph.files.get('payroll/index.enc')?.id,'payroll/index.enc');
-assert.ok(graph.yearMetadata>=4,'source was rechecked at each consistency boundary');
-assert.ok(raced,'simulated racing writer executed');
-assert.equal(graph.writes,2,'exactly one income file update and one index registration');
-console.log('PASS: stale ETag invalidation, fail-closed metadata, concurrent-source retry, encrypted Finance income content');
-
+// A changed source remains visible at the authoritative completion boundary.
+const changedAgain={format:'payroll-annual-v1',records:[...changed.records,salary(3001,'2026-07')],deleted:[]};
+graph.set('payroll/statements/2026.enc',await encryptJson('year',changedAgain,key,salt));
+graph.reset();await vault.confirmAuthoritativeWrite(records=>assert.ok(records.some(r=>r.id===3001)));
+assert.equal(graph.writes,0);assert.equal(graph.yearReads,1);
 // After lock/re-unlock, no prior year's decryption may be reused.
 vault.lock();await vault.unlock('a-fake-password-for-tests-only');graph.reset();
 await vault.refresh({forceFresh:true,reuseVerifiedYears:true});
@@ -127,9 +111,9 @@ const logs=[];
 try{
   globalThis.sessionStorage={getItem:k=>k==='payroll-perf-diagnostics'?'1':null};
   console.info=(...args)=>logs.push(args);
-  const op=beginPerfOperation('finance-income-sync');
+  const op=beginPerfOperation('payroll-edit');
   observeGraphTransfer('graph-api',4,'GET',200,true);observeGraphTransfer('encrypted-download',8,'GET',200,true);
-  await op.measure('income-read',async()=>wait(1));op.finish(true);
+  await op.measure('save-records',async()=>wait(1));op.finish(true);
   assert.equal(logs.length,3);
   assert.deepEqual(logs.slice(0,2).map(entry=>entry[0]),['[Payroll transfer]','[Payroll transfer]']);
   const summary=JSON.parse(logs[2][1]);

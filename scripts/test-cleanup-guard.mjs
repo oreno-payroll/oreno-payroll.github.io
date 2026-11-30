@@ -29,7 +29,7 @@ class CloudMock {
   async trashFolder(parts,item){const list=this.listFolderSync(parts);const actual=list.find(x=>x.name===item.name);if(!actual||actual.id!==item.id||actual.etag!==item.etag||!actual.folder)throw new Error('changed');const prefix=actual.id+'/';for(const name of [...this.files.keys()])if(name.startsWith(prefix))this.files.delete(name);this.deleted.push(actual.id);}
 }
 const sample=async()=>{const data=new TextEncoder().encode('%PDF-1.7\nmock cleanup');const h=await crypto.subtle.digest('SHA-256',data);return {id:151,fileName:'pdf.pdf',originalFileName:'pdf.pdf',pdf:new Blob([data],{type:'application/pdf'}),fileHash:Buffer.from(h).toString('hex'),pages:1,revision:1,warningsAcknowledged:true,savedAt:new Date().toISOString(),form:{targetMonth:'2026-11',paymentDate:'2026-11-27',job:'main',kind:'salary',net:'180000',gross:'230000'}};};
-async function prepared(){const g=new CloudMock(),v=new PayrollVault(g);await v.unlock('current-passphrase-1234',true);await v.saveBatch([await sample()]);const {generation}=await v.changePassphrase('current-passphrase-1234','new-passphrase-123456');return {g,v,generation};}
+async function prepared(){const g=new CloudMock(),v=new PayrollVault(g);await v.unlock('current-passphrase-1234',true);await v.saveBatch([await sample()]);g.files.set('payroll/income/2026.enc',{id:'retired',etag:'old',size:7,text:'retired'});const {generation}=await v.changePassphrase('current-passphrase-1234','new-passphrase-123456');return {g,v,generation};}
 {
  const {g,v,generation}=await prepared();
  const plan=await v.inspectOldEncryptedData();

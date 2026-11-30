@@ -8,7 +8,7 @@ async function moduleFromSource(relative) {
 }
 const c=await moduleFromSource('src/cloud/crypto.ts');
 const key=await c.deriveKey('long-passphrase-for-tests',c.createSalt());
-const index=await c.encryptJson('index',{format:'payroll-index-v1',years:['2026'],incomeYears:[]},key,c.createSalt());
+const index=await c.encryptJson('index',{format:'payroll-index-v2',years:['2026']},key,c.createSalt());
 assert.equal((await c.decryptJson('index',index,key)).years[0],'2026');
 await assert.rejects(c.decryptJson('income',index,key),/形式または用途/,'用途別AADを分離する');
 const pdf=new Uint8Array([37,80,68,70,45,49,46,52,0,5,12,255]);
@@ -35,14 +35,14 @@ console.log('PASS: Payroll専用暗号形式、AAD、IV、改ざん検出、ID�
 {
  const rememberedSalt=c.createSalt();
  const rememberedKey=await c.deriveKey('browser-key-preservation-test',rememberedSalt);
- const indexText=await c.encryptJson('index',{format:'payroll-index-v1',years:[],incomeYears:[]},rememberedKey,rememberedSalt);
+ const indexText=await c.encryptJson('index',{format:'payroll-index-v2',years:[]},rememberedKey,rememberedSalt);
  let remote=indexText;
  const graph={
  async withWriteLock(operation){return operation();},async read(parts,name){assert.deepEqual(parts,['payroll']);assert.equal(name,'index.enc');return {id:'index',etag:'e',text:remote,size:remote.length};}};
  const candidate=new orig.PayrollVault(graph);
  await candidate.unlockWithKey(rememberedKey,rememberedSalt);
  const wrongSalt=c.createSalt();
- remote=await c.encryptJson('index',{format:'payroll-index-v1',years:[],incomeYears:[]},rememberedKey,wrongSalt);
+ remote=await c.encryptJson('index',{format:'payroll-index-v2',years:[]},rememberedKey,wrongSalt);
  await assert.rejects(candidate.unlockWithKey(rememberedKey,rememberedSalt),/記憶鍵は削除していません/,'salt mismatch is inconclusive');
  const tampered=JSON.parse(indexText);
  tampered.data=(tampered.data[0]==='A'?'B':'A')+tampered.data.slice(1);
@@ -69,6 +69,8 @@ for (const page of [
   assert.match(connect, /(?:^|\s)https:\/\/my\.microsoftpersonalcontent\.com(?:\s|$)/,
     `${page}: OneDrive Personal配信先が許可されていません`);
   assert.doesNotMatch(connect, /(?:^|\s)\*(?:\s|$)/, `${page}: connect-srcの全面許可は認めません`);
+  assert.equal(csp.split(';').find(part=>part.trim().startsWith('frame-src ')).trim(),"frame-src 'self' blob: https://login.microsoftonline.com https://login.live.com https://account.live.com");
+  assert.doesNotMatch(connect,/https:\/\/(?:login|account)\.live\.com/,'authentication hosts are allowed for frames only');
 }
 
 // OneDriveの初回/既存ファイル判定：HTML成功応答とサイズ不整合を暗号JSONと混同しない。
@@ -97,10 +99,10 @@ await assert.rejects(
   makeGraph({body:'{wrong',mime:'application/octet-stream'},34).read(['payroll'],'index.enc',1_000_000),
   /ファイルサイズが一致しません/,
 );
-const validEnvelope=await c.encryptJson('index',{format:'payroll-index-v1',years:[],incomeYears:[]},key,c.createSalt());
+const validEnvelope=await c.encryptJson('index',{format:'payroll-index-v2',years:[]},key,c.createSalt());
 const validRead=await makeGraph({body:validEnvelope,mime:'application/octet-stream'},new TextEncoder().encode(validEnvelope).length)
   .read(['payroll'],'index.enc',1_000_000);
-assert.equal((await c.decryptJson('index',validRead.text,key)).format,'payroll-index-v1');
+assert.equal((await c.decryptJson('index',validRead.text,key)).format,'payroll-index-v2');
 assert.match(await c.decryptJson('index','\uFEFF'+validEnvelope,key).then(()=>'ok'),/ok/);
 assert.throws(()=>c.parseEnvelope(htmlBody,'index'),/判定: HTML\/XML/);
 assert.throws(()=>c.parseEnvelope('', 'index'),/判定: 空ファイル/);

@@ -31,7 +31,10 @@ assert.match(html,/id="save-guidance"/);
 assert.match(source('README.md'),/給与の平文PDF・平文JSONをOneDriveへアップロードしません/);
 const persistence=source('src/cloud/vault.ts');
 assert.match(persistence,/const encrypted=await encryptBytes\('original',bytes,key\);[\s\S]*?this\.graph\.write\(this\.storagePath\('originals',year,mm\),`\$\{uuid\}\.enc`,encrypted,/);
-assert.match(persistence,/const encrypted=await encryptJson\('year',merged,this\.unlocked\(\),this\.salt\);[\s\S]*?this\.graph\.write\(this\.storagePath\('statements'\),`\$\{year\}\.enc`,encrypted,/);
+// 8A captures the key, salt and generation before encryption and checks them
+// again before sending the encrypted annual document to Graph.
+const annualCommit=persistence.slice(persistence.indexOf('private async commit(year:'),persistence.indexOf('private async storeOriginal('));
+assert.match(annualCommit,/const writeKey=this\.unlocked\(\),writeSalt=this\.salt,writeGeneration=this\.index\.generation;\s*const encrypted=await encryptJson\('year',merged,writeKey,writeSalt\);\s*const latestIndex=await this\.readIndex\(\);\s*if\(this\.unlocked\(\)!==writeKey\|\|this\.salt!==writeSalt\|\|this\.index\.generation!==writeGeneration\)throw new Error\([^\n]+\);[\s\S]*?this\.graph\.write\(this\.storagePath\('statements'\),`\$\{year\}\.enc`,encrypted,/,'encrypt the annual document and reject changed key/salt/generation before Graph write');
 assert.doesNotMatch(html,/IndexedDBへ保存します/,'stale persistence instructions must not return');
 assert.match(upload,/saveElapsed\.textContent/);
 assert.doesNotMatch(upload,/通信応答を待っています|OneDriveの応答待ち/);

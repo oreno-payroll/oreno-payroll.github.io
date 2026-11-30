@@ -70,24 +70,13 @@ assert.match(auth,/await candidate\.unlockWithKey\(/);
 assert.match(auth,/cacheLocation:'localStorage'/,'MSAL v5による公式キャッシュを使用する');
 assert.match(vault,/async unlockWithKey\(/);
 assert.doesNotMatch(vault,/try\{await this\.refresh\(\);await this\.syncIncome\(\);\}/,'初回の収入全年度再同期禁止');
-assert.match(vault,/async syncIncome\(changedYears\?/);
-// The income writer now refreshes source statements before and after the ETag write.
-const incomeSync=vault.slice(vault.indexOf(' async syncIncome(changedYears?'));
-assert.match(incomeSync,/for\(let attempt=0;attempt<8;attempt\+\+\)/);
-// Phase 1: conditional ciphertext reuse still verifies every source ETag before/after income writes.
-// The source-inventory behavior is exercised by test-payroll-income-inventory.mjs.
-// Keep the shared live-source contract, rather than requiring per-year locals.
-assert.match(incomeSync,/const options=\{forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true\}/);
-// Intermediate source checks remain fresh, but must not serialize a display snapshot.
-for(const phase of ['source-refresh','income-prewrite-refresh'])
- assert.ok(incomeSync.includes(`await perf.measure('${phase}',()=>this.refresh({...options,rememberNavigation:false}))`),`${phase}: fresh verification without a navigation snapshot`);
-// The final source check still uses all original verification options and can publish the snapshot.
-// Guarded sync additionally captures the exact completed refresh's index observation.
-assert.ok(incomeSync.includes("await perf.measure('income-postwrite-refresh',()=>this.refresh(checkSource?{...options,onVerifiedIndex:value=>{observed=value;}}:options))"),
- 'postwrite: fresh verification, normal navigation snapshot and guarded index observation');
-assert.match(incomeSync,/const finalIndex=checkSource\?\(observed&&same\(observed\.index,this\.index\)\?observed:await this\.readIndex\(\)\):undefined/,
- 'guarded sync reuses only the completed refresh observation; otherwise it reads the index again');
-assert.match(incomeSync,/!same\(documents\(years\),expected\)/);
+assert.doesNotMatch(vault,/async syncIncome|inspectIncomeConsistency/);
+const authoritative=vault.slice(vault.indexOf(' private async confirmAuthoritativeWrite('),vault.indexOf(' /** Display-only directory'));
+assert.match(authoritative,/forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true/);
+assert.match(authoritative,/onVerifiedIndex:value=>\{observed=value;\}/);
+assert.match(authoritative,/const latest=await this\.readIndex\(\)/);
+assert.match(authoritative,/!same\(latest,observed\)/);
+assert.match(authoritative,/check\(records\)/);
 assert.match(storeCode,/onProgress\?\./);
 // Preserve authorization and the explicit recovery-only cross-month search flag.
 assert.match(upload,/saveRecordsSkippingDuplicates\(records,showSaveProgress,writeState,authorized,recoverAcrossMonths,directory=>/);

@@ -4,7 +4,7 @@ export const NOTICE_LABELS={
  'upload-saved':'明細の登録','edit-saved':'明細の変更','delete-saved':'明細の削除',
  'edit-income-partial':'明細の変更・Finance連携','edit-cleanup-partial':'明細の変更・重複整理','edit-year-partial':'明細の年度移動',
  'delete-income-partial':'明細削除・Finance連携','delete-original-partial':'明細削除・原本整理',
- 'payroll-income-publish':'Finance連携の更新','employer-directory-load':'勤務先一覧の確認','employer-inventory-load':'勤務先未設定の明細の確認','employer-directory-save':'勤務先の保存','employer-bulk-save':'勤務先の一括設定',
+ 'payroll-income-publish':'Finance連携の更新','payroll-income-cutover':'Finance連携方式の切替','employer-directory-load':'勤務先一覧の確認','employer-inventory-load':'勤務先未設定の明細の確認','employer-directory-save':'勤務先の保存','employer-bulk-save':'勤務先の一括設定',
  'export-button':'バックアップ作成','verify-button':'バックアップ検証','restore-button':'バックアップ復元','restore-add-inspect':'追加復元の確認','restore-add-button':'明細の追加復元',
  'change-passphrase-button':'パスフレーズ変更','cloud-cleanup-check':'旧暗号データ確認','cloud-cleanup-delete':'旧暗号データ整理','orphan-year-check':'年度データ検査','orphan-year-recover':'年度データ復旧',
  'write-lock-check':'保存状態確認・復旧','detached-original-check':'未参照PDF検査','migrate-legacy-cloud':'旧データ移行','legacy-cleanup-check':'旧データ検査','legacy-cleanup-delete':'旧データ削除','backup-cloud-load':'明細取得',
@@ -15,7 +15,7 @@ export const NOTICE_LABELS={
 export type NoticeCode=keyof typeof NOTICE_LABELS;
 export type ResultKind='success'|'warning'|'partial'|'error';
 const REASONS={
- network:'通信状態を確認して再試行してください。',auth:'Microsoftアカウントを再接続してください。',lock:'保存ロックの状態を確認してください。',unknown:'保存結果が不明です。再保存せず保存状態を確認してください。',input:'入力内容を確認してください。',finance:'給与明細への変更は確定済みです。Finance連携の状態を確認してください。',
+ network:'通信状態を確認して再試行してください。',auth:'Microsoftアカウントを再接続してください。',lock:'保存ロックの状態を確認してください。',unknown:'保存結果が不明です。再保存せず保存状態を確認してください。',input:'入力内容を確認してください。',finance:'給与明細への変更は確定済みです。最新データを確認してください。',
  'auth-timeout':'Microsoftの認証処理が時間内に完了しませんでした。', 'auth-network':'Microsoftの認証通信が失敗しました。', 'auth-service':'Microsoft側の認証サービスが一時的に利用できません。', 'auth-temporary':'Microsoftの認証処理を完了できませんでした。',
  'graph-auth':'Graphへの照会前の認証処理に失敗しました。', 'graph-transport':'Graph APIの応答を取得できませんでした（通信・ブラウザによる遮断等。HTTP状態は不明）。', 'graph-timeout':'Graph APIの応答が時間内に完了しませんでした。', 'graph-json':'Graph APIのメタデータが有効なJSONではありませんでした。', 'graph-body':'Graph APIの応答本文を取得できませんでした。', 'graph-response-size':'Graph APIの応答が許容サイズを超えました。', 'graph-item':'Graph APIの項目情報にIDまたはETagがありません。', 'graph-version':'読み込み中に保存先の状態が変わったため中断しました。',
  'download-timeout':'OneDriveのファイル配信応答が時間内に完了しませんでした。', 'download-transport':'OneDriveのファイル配信応答を取得できませんでした（HTTP状態は不明）。', 'download-html':'OneDriveの配信先が暗号ファイルではなくHTMLを返しました。', 'download-size':'OneDriveのファイルが許容サイズを超えました。', 'download-size-mismatch':'OneDriveの項目情報と実際に取得したファイルのサイズが一致しません。', 'download-encoding':'暗号ファイルの文字コードが不正です。', 'download-url':'OneDriveから有効なダウンロード先を取得できませんでした。', 'index-read':'暗号索引の取得に失敗しました（詳細原因を特定できません）。', 'employer-changed':'勤務先一覧の確認中にデータまたは認証状態が変更されました。'
@@ -37,8 +37,7 @@ export function noticeReason(error:unknown):NoticeReason|undefined {
  for(let depth=0;depth<8&&error&&typeof error==='object';depth++){
   const e=error as {name?:unknown;stage?:unknown;reason?:unknown;status?:unknown;code?:unknown;diagnostic?:unknown;cause?:unknown};
   if(e.name==='GraphWriteUncertainError')return 'unknown';
-  if(e.name==='PayrollPartialSuccessError'&&e.stage==='income-sync')priority='finance';
-  else if(e.name==='GraphLockError'&&priority!=='finance')priority='lock';
+  if(e.name==='GraphLockError')priority='lock';
   else if(e.name==='VaultIndexReadError')index=true;
   else if(e.name==='EmployerSnapshotChangedError')result='employer-changed';
   else if(e.name==='GraphDiagnosticError'&&validBaseReason(e.diagnostic))result=e.diagnostic;

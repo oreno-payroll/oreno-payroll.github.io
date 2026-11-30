@@ -199,10 +199,11 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
  assert.ok(combined>0,'existing display cache uses combined version check');
  reset();const renamed=await freshRepo.renamePerson(id,'合成名称更新','','合成人物');
  assert.equal(renamed.displayName,'合成名称更新');
- assert.equal(count(calls.body,'/index.enc'),1,'rename reuses authenticated index body only after fresh version probe');
+ assert.equal(count(calls.body,'/index.enc'),3,'rename reads live active index, updates the display label and verifies its write');
  assert.equal(count(calls.meta,'/index.enc'),1);
- assert.equal(calls.access,3,'root generation still checked before lock, after lock and before write');
- assert.equal(count(calls.writes,'/profile.enc'),1);
+ assert.equal(calls.access,4,'root generation still checked before lock, after lock and before both writes');
+ assert.equal(count(calls.writes,'/profile.enc'),1);assert.equal(count(calls.writes,'/index.enc'),1);
+ assert.equal(JSON.parse(store.get(join(parent,'index.enc')).text).persons[0].label.displayName,'合成名称更新');
  // A state change during the final version probe must block the write.
  hookMetadata=async key=>{if(key===join(parent,'index.enc')){const changed=idx();changed.persons[0].state='deleting';put(parent,'index.enc',changed);hookMetadata=null;}};
  reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成名称更新'),/未登録または削除処理中/);
@@ -212,24 +213,25 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
  reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成名称更新'),/従業員索引が見つかりません/);assert.equal(calls.writes.length,0);
  put(parent,'index.enc',idx());
  delete graph.readIfChanged;
- console.log('PASS: rename uses one live active-index body and one version probe; changed/deleted index blocks mutation');
+ console.log('PASS: rename maintains the encrypted display label; changed/deleted index blocks mutation');
 }
 
-// Round 7: initial display may paint an authenticated navigation preview,
-// but a failed live root validation must not become a successful list.
+// Phase 6: authenticated navigation display is immediately selectable;
+// details and explicit refresh independently reject failed root validation.
 {
  const oldAccess=navigationVault.yearEndAccess;
  navigationCache={path:parent.join('/'),data:first.map(p=>({...p}))};
  navigationVault.previewPeopleNavigation=async()=>structuredClone(navigationCache.data);
- let previewed=false;
- navigationVault.yearEndAccess=async()=>{assert.equal(previewed,true);throw Error('synthetic live root failure');};
- await assert.rejects(new api.YearEndRepository().people(true,false,undefined,list=>{assert.equal(list.length,3);previewed=true;}),/live root failure/);
+ let previewed=false,rootCalls=0;
+ navigationVault.yearEndAccess=async()=>{rootCalls++;throw Error('synthetic live root failure');};
+ const cachedRepo=new api.YearEndRepository();assert.equal((await cachedRepo.people(true,false,undefined,list=>{assert.equal(list.length,3);previewed=true;})).length,3);assert.equal(previewed,true);assert.equal(rootCalls,0);
+ await assert.rejects(cachedRepo.year(id,2026),/live root failure/);await assert.rejects(cachedRepo.people(true,true),/live root failure/);assert.equal(rootCalls,2);
  navigationVault.yearEndAccess=oldAccess;delete navigationVault.previewPeopleNavigation;
  navigationAuthorized=false;let paints=0;
  navigationVault.previewPeopleNavigation=async()=>structuredClone(navigationCache.data);
  await assert.rejects(new api.YearEndRepository().people(true,false,undefined,()=>paints++),/接続状態/);
  assert.equal(paints,0);navigationAuthorized=true;delete navigationVault.previewPeopleNavigation;
- console.log('PASS: authenticated navigation preview is painted before live root validation; failed/unauthorized reads cannot become success');
+ console.log('PASS Phase 6: cached directory is immediately selectable; detail and explicit refresh still require live root; unauthorized cache refused');
 }
 // Parallel profile/index reads and live verified index reuse. The index may
 // change or disappear: no year may be returned for inactive employees.
@@ -252,4 +254,118 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
  reset();await assert.rejects(freshRepo.year(id,2026),/未登録または削除処理中/);assert.equal(count(calls.body,'/years/'),0);
  assert.equal(calls.writes.length,0);put(parent,'index.enc',idx());delete graph.readIfChanged;
  console.log('PASS: live index/profile overlap, unchanged index version reuse, changed employee state blocks annual display');
+}
+
+// A validated profile from the list supplies a hint only. Live active state
+// and the current profile must agree before the annual data may be returned.
+{
+ const freshRepo=new api.YearEndRepository();await freshRepo.people();
+ let releaseProfile,yearStarted=false,profileFinished=false;
+ const gate=new Promise(resolve=>{releaseProfile=resolve;});
+ hookMetadata=async key=>{if(key===join([...parent,'persons',id],'profile.enc')){await gate;profileFinished=true;}};
+ hookRead=async key=>{if(key===join(annualPath,yearId+'.enc')){yearStarted=!profileFinished;releaseProfile();}};
+ const fallback=setTimeout(releaseProfile,250);
+ try{await freshRepo.yearWithOtherYearNames(id,2026);assert.equal(yearStarted,true,'warm list overlaps annual read with live profile probe');}
+ finally{clearTimeout(fallback);hookRead=null;hookMetadata=null;}
+ const nextId=api.randomDocumentId(),personPath=[...parent,'persons',id];
+ const savedProfile=JSON.parse(store.get(join(personPath,'profile.enc')).text);
+ put(personPath,'profile.enc',{...savedProfile,yearFiles:{...savedProfile.yearFiles,'2026':nextId}});
+ put(annualPath,nextId+'.enc',{...api.emptyYear(id,2026),memo:'新しい参照先'});
+ reset();assert.equal((await freshRepo.yearWithOtherYearNames(id,2026)).data.memo,'新しい参照先');
+ assert.ok(calls.body.includes(join(annualPath,nextId+'.enc')),'changed mapping must load current year');
+ const deleting=idx();deleting.persons[0].state='deleting';put(parent,'index.enc',deleting);reset();
+ await assert.rejects(freshRepo.yearWithOtherYearNames(id,2026),/未登録または削除処理中/);
+ assert.equal(count(calls.body,'/years/')+count(calls.meta,'/years/'),0,'inactive person cannot initiate a speculative annual read');
+ assert.equal(calls.writes.length,0);put(parent,'index.enc',idx());put(personPath,'profile.enc',savedProfile);
+ console.log('PASS: annual hint overlaps the live profile check, but remapping and inactive state remain authoritative');
+}
+
+// Phase 4: an authenticated navigation path can overlap only the requested
+// employee index on a cache miss. Never read profiles before root confirmation.
+{
+ const oldAccess=navigationVault.yearEndAccess,oldCache=navigationCache;
+ navigationCache=null;navigationAuthorized=true;
+ navigationVault.previewYearEndAccess=()=>currentAccess;
+ let enter,release,failRoot=false;
+ const rootGate=()=>{const seen=new Promise(r=>{enter=r;});const gate=new Promise(r=>{release=r;});navigationVault.yearEndAccess=async()=>{await gate;if(failRoot)throw Error('root rejected');return currentAccess;};return seen;};
+ const previous=hookRead;hookRead=async path=>{if(path===join(parent,'index.enc'))enter();};
+ reset();let seen=rootGate();const pending=new api.YearEndRepository().people(true);await seen;
+ assert.equal(count(calls.body,'/profile.enc'),0);release();assert.equal((await pending).length,3);assert.equal(count(calls.body,'/index.enc'),1);
+ navigationCache=null;reset();failRoot=true;seen=rootGate();const rejected=new api.YearEndRepository().people(true);await seen;release();await assert.rejects(rejected,/root rejected/);assert.equal(count(calls.body,'/profile.enc'),0);assert.equal(navigationCache,null);
+ hookRead=previous;navigationVault.yearEndAccess=oldAccess;delete navigationVault.previewYearEndAccess;navigationCache=oldCache;
+ console.log('PASS Phase 4: employee index overlaps root, profile reads gated, failed root never publishes list');
+}
+
+// Phase 5: the initial employee selection screen may consume authenticated
+// display data without producing a write or detail version proof. The chosen
+// employee is still loaded live; remapping/deletion must override the hint.
+{
+ const beforeCache=navigationCache,fast=[];navigationCache=null;
+ const profilePath=[...parent,'persons',id],profileKey=join(profilePath,'profile.enc'),savedProfile=store.get(profileKey),savedIndex=store.get(join(parent,'index.enc'));
+ graph.readPeopleDisplaySnapshot=async(path,name)=>{const key=join(path,name);fast.push(key);return store.get(key)?.text??null;};
+ const selectedRepo=new api.YearEndRepository();reset();const list=await selectedRepo.people(true);
+ assert.equal(list.length,3);assert.equal(fast.length,4);assert.equal(calls.body.length,0);assert.equal(calls.meta.length,0);
+ assert.equal(selectedRepo.readOnlyProfiles.size,0);assert.equal(selectedRepo.readOnlyIndex,null,'display data cannot seed a verified profile or index cache');
+ const hint=list.find(p=>p.id===id);put(profilePath,'profile.enc',{...JSON.parse(savedProfile.text),displayName:'最新の合成氏名'});
+ reset();const fresh=await selectedRepo.yearWithOtherYearNames(id,2026,hint);assert.equal(fresh.profile.displayName,'最新の合成氏名');assert.ok(calls.body.includes(profileKey));assert.ok(calls.body.includes(join(parent,'index.enc')));
+ const deleting=idx();deleting.persons[0].state='deleted';put(parent,'index.enc',deleting);reset();await assert.rejects(selectedRepo.yearWithOtherYearNames(id,2026,hint),/未登録または削除処理中/);assert.equal(count(calls.body,'/years/')+count(calls.meta,'/years/'),0);
+ store.set(join(parent,'index.enc'),savedIndex);store.set(profileKey,savedProfile);
+ fast.length=0;reset();await selectedRepo.people(true,true);assert.equal(fast.length,0,'explicit latest-data refresh uses strict versioned reads');assert.ok(calls.body.includes(join(parent,'index.enc')));
+ navigationCache=null;store.set(profileKey,{...savedProfile,text:'invalid ciphertext'});await assert.rejects(new api.YearEndRepository().people(true),/JSON|Unexpected/);assert.equal(navigationCache,null);
+ store.set(profileKey,savedProfile);delete graph.readPeopleDisplaySnapshot;navigationCache=beforeCache;
+ console.log('PASS Phase 5: display-only initial list, strict detail, stale employee refusal, explicit refresh, malformed ciphertext failure');
+}
+
+// Exercise the display-only reader with actual authenticated encryption, not
+// merely the JSON transport used in the synthetic concurrency fixtures.
+{
+ const {createSalt,deriveKey,encryptJson,decryptJson}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(read('src/cloud/crypto.ts'),{mode:'strip'})).toString('base64'));
+ const salt=createSalt(),key=await deriveKey('synthetic-phase5-only',salt),priorAccess=currentAccess,priorCache=navigationCache,priorDecrypt=sandbox.decryptJson;
+ const encrypted=new Map();
+ for(const [path,row] of store){if(path===join(parent,'index.enc')||path.endsWith('/profile.enc'))encrypted.set(path,await encryptJson(path.endsWith('/profile.enc')?'assist-profile':'assist-index',JSON.parse(row.text),key,salt));}
+ currentAccess={...currentAccess,key,salt};navigationCache=null;sandbox.decryptJson=decryptJson;
+ graph.readPeopleDisplaySnapshot=async(parts,name)=>encrypted.get(join(parts,name))??null;
+ try{
+  assert.equal((await new api.YearEndRepository().people(true)).length,3);
+  navigationCache=null;const path=join([...parent,'persons',id],'profile.enc');
+  // Replacing the authenticated body with another person's valid ciphertext must not be accepted as this profile.
+  encrypted.set(path,encrypted.get(join([...parent,'persons',other],'profile.enc')));
+  await assert.rejects(new api.YearEndRepository().people(true));assert.equal(navigationCache,null);
+  console.log('PASS Phase 5: real AES-GCM display values, mismatched encrypted profile rejected');
+ }finally{delete graph.readPeopleDisplaySnapshot;currentAccess=priorAccess;navigationCache=priorCache;sandbox.decryptJson=priorDecrypt;}
+}
+
+// Phase 6: migrate legacy names explicitly; named index rows never require a
+// profile to render. Authoritative reads and writes still validate profiles.
+{
+ const oldCache=navigationCache,oldIndex=store.get(join(parent,'index.enc'));
+ const profilePath=[...parent,'persons',id],profileKey=join(profilePath,'profile.enc'),oldProfile=store.get(profileKey);
+ const fast=[];graph.readPeopleDisplaySnapshot=async(parts,name)=>{const path=join(parts,name);fast.push(path);return store.get(path)?.text??null;};
+ const r=new api.YearEndRepository(),freshIndex=()=>JSON.parse(store.get(join(parent,'index.enc')).text);
+ try{
+  put(parent,'index.enc',idx());navigationCache=null;reset();
+  const legacy=await r.people(true);assert.ok(legacy.every(row=>row.indexLabelMissing===true));assert.equal(calls.writes.length,0,'list is read-only');
+  reset();await r.upgradePeopleIndex();assert.deepEqual(calls.writes,[join(parent,'index.enc')]);assert.equal(freshIndex().persons.every(row=>row.label?.displayName),true);
+  reset();await r.upgradePeopleIndex();assert.equal(calls.writes.length,0,'idempotent migration');
+  navigationCache=null;fast.length=0;reset();const named=await new api.YearEndRepository().people(true);
+  assert.equal(named.length,3);assert.ok(named.every(row=>row.indexLabelMissing===false));assert.deepEqual(fast,[join(parent,'index.enc')]);assert.equal(calls.writes.length,0);assert.equal(Object.keys(named[0].yearFiles).length,0);
+  // Display hints never override live profile names or allow a deleted person.
+  const original=JSON.parse(oldProfile.text);put(profilePath,'profile.enc',{...original,displayName:'別端末で変更された合成氏名'});
+  const strict=await r.people(true,true);assert.equal(strict.find(row=>row.id===id).indexLabelMissing,true);
+  await assert.rejects(r.renamePerson(id,'合成変更','','wrong'),/従業員名が更新/);
+  reset();await r.upgradePeopleIndex();assert.equal(freshIndex().persons[0].label.displayName,'別端末で変更された合成氏名');
+  // Name changes invalidate the old label before the profile write. A failure
+  // after the profile commits cannot leave a misleading old label behind.
+  let indexWrites=0;hookWrite=async path=>{if(path===join(parent,'index.enc')&&++indexWrites===2)throw Error('synthetic final index failure');};
+  await assert.rejects(r.renamePerson(id,'新しい合成氏名','','別端末で変更された合成氏名'),/synthetic final index failure/);hookWrite=null;
+  assert.equal(freshIndex().persons[0].label,undefined);assert.equal(JSON.parse(store.get(profileKey).text).displayName,'新しい合成氏名');
+  navigationCache=null;const fallback=await new api.YearEndRepository().people(true);assert.equal(fallback.find(row=>row.id===id).displayName,'新しい合成氏名');assert.equal(fallback.find(row=>row.id===id).indexLabelMissing,true);
+  await r.upgradePeopleIndex();assert.equal(freshIndex().persons[0].label.displayName,'新しい合成氏名');
+  // An ordinary rename refreshes both; new registrations start with a label.
+  reset();await r.renamePerson(id,'最終合成氏名','','新しい合成氏名');assert.deepEqual(calls.writes,[join(parent,'index.enc'),profileKey,join(parent,'index.enc')]);assert.equal(freshIndex().persons[0].label.displayName,'最終合成氏名');
+  const created=await r.createPerson('合成新規登録','合成補助');const createdKey=join([...parent,'persons',created.id],'profile.enc');assert.equal(freshIndex().persons.find(row=>row.id===created.id).label.alias,'合成補助');
+  // The existing fake folder is empty; delete still must remove the label from both tombstone stages.
+  await r.deletePerson(created.id,{state:'active',displayName:created.displayName,alias:created.alias});const deleted=freshIndex().persons.find(row=>row.id===created.id);assert.equal(deleted.state,'deleted');assert.equal(deleted.label,undefined);store.delete(createdKey);
+  console.log('PASS Phase 6: migration is read-only until explicit action; named list has zero profile GETs; rename recovery, creation, deleted labels, old-client mismatch repair');
+ }finally{hookWrite=null;delete graph.readPeopleDisplaySnapshot;store.set(join(parent,'index.enc'),oldIndex);store.set(profileKey,oldProfile);navigationCache=oldCache;}
 }

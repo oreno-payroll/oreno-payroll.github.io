@@ -292,7 +292,6 @@ const operations: Record<string,Operation>={
  'orphan-year-recover':{label:'年度データを復旧',result:'orphan-year-status'},
  'write-lock-check':{label:'保存状態を確認・復旧',result:'write-lock-status'},
  'detached-original-check':{label:'未参照PDFを検査',result:'detached-original-status'},
- 'payroll-income-publish':{label:'Finance連携を更新',result:'payroll-income-publish-status'},
  'migrate-legacy-cloud':{label:'旧データを移行',result:'migrate-legacy-cloud-status'},
  'legacy-cleanup-check':{label:'旧データを検査',result:'legacy-cleanup-status'},
  'legacy-cleanup-delete':{label:'旧データを削除',result:'legacy-cleanup-status'},
@@ -315,7 +314,7 @@ function settingsRetryTarget(code:string):object|string|undefined {
   }
   case 'verify-button':case 'restore-add-inspect':return filePicker.files?.[0];
   case 'ye-restore-verify':return yearEndFile.files?.[0];
-  case 'employer-directory-load':case 'employer-inventory-load':case 'payroll-income-publish':case 'export-button':
+  case 'employer-directory-load':case 'employer-inventory-load':case 'export-button':
   case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':
   case 'write-lock-check':case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
   // Destructive or partially completed operations need proof of the same target;
@@ -414,7 +413,6 @@ function updateButtons(): void {
   browserKeyForget.disabled=busy||browserKeyStateValue!=='saved';
   const logoutControl=document.getElementById('backup-cloud-logout') as HTMLButtonElement|null;
   if(logoutControl)logoutControl.disabled=busy||Boolean(logoutControl.hidden);
-  $<HTMLButtonElement>('payroll-income-publish').disabled=busy;
   cloudCheck.disabled=busy;cloudDelete.disabled=busy||!oldCloudPlan;localCheck.disabled=busy;localDelete.disabled=busy;
   for(const item of [changeCurrent,changeNew,changeConfirm,changeAck])item.disabled=busy;
   filePicker.disabled = busy;
@@ -547,7 +545,7 @@ restoreButton.addEventListener('click', async () => {
   if(!initialSnapshot||!authorized()||preview!==data||!ack.checked)return;
   const snapshot = {...initialSnapshot};
   const count=snapshot.count,sourceSnapshot=initialSnapshot;
-  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細とFinance連携を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&ack.checked&&initialSnapshot===sourceSnapshot,authorized)) return;
+  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&ack.checked&&initialSnapshot===sourceSnapshot,authorized)) return;
   selectSettingsOperation('restore-button');busy = true; updateButtons(); info('全件復元中です。操作完了を確認してください…');
   try {
     await replaceAllRecords(data.records, snapshot,data.employers,authorized);finishOperation('success');
@@ -593,7 +591,7 @@ addButton.addEventListener('click',async()=>{
   status.textContent='';finishOperation('success');
  }catch(error){
   addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
-  addPreview.textContent='追加復元を中断しました。既に追加された明細がある可能性があります。最新の対象を確認してください。未参照PDFやFinance未同期がある場合は設定から復旧してください。';
+  addPreview.textContent='追加復元を中断しました。既に追加された明細がある可能性があります。最新の対象を確認してください。未参照PDFがある場合は設定から復旧してください。';
   info(`${addPreview.textContent} ${error instanceof Error?error.message:String(error)}`,true,false,noticeReason(error));finishOperation('partial');
  }finally{busy=false;updateButtons();}
 });
@@ -756,19 +754,6 @@ orphanRecover.addEventListener('click',()=>{void(async()=>{
  }catch(error){finishOperation('partial',undefined,noticeReason(error));orphanYears=undefined;orphanRecover.hidden=true;orphanStatus.textContent=`復旧を完了できませんでした。年度索引が一部更新済みの可能性があります：${error instanceof Error?error.message:String(error)}`;}
  finally{busy=false;updateButtons();}
 })()});
-$<HTMLButtonElement>('payroll-income-publish').addEventListener('click',()=>{void(async()=>{
- if(busy)return;
- selectSettingsOperation('payroll-income-publish');busy=true;updateButtons();
- const label=$<HTMLElement>('payroll-income-publish-status');
- label.textContent='保存済み明細を確認して、収入情報を暗号化して更新しています…';
- try{
-  const vault=await cloudVault();
-  await vault.syncIncome();
-  label.textContent='全年度のFinance連携データを更新・読み戻し照合しました。';finishOperation('success');
- }catch(error){finishOperation('error',undefined,noticeReason(error));label.textContent=`連携データの更新に失敗しました：${error instanceof Error?error.message:'通信エラー'}`;}
- finally{busy=false;updateButtons();}
-})()});
-
 // 表示状態は入力欄ごとに独立。パスワード値をログ・保存領域に出さない。
 for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toggle-password]'))) {
   const targetId = button.dataset.togglePassword;
@@ -887,14 +872,14 @@ function renderDetachedReport(report:DetachedOriginalReport):void{
     const trash=document.createElement('button');trash.type='button';trash.className='btn btn--danger-outline';trash.textContent='ごみ箱へ移動';
     trash.addEventListener('click',()=>{void(async()=>{
       if(busy||!detachedReport)return;
-      if(!await approveSettings({title:'未参照PDF原本を整理',subject:detachedItemLabel(item),details:['現在の本人明細から参照されていないPDFをOneDriveのごみ箱へ移動します。','削除済み明細の原本だけでなく、保存中断で残ったPDFの可能性もあります。旧世代にある同じ原本の情報は暗号化索引に記録し、別途確認した旧世代整理に利用します。','Finance連携が最新であることを照合します。未同期の場合は再生成後に再検査してください。','バックアップを別途保存したことを確認してください。'],tone:'danger',requiredText:'原本整理',acceptLabel:'ごみ箱へ移動'},()=>!busy&&detachedReport===report))return;
+      if(!await approveSettings({title:'未参照PDF原本を整理',subject:detachedItemLabel(item),details:['現在の本人明細から参照されていないPDFをOneDriveのごみ箱へ移動します。','削除済み明細の原本だけでなく、保存中断で残ったPDFの可能性もあります。旧世代にある同じ原本の情報は暗号化索引に記録し、別途確認した旧世代整理に利用します。','バックアップを別途保存したことを確認してください。'],tone:'danger',requiredText:'原本整理',acceptLabel:'ごみ箱へ移動'},()=>!busy&&detachedReport===report))return;
       busy=true;updateButtons();detachedStatus.textContent='参照先と原本の内容を再検証しています…';
       try{
         const vault=await cloudVault();
         await vault.trashDetachedOriginal(report,item);
         clearDetachedReport();
         detachedStatus.textContent='PDF原本をごみ箱へ移動しました。完全消去が必要ならOneDrive側のごみ箱も確認してください。残りの原本を見るには再検査してください。';
-      }catch(error){clearDetachedReport();detachedStatus.textContent=`原本整理を中断しました。Finance連携を確認し、最新の状態を再検査してください：${error instanceof Error?error.message:String(error)}`;}
+      }catch(error){clearDetachedReport();detachedStatus.textContent=`原本整理を中断しました。最新の状態を再検査してください：${error instanceof Error?error.message:String(error)}`;}
       finally{busy=false;updateButtons();}
     })();});
     actions.append(retrieve,trash);row.append(name,actions);detachedList.append(row);

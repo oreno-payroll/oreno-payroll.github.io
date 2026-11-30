@@ -36,10 +36,9 @@ assert.match(dashboard,/\.site-footer__actions \.payroll-data-sync\s*\{[^}]*flex
 assert.match(dashboard,/@media \(max-width: 640px\)[\s\S]*?\.site-footer__actions \{ justify-content: flex-start/);
 console.log('PASS: refresh and lock together in footer on desktop and mobile');
 
-const finance=settings.match(/<section class="settings-details-column settings-finance-income"[^>]*>([\s\S]*?)<\/section>/);
-assert.ok(finance,'Finance settings card missing');
-assert.match(finance[1],/<div class="settings-action-row">\s*<button type="button" id="payroll-income-publish"/);
+assert.doesNotMatch(settings,/settings-finance-income|payroll-income-(?:publish|cutover)/);
+assert.match(settings,/id="orphan-year-check"/);
 assert.match(settingsCss,/\.settings-page \.settings-details-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,1fr\)/);
 assert.match(settingsCss,/\.settings-page \.settings-details-column \.settings-action-row,/);
 assert.match(settingsCss,/\.settings-page \.settings-action-row \{[^}]*justify-content: flex-end/);
-console.log('PASS: Finance action remains in shared settings panel below its description');
+console.log('PASS: Maintenance action remains in shared settings panel below its description');

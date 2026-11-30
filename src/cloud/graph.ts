@@ -74,7 +74,7 @@ interface CachedEncryptedRead {file:RemoteFile;bytes:number}
 
 export type VerifiedFileVersion = {id:string;etag:string;size?:number};
 export interface RemoteFile { id: string; etag: string; text: string; size?: number; }
-export interface NewWriteReceipt {id:string;etag:string;size:number;name:string}
+export interface WriteReceipt {id:string;etag:string;size:number;name:string}
 interface Item { parentReference?:{id?:string}; id?: string; name?: string; folder?: Record<string,unknown>; eTag?: string; size?: number; '@microsoft.graph.downloadUrl'?: string }
 export class GraphError extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -229,17 +229,11 @@ export class PayrollGraph {
     this.pendingRecovery={text:owner.text,owner,state};
     const receipt=await this.releaseReceipt(owner);
     try{if(receipt)localStorage.setItem(receipt,'1');}catch{/* Storage may be disabled; same-tab recovery remains available. */}
-    // Only the ordinary completed operation has an authenticated owner body.
-    // A fresh exact version/size match is sufficient; recovery retains the full read.
-    let present:boolean|undefined;
-    if(verifiedNormal){
-      try{
-        const version=await this.metadata([],PAYROLL_WRITE_LOCK_NAME);
-        if(!version)present=false;
-        else if(version.id===owner.id&&version.etag===owner.etag&&version.size===owner.text.length)present=true;
-      }catch{/* A failed observation must use the strict recovery path. */}
-    }
-    if(present===undefined){
+    // Only a normally settled operation has an authenticated exact owner.
+    // DriveItem eTag covers metadata as well as content; the conditional
+    // DELETE binds both that version and its ID. Recovery still reads the body.
+    let present=verifiedNormal;
+    if(!verifiedNormal){
       const live=await this.read([],PAYROLL_WRITE_LOCK_NAME,64);
       if(live&&!this.matchesOwner(live,owner))throw new Error('書き込みロックの所有権が変化しました。解除しません。');
       present=Boolean(live);
@@ -309,8 +303,16 @@ export class PayrollGraph {
         if(!created.id||!created.eTag||created.name!==PAYROLL_WRITE_LOCK_NAME||created.size!==text.length)
           throw new Error('書き込みロックの作成結果が一致しません。');
         evidence.owner={id:created.id,etag:created.eTag,text};
-        const proof=await this.read([],PAYROLL_WRITE_LOCK_NAME,64);
-        if(!proof||!this.matchesOwner(proof,evidence.owner))throw new Error('書き込みロックの所有権を確認できません。');
+        // A complete 201 receipt to this conflict=fail PUT binds the exact
+        // randomly generated body to the new item. Missing parent evidence
+        // retains the authenticated body read; a mismatched parent is not proof.
+        if(created.folder||created.parentReference?.id!==undefined&&created.parentReference.id!==parent)
+          throw new Error('書き込みロックの作成先が一致しません。');
+        if(!(typeof created.id==='string'&&created.id.trim()&&typeof created.eTag==='string'&&created.eTag.trim()&&created.parentReference?.id===parent)){
+          const proof=await this.read([],PAYROLL_WRITE_LOCK_NAME,64);
+          if(!proof||!this.matchesOwner(proof,evidence.owner))throw new Error('書き込みロックの所有権を確認できません。');
+        }
+        this.assertCurrent();
       }catch(error){
         if(!acquisitionSent||(creationStatus===undefined&&error instanceof GraphError&&rejectedWriteStatus(error.status))){
           if(state){state.lock='none';this.retainedOwners.delete(state);}
@@ -443,11 +445,11 @@ export class PayrollGraph {
     if(!this.writeOwner||!parts.includes('originals'))return undefined;
     return [...parts,...(name===undefined?[]:[name])].map(part=>part.toLowerCase());
   }
-  // Exact path observations for existing annual/income updates, scoped to the
+  // Exact path observations for existing annual updates, scoped to the
   // live owner and current mutation epoch. No body or persistent state retained.
   private readonly updatePaths=new Map<string,{owner:WriteOwner;id:string;etag:string;size:number}>();
   private rememberUpdatePath(parts:string[],name:string,version:VerifiedFileVersion,directChild:boolean):void{
-    if(!this.writeOwner||!directChild||!['statements','income'].includes(parts.at(-1)??'')||
+    if(!this.writeOwner||!directChild||parts.at(-1)!=='statements'||
        !/^(19|20|21)\d{2}\.enc$/.test(name)||!version.id||!version.etag||
        typeof version.size!=='number'||!Number.isSafeInteger(version.size)||version.size<=0)return;
     const path=JSON.stringify([...parts,name]);
@@ -706,17 +708,19 @@ export class PayrollGraph {
     }
     throw new Error('保存世代フォルダーの一覧が多すぎます。クラウドは変更していません。');
   }
-  private async folder(parts: string[], create: boolean): Promise<string | null> {
+  private async folder(parts: string[], create: boolean, fresh=false): Promise<string | null> {
     this.assertCurrent();
     if (!parts.length) return this.root();
     const cacheKey=parts.join('/');
     const cached=this.folders.get(cacheKey);
-    if(cached)return cached;
+    if(cached&&!fresh)return cached;
     const pendingKey=`${create?'create':'read'}:${cacheKey}`;
     const current=this.folderPending.get(pendingKey);
-    if(current){const result=await current;this.assertCurrent();return result;}
+    if(current){const result=await current;this.assertCurrent();if(!fresh)return result;}
+    // A rejected complete path must not fall back through stale ancestor IDs.
+    if(fresh)for(const key of this.folders.keys())if(key===cacheKey||key.startsWith(cacheKey+'/'))this.folders.delete(key);
     const pending=(async():Promise<string|null>=>{
-      const parent=await this.folder(parts.slice(0,-1),create);
+      const parent=await this.folder(parts.slice(0,-1),create,fresh);
       if(!parent)return null;
       const name=parts[parts.length-1];
       if (!/^[A-Za-z0-9-]{1,64}$/.test(name)) throw new Error('OneDriveのフォルダー名が不正です。');
@@ -746,7 +750,7 @@ export class PayrollGraph {
             : await this.readMetadata<Item>(lookup,'フォルダー階層の照会');
         }
       }
-      if(!item?.id)throw new Error('OneDriveのフォルダーIDが取得できません。');
+      if(!item?.id||fresh&&(item.name!==name||!item.folder||typeof item.folder!=='object'))throw new Error('OneDriveのフォルダーIDが取得できません。');
       this.assertCurrent();
       this.folders.set(cacheKey,item.id);
       return item.id;
@@ -755,45 +759,61 @@ export class PayrollGraph {
     try{const result=await pending;this.assertCurrent();return result;}finally{if(this.folderPending.get(pendingKey)===pending)this.folderPending.delete(pendingKey);}
   }
   /** Resolve validated relative read paths without changing write paths. */
-  private async readLocation(parts:string[],name:string,directChild:boolean):Promise<{parent:string;suffix:string[];relative:string}|null> {
+  private async readLocation(parts:string[],name:string,directChild:boolean,allowRootRelative=true):Promise<{parent:string;suffix:string[];relative:string;rootRelative?:boolean}|null> {
     // Read-only fast paths address fixed file shapes from a known parent ID.
-    // The reserved versions name is always resolved separately by folder().
+    // Outside the locked descendant route, versions uses folder().
     const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const profile=directChild&&name==='profile.enc'&&parts.at(-2)==='persons'&&uuid.test(parts.at(-1)??'');
     const annual=directChild&&parts.at(-3)==='persons'&&uuid.test(parts.at(-2)??'')&&parts.at(-1)==='years'&&name.endsWith('.enc')&&uuid.test(name.slice(0,-4));
-    // Original and display-only statement reads: anchor at the payroll/generation folder.
-    // Keep the reserved `versions` segment on the existing folder-ID route.
+    // Original and statement reads use fixed, validated file shapes.
     const payrollRoot=(root:string[])=>root.length===1&&root[0]==='payroll'||root.length===3&&root[0]==='payroll'&&root[1]==='versions'&&uuid.test(root[2]);
     const originalRoot=parts.slice(0,-3);
     const original=directChild&&parts.at(-3)==='originals'&&/^(19|20|21)\d{2}$/.test(parts.at(-2)??'')&&/^(0[1-9]|1[0-2])$/.test(parts.at(-1)??'')&&name.endsWith('.enc')&&uuid.test(name.slice(0,-4))&&
       payrollRoot(originalRoot);
-    const statement=directChild&&(parts.at(-1)==='statements'||parts.at(-1)==='income')&&/^(19|20|21)\d{2}\.enc$/.test(name)&&payrollRoot(parts.slice(0,-1));
+    const statement=directChild&&parts.at(-1)==='statements'&&/^(19|20|21)\d{2}\.enc$/.test(name)&&payrollRoot(parts.slice(0,-1));
     const assistIndex=directChild&&name==='index.enc'&&parts.at(-1)==='year-end-assist'&&payrollRoot(parts.slice(0,-1));
     const assistProfile=profile&&parts.at(-3)==='year-end-assist'&&payrollRoot(parts.slice(0,-3));
     const assistAnnual=annual&&parts.at(-4)==='year-end-assist'&&payrollRoot(parts.slice(0,-4));
     if(directChild&&!profile&&!annual&&!assistIndex&&!original&&!statement)throw new Error('暗号ファイルの直接参照先が不正です。');
+    // Only locked payroll reads use the complete, validated descendant path.
+    // Never address the reserved versions folder itself by path, or write by path.
+    if(allowRootRelative&&this.writeOwner&&(original||statement||parts.length===1&&parts[0]==='payroll'&&name==='index.enc')){
+      const parent=await this.root();
+      return {parent,suffix:parts,relative:[...parts,name].map(encodeURIComponent).join('/'),rootRelative:true};
+    }
     let depth=assistProfile?3:assistAnnual?4:original?3:statement||assistIndex||profile?1:annual?2:0;
     // The reserved folder itself is still found by its parent-ID listing.
     // A validated generation UUID can be part of the relative *read* suffix.
     const base=depth?parts.slice(0,-depth):[];
     if(depth&&base.length===3&&payrollRoot(base))depth++;
-    const parent=await this.folder(depth?parts.slice(0,-depth):parts,false);
+    const parent=await this.folder(depth?parts.slice(0,-depth):parts,false,!allowRootRelative);
     if(!parent)return null;
     const suffix=depth?parts.slice(-depth):[];
     const relative=[...suffix,name].map(encodeURIComponent).join('/');
     return {parent,suffix,relative};
+  }
+  private relativeReadRejected(error:unknown):boolean{
+    return error instanceof GraphError&&[400,404,405,501].includes(error.status);
   }
   /** 同時編集検査専用。本文をダウンロードせずETagとサイズだけ取得。 */
   async metadata(parts:string[],name:string,directChild=false):Promise<{id:string;etag:string;size?:number}|null> {
     this.assertCurrent();
     if(!/^[A-Za-z0-9_.-]{1,100}$/.test(name))throw new Error('ファイル名が不正です。');
     this.updatePaths.delete(JSON.stringify([...parts,name]));
-    const location=await this.readLocation(parts,name,directChild);
+    let location=await this.readLocation(parts,name,directChild);
     if(!location)return null;
-    const {parent,relative}=location;
+    const fetchItem=({parent,relative}:{parent:string;relative:string})=>this.readMetadata<Item>(`/me/drive/items/${encodeURIComponent(parent)}:/${relative}`,'暗号ファイル情報の照会');
     let item:Item;
-    try{item=await this.readMetadata<Item>(`/me/drive/items/${encodeURIComponent(parent)}:/${relative}`,'暗号ファイル情報の照会');}
-    catch(e){if(e instanceof GraphError&&e.status===404)return null;throw e;}
+    try{
+      try{item=await fetchItem(location);}
+      catch(e){
+        if(!location.rootRelative||!this.relativeReadRejected(e))throw e;
+        location=await this.readLocation(parts,name,directChild,false);
+        if(!location)return null;
+        item=await fetchItem(location);
+      }
+    }catch(e){if(e instanceof GraphError&&e.status===404)return null;throw e;}
+    if(location.rootRelative&&(item.name!==name||item.folder))throw new GraphDiagnosticError('graph-item','暗号ファイルの直接参照先が一致しません。');
     if(!item.id||!item.eTag||item.folder)throw new GraphDiagnosticError('graph-item','クラウドファイルのIDまたはETagがありません。');
     this.assertCurrent();
     return {id:item.id,etag:item.eTag,size:item.size};
@@ -846,15 +866,51 @@ export class PayrollGraph {
     if(epoch!==this.readCacheEpoch)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
     return result;
   }
-  private async readEncryptedUnshared(parts:string[],name:string,limit:number,directChild=false,verified?:VerifiedFileVersion,originalStale?:()=>boolean):Promise<RemoteFile|null|undefined> {
+  /** Employee-selection display only. The caller authenticates and schema-validates
+   * ciphertext, and separately verifies the root. No version proof is returned
+   * or cached: detail, refresh and writes must use the strict read APIs. */
+  async readPeopleDisplaySnapshot(parts:string[],name:string,limit:number):Promise<string|null>{
+    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const depth=parts[0]==='payroll'&&parts[1]==='versions'&&uuid.test(parts[2]??'')?3:1;
+    const tail=parts.slice(depth);
+    if(parts[0]!=='payroll'||tail[0]!=='year-end-assist'||!(name==='index.enc'&&tail.length===1||name==='profile.enc'&&tail.length===3&&tail[1]==='persons'&&uuid.test(tail[2])))throw new Error('従業員一覧の直接参照先が不正です。');
+    this.assertCurrent();
+    if(this.writeOwner)throw new Error('保存中は従業員一覧を取得できません。');
+    const epoch=this.readCacheEpoch;
+    const file=await this.readEncryptedUnshared(parts,name,limit,true,undefined,undefined,true);
+    this.assertCurrent();
+    if(epoch!==this.readCacheEpoch||this.writeOwner)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が始まりました。再読み込みしてください。');
+    return file?.text??null;
+  }
+  /** PDF navigation only: separate the final remote version probe from the
+   * encrypted download so the caller can overlap it with the final live
+   * annual inventory. No write proof or ciphertext cache is created. */
+  async readOriginalForNavigation(parts:string[],name:string,limit:number):Promise<{file:RemoteFile;verify:()=>Promise<void>}|null>{
+    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const depth=parts[0]==='payroll'&&parts[1]==='versions'&&uuid.test(parts[2]??'')?3:1;
+    const tail=parts.slice(depth);
+    if(parts[0]!=='payroll'||tail.length!==3||tail[0]!=='originals'||!/^(19|20|21)\d{2}$/.test(tail[1])||!/^(0[1-9]|1[0-2])$/.test(tail[2])||!name.endsWith('.enc')||!uuid.test(name.slice(0,-4)))throw new Error('PDF原本の直接参照先が不正です。');
+    this.assertCurrent();
+    const epoch=this.readCacheEpoch;
+    const guard=()=>{this.assertCurrent();if(this.writeOwner||epoch!==this.readCacheEpoch)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が始まりました。再読み込みしてください。');};
+    guard();
+    const file=await this.readEncryptedUnshared(parts,name,limit,true,undefined,undefined,true);
+    guard();if(!file)return null;
+    const version={id:file.id,etag:file.etag,size:file.size};
+    return {file,verify:async()=>{
+      guard();const latest=await this.metadata(parts,name,true);guard();
+      if(!latest||latest.id!==version.id||latest.etag!==version.etag||latest.size!==version.size)throw new GraphDiagnosticError('graph-version','暗号ファイルの取得中に保存先の世代が変更されました。再読み込みしてください。');
+    }};
+  }
+  private async readEncryptedUnshared(parts:string[],name:string,limit:number,directChild=false,verified?:VerifiedFileVersion,originalStale?:()=>boolean,displaySnapshot=false,allowRootRelative=true):Promise<RemoteFile|null|undefined> {
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('ファイル名が不正です。');
     const owner=this.writeOwner;
     this.updatePaths.delete(JSON.stringify([...parts,name]));
-    const location=await this.readLocation(parts,name,directChild);
+    const location=await this.readLocation(parts,name,directChild,allowRootRelative);
     if(!location)return null;
     const {parent,suffix,relative}=location;
     const cacheKey=JSON.stringify([parent,...suffix,name]);
-    const cached=this.encryptedReadCache.get(cacheKey);
+    const cached=displaySnapshot?undefined:this.encryptedReadCache.get(cacheKey);
     const startEpoch=this.readCacheEpoch;
     const stale=originalStale??(()=>this.readCacheEpoch!==startEpoch);
     const metadataPath=`/me/drive/items/${encodeURIComponent(parent)}:/${relative}`;
@@ -867,6 +923,11 @@ export class PayrollGraph {
         ? await this.readMetadata<Item>(metadataPath,'年度暗号ファイル情報の照会',cached.file.etag)
         : await this.readMetadata<Item>(metadataPath,'年度暗号ファイル情報の照会');
     } catch(e) {
+      if(location.rootRelative&&this.relativeReadRejected(e)){
+        this.discardEncryptedRead(cacheKey);
+        if(stale()||owner!==this.writeOwner)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が変更されました。');
+        return this.readEncryptedUnshared(parts,name,limit,directChild,verified,originalStale,displaySnapshot,false);
+      }
       if(e instanceof GraphError&&e.status===404){this.discardEncryptedRead(cacheKey);return null;}
       throw e;
     }
@@ -877,6 +938,7 @@ export class PayrollGraph {
       this.encryptedReadCache.delete(cacheKey);this.encryptedReadCache.set(cacheKey,cached);
       return {...cached.file};
     }
+    if(location.rootRelative&&(item.name!==name||item.folder))throw new GraphDiagnosticError('graph-item','暗号ファイルの直接参照先が一致しません。');
     if(verified&&item.id&&item.eTag&&item.id===verified.id&&item.eTag===verified.etag&&
        Number.isSafeInteger(item.size)&&item.size!>0&&item.size!<=limit&&item.size===verified.size){
       if(stale())throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
@@ -893,6 +955,7 @@ export class PayrollGraph {
       return {...cached.file};
     }
     this.discardEncryptedRead(cacheKey);
+    if(displaySnapshot&&(item.folder||!Number.isSafeInteger(item.size)||item.size!<1||item.size!>limit))throw new GraphDiagnosticError('graph-item','表示用の暗号ファイル情報が不正です。');
     if (!item.id || !item.eTag) throw new GraphDiagnosticError('graph-item','クラウドファイルのIDまたはETagがありません。');
     if (item.size !== undefined && item.size > limit) throw new GraphDiagnosticError('download-size','OneDriveファイルの容量が上限を超えています。');
     let url = item['@microsoft.graph.downloadUrl'];
@@ -907,16 +970,19 @@ export class PayrollGraph {
         throw new GraphDiagnosticError('download-size-mismatch',`OneDriveのファイルサイズが一致しません (メタデータ ${item.size}バイト、取得 ${byteLength}バイト)。クラウドは変更していません。`);
       if(stale())
         throw new GraphDiagnosticError('graph-version','読み込み中に保管庫の保存操作が始まりました。再読み込みしてください。');
+      // Display-only callers authenticate content and independently enforce their
+      // release boundary. Never enter the verified ciphertext/write cache here.
+      if(displaySnapshot)return {id:item.id!,etag:item.eTag!,text,size:item.size};
       // Bind the downloaded bytes to the same item/version at the requested path.
       // A size match alone is not proof: two versions can have identical lengths.
       const latest=await this.readMetadata<Item>(metadataPath,'暗号ファイル取得後の世代確認');
       this.assertCurrent();
-      if(latest.id!==item.id||latest.eTag!==item.eTag||latest.size!==item.size)
+      if(latest.id!==item.id||latest.eTag!==item.eTag||latest.size!==item.size||location.rootRelative&&(latest.name!==name||latest.folder))
         throw new GraphDiagnosticError('graph-version','暗号ファイルの取得中に保存先の世代が変更されました。再読み込みしてください。');
       if(stale())
         throw new GraphDiagnosticError('graph-version','読み込み中に保管庫の保存操作が始まりました。再読み込みしてください。');
       const file={id:item.id!,etag:item.eTag!,text,size:item.size};
-      // Profile, annual and income ciphertext only. Never cache encrypted PDFs.
+      // Profile and annual ciphertext only. Never cache encrypted PDFs.
       if(name!==PAYROLL_WRITE_LOCK_NAME&&!parts.includes('originals'))this.rememberEncryptedRead(cacheKey,file,byteLength);
       if(owner===this.writeOwner&&!item.folder&&!latest.folder)this.rememberUpdatePath(parts,name,file,directChild);
       return file;
@@ -925,7 +991,7 @@ export class PayrollGraph {
     return checked(text,bytes.byteLength);
   }
   /** 旧暗号領域の整理用。指定したPayroll配下だけを一覧化し、名前・ID・ETagを返す。 */
-  async listFolder(parts:string[],reuseChildFolderIds=false,directFolder:boolean|'strict'|'display'=false):Promise<CloudFolderItem[]|null> {
+  async listFolder(parts:string[],reuseChildFolderIds=false,directFolder:boolean|'strict'|'display'=false,resolveStrictFolder=false):Promise<CloudFolderItem[]|null> {
     this.assertCurrent();
     let parent:string|null;
     let displayEndpoint:string|undefined;
@@ -935,20 +1001,28 @@ export class PayrollGraph {
     const tail=parts.slice(baseDepth);
     const directMonth=tail.length===3&&tail[0]==='originals'&&/^(19|20|21)\d{2}$/.test(tail[1])&&/^(0[1-9]|1[0-2])$/.test(tail[2]);
     const directStatements=tail.length===1&&tail[0]==='statements';
-    const cached=directFolder==='strict'?this.folders.get(parts.join('/')):undefined;
-    if(directFolder==='display'){
-      // Only warm display probes use a path-addressed listing. The existing
-      // authenticated anchor is reused, but the statements path itself is live.
-      if(reuseChildFolderIds||parts[0]!=='payroll'||!directStatements)throw new Error('年度一覧の直接参照先が不正です。');
-      const anchorDepth=generation?2:1;
-      parent=this.folders.get(parts.slice(0,anchorDepth).join('/'))??null;
+    const cached=directFolder==='strict'&&!resolveStrictFolder?this.folders.get(parts.join('/')):undefined;
+    const owner=this.writeOwner,readEpoch=this.readCacheEpoch;
+    const lockedDirect=Boolean(owner&&!cached&&!resolveStrictFolder&&directFolder==='strict'&&!reuseChildFolderIds&&parts[0]==='payroll'&&(directStatements||directMonth));
+    if(lockedDirect&&directStatements){
+      for(const name of this.updatePaths.keys()){
+        const observed=JSON.parse(name) as string[];
+        if(observed.length===parts.length+1&&parts.every((part,i)=>part===observed[i]))this.updatePaths.delete(name);
+      }
+    }
+    if(directFolder==='display'||lockedDirect){
+      // A complete locked inventory may use the same live path as a warm
+      // display. Strict fallback still resolves and validates the folder ID.
+      if(reuseChildFolderIds||parts[0]!=='payroll'||!(directStatements||lockedDirect&&directMonth))throw new Error('年度一覧の直接参照先が不正です。');
+      const anchorDepth=lockedDirect?0:generation?2:1;
+      parent=await this.folder(parts.slice(0,anchorDepth),false);
       if(!parent)return null;
       const relative=parts.slice(anchorDepth).map(encodeURIComponent).join('/');
       displayEndpoint=`/me/drive/items/${encodeURIComponent(parent)}:/${relative}:/children`;
     }else if(cached)parent=cached;
     else if(parts[0]==='payroll'&&((directFolder==='strict'&&(directMonth||directStatements))||(directFolder===true&&generation&&directStatements))){
       const anchorDepth=generation?2:1;
-      const anchor=await this.folder(parts.slice(0,anchorDepth),false);
+      const anchor=await this.folder(parts.slice(0,anchorDepth),false,resolveStrictFolder);
       if(!anchor)return null;
       const relative=parts.slice(anchorDepth).map(encodeURIComponent).join('/');
       const path=`/me/drive/items/${encodeURIComponent(anchor)}:/${relative}?$select=id,name,folder`;
@@ -961,13 +1035,19 @@ export class PayrollGraph {
       if(directFolder==='strict')this.folders.set(parts.join('/'),parent);
     }else parent=await this.folder(parts,false);
     if(!parent)return null;
+    const fallback=()=>{
+      if(!lockedDirect)return Promise.resolve(null);
+      // Never use a stale cached folder ID after the direct path was rejected.
+      this.folders.delete(parts.join('/'));
+      return this.listFolder(parts,reuseChildFolderIds,'strict',true);
+    };
     const endpoint=displayEndpoint??`/me/drive/items/${encodeURIComponent(parent)}/children`;
     let path=`${endpoint}?$select=id,name,folder,file,eTag,size&$top=200`;
     const result:CloudFolderItem[]=[];
     for(let page=0;page<25;page++) {
       let data:{value?:Item[];'@odata.nextLink'?:string};
       try{data=await this.readMetadata(path,'OneDriveフォルダー一覧の取得');}
-      catch(error){if(displayEndpoint&&error instanceof GraphError&&[400,404,405,501].includes(error.status))return null;throw error;}
+      catch(error){if(displayEndpoint&&error instanceof GraphError&&[400,404,405,501].includes(error.status))return fallback();throw error;}
       if(!Array.isArray(data.value))throw new Error('OneDriveのフォルダー一覧が不正です。削除を中断しました。');
       for(const item of data.value) {
         if(!item.id||typeof item.name!=='string'||!item.eTag||(!item.folder && !('file' in item)))
@@ -982,12 +1062,17 @@ export class PayrollGraph {
           if(new Set(folders.map(item=>item.name)).size!==folders.length)throw new Error('同名フォルダーを検出しました。');
           for(const child of folders)this.folders.set([...parts,child.name].join('/'),child.id);
         }
+        // This exact, complete live path observation is sufficient to address
+        // an existing conditional annual update by ID, just like readIfChanged.
+        if(lockedDirect&&directStatements&&this.writeOwner===owner&&readEpoch===this.readCacheEpoch&&new Set(result.map(item=>item.name)).size===result.length&&new Set(result.map(item=>item.id)).size===result.length){
+          for(const item of result)if(!item.folder)this.rememberUpdatePath(parts,item.name,item,true);
+        }
         return result;
       }
       // This optimization only consumes a complete single page. A continuation
       // may canonicalize the path to an item ID; don't follow it or use partial
       // evidence. Fall back to independent live annual probes instead.
-      if(displayEndpoint)return null;
+      if(displayEndpoint)return fallback();
       let u:URL;try{u=new URL(next);}catch{throw new Error('一覧の次ページURLが不正です。');}
       if(u.protocol!=='https:'||u.hostname!=='graph.microsoft.com'||u.port||u.username||u.password||u.pathname!==`/v1.0${endpoint}`)
         throw new Error('不正なページングURLを拒否しました。');
@@ -1093,7 +1178,7 @@ export class PayrollGraph {
     this.pendingContentChecks.push(check);
     return false;
   }
-  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true,singleFinalUpdate=false): Promise<NewWriteReceipt|undefined> {
+  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true,singleFinalUpdate=false): Promise<WriteReceipt|undefined> {
     this.assertCurrent();
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('クラウドファイル名が不正です。');
     const bytes = new TextEncoder().encode(text);
@@ -1107,10 +1192,14 @@ export class PayrollGraph {
     // uncertain versions, other paths and observations across writes keep folder().
     const parent = existingPath?undefined:await this.folder(parts,true);
     if (!parent&&!existingPath) throw new Error('保存先フォルダーがありません。');
-    // Only a complete creation response can replace an original readback.
-    const receipt=(item:Item,status:number):NewWriteReceipt|undefined=>
-      !prior&&status===201&&typeof item.id==='string'&&item.id&&typeof item.eTag==='string'&&item.eTag&&
-      !item.folder&&item.name===name&&item.size===bytes.length&&item.parentReference?.id===parent
+    // Only the final response to this upload can prove the submitted body/version.
+    // A replacement must identify the same item and a changed ETag. Creation
+    // still requires the exact parent and 201; no later metadata-only proof.
+    const receipt=(item:Item,status:number):WriteReceipt|undefined=>
+      typeof item.id==='string'&&item.id.trim()&&typeof item.eTag==='string'&&item.eTag.trim()&&
+      !item.folder&&item.name===name&&item.size===bytes.length&&
+      (prior?freshCiphertext&&status===200&&item.id===prior.id&&Boolean(prior.etag.trim())&&item.eTag!==prior.etag&&
+        (parent===undefined||item.parentReference?.id===parent):status===201&&item.parentReference?.id===parent)
        ?{id:item.id,etag:item.eTag,size:item.size,name}:undefined;
     // 新規の小さな暗号ファイルは Graph の一括PUTで確定する。
     // createUploadSessionの途中中断で0バイトのプレースホルダーが残る事態を避ける。
@@ -1151,7 +1240,7 @@ export class PayrollGraph {
     // invalidate again so overlapping GETs cannot publish pre-upload ciphertext.
     // Failure is equally ambiguous: Graph may have committed the final chunk.
     let sessionAccepted=false,finalDispatched=false,chunkDispatched=false;
-    let createdReceipt:NewWriteReceipt|undefined;
+    let finalReceipt:WriteReceipt|undefined;
     const proof={uncertain:false};
     try {
     const path = prior
@@ -1185,13 +1274,13 @@ export class PayrollGraph {
         const item=await response.json() as Item;
         this.assertCurrent();
         if(!item.id || item.size !== bytes.length||(singleUpdate&&item.id!==prior?.id))throw new Error('OneDriveの保存IDまたはサイズが一致しません。');
-        createdReceipt=receipt(item,response.status);
+        finalReceipt=receipt(item,response.status);
       }
       chunkDispatched=false;finalDispatched=false;
       progress?.(end,bytes.length);
     }
     if(singleUpdate&&this.writeSerial===1){this.singleUpdateSerial=1;await this.markUploadCheckpoint();}
-    return createdReceipt;
+    return finalReceipt;
     } catch(error) {
       // An explicitly rejected session creation has not sent any content.
       // Accepted/abandoned sessions without a final reply remain protected.

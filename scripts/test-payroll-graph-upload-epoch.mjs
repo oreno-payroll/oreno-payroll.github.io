@@ -145,3 +145,33 @@ for(const mutation of ['independent','same','annual','remote-change','owner-chan
  assert.equal(graph.originalReadGuards.size,0,'read guards are removed even after failure');
 }
 console.log('PASS PRA-01: independent owned originals overlap; same target, global write, remote ETag and owner changes fail closed');
+
+// Phase 5: display-only people reads obtain ciphertext without adopting an
+// ETag proof. Strict reads, writes and every non-directory path are unchanged.
+{
+ const {state,graph}=make(),index=['payroll','year-end-assist'],profile=[...index,'persons','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'];
+ assert.equal(await graph.readPeopleDisplaySnapshot(index,'index.enc',1000),original);
+ assert.equal(await graph.readPeopleDisplaySnapshot(profile,'profile.enc',1000),original);
+ assert.deepEqual([state.metadata,state.downloads],[2,2]);assert.equal(graph.encryptedReadCache.size,0);
+ await graph.read(profile,'profile.enc',1000,true);assert.deepEqual([state.metadata,state.downloads],[4,3]);assert.equal(graph.encryptedReadCache.size,1);
+ for(const [parts,name] of [[['payroll'],'index.enc'],[['payroll','statements'],'2026.enc'],[profile,'other.enc'],[[...profile,'years'],'profile.enc'],[['other','year-end-assist'],'index.enc']])await assert.rejects(graph.readPeopleDisplaySnapshot(parts,name,1000),/直接参照先/);
+ assert.deepEqual([state.metadata,state.downloads],[4,3],'invalid paths must not call Graph');
+ graph.writeOwner={id:'lock',etag:'owner',text:'synthetic'};await assert.rejects(graph.readPeopleDisplaySnapshot(index,'index.enc',1000),/保存中/);graph.writeOwner=null;
+ state.pauseDownload=deferred();state.downloadStarted=deferred();const pending=graph.readPeopleDisplaySnapshot(index,'index.enc',1000);await state.downloadStarted.promise;graph.readCacheEpoch++;state.pauseDownload.resolve();await assert.rejects(pending,/保存操作/);
+ console.log('PASS Phase 5: employee display scope, one metadata GET, no version cache, strict detail and write epoch retained');
+}
+
+// Phase 6: the warm PDF read has a delayed, mandatory version proof. No
+// ciphertext/version cache or write proof is produced by the provisional read.
+{
+ const {state,graph}=make(),parts=['payroll','originals','2026','05'],name='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.enc';
+ const opened=await graph.readOriginalForNavigation(parts,name,1000);
+ assert.equal(opened.file.text,original);assert.deepEqual([state.metadata,state.downloads],[1,1]);assert.equal(graph.encryptedReadCache.size,0);
+ await opened.verify();assert.deepEqual([state.metadata,state.downloads],[2,1]);assert.equal(graph.encryptedReadCache.size,0);
+ state.etag='changed';await assert.rejects(opened.verify(),/世代が変更/);
+ const second=await graph.readOriginalForNavigation(parts,name,1000);graph.readCacheEpoch++;await assert.rejects(second.verify(),/保存操作/);
+ for(const [path,file] of [[['payroll','statements'],'2026.enc'],[parts,'wrong.enc'],[['other',...parts.slice(1)],name],[['payroll','originals','2026','13'],name]])await assert.rejects(graph.readOriginalForNavigation(path,file,1000),/直接参照先/);
+ graph.writeOwner={id:'lock',etag:'owner',text:'synthetic'};await assert.rejects(graph.readOriginalForNavigation(parts,name,1000),/保存操作/);graph.writeOwner=null;
+ state.pauseDownload=deferred();state.downloadStarted=deferred();const pending=graph.readOriginalForNavigation(parts,name,1000);await state.downloadStarted.promise;graph.readCacheEpoch++;state.pauseDownload.resolve();await assert.rejects(pending,/保存操作/);
+ console.log('PASS Phase 6: warm original has exact delayed proof; wrong path, version and mutation epoch fail closed');
+}

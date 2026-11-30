@@ -48,8 +48,8 @@ assert.ok(!JSON.stringify(entry).includes('only-a-test-strong-passphrase'),'stor
 assert.equal(await readRememberedBrowserKey(otherScope),null,'another Microsoft account must not inherit the key');
 const reopened=await readRememberedBrowserKey(scope);
 assert.ok(reopened?.key);
-const encrypted=await encryptJson('index',{format:'payroll-index-v1',years:['2026'],incomeYears:[]},key,salt);
-assert.deepEqual(await decryptJson('index',encrypted,reopened.key),{format:'payroll-index-v1',years:['2026'],incomeYears:[]});
+const encrypted=await encryptJson('index',{format:'payroll-index-v2',years:['2026']},key,salt);
+assert.deepEqual(await decryptJson('index',encrypted,reopened.key),{format:'payroll-index-v2',years:['2026']});
 console.log('PASS: opt-in non-extractable CryptoKey is structured-cloned in Payroll-only IndexedDB, scoped to Microsoft account');
 
 // Browser/OS restart equivalent: a fresh module instance still gets the stored key.
@@ -58,7 +58,7 @@ const originalNow=Date.now;
 try {Date.now=()=>originalNow()+365*24*3600*1000;
  const again=await cold.readRememberedBrowserKey(scope);
  assert.ok(again?.key,'no independent 2h or annual expiry');
- assert.deepEqual(await decryptJson('index',encrypted,again.key),{format:'payroll-index-v1',years:['2026'],incomeYears:[]});
+ assert.deepEqual(await decryptJson('index',encrypted,again.key),{format:'payroll-index-v2',years:['2026']});
 }finally{Date.now=originalNow;}
 console.log('PASS: fresh page/browser/OS session can use the key with no proprietary expiration');
 
@@ -80,7 +80,7 @@ console.log('PASS: malformed key is invalidated, transient storage errors retain
 await saveRememberedBrowserKey(scope,key,salt,null);
 const nextSalt=createSalt();
 const replacement=await deriveKey('another-test-new-passphrase',nextSalt);
-const rotated=await encryptJson('index',{format:'payroll-index-v1',years:[],incomeYears:[],generation:'88888888-8888-4888-8888-888888888888'},replacement,nextSalt);
+const rotated=await encryptJson('index',{format:'payroll-index-v2',years:[],generation:'88888888-8888-4888-8888-888888888888'},replacement,nextSalt);
 assert.notEqual((await readRememberedBrowserKey(scope)).salt,nextSalt);
 await assert.rejects(()=>decryptJson('index',rotated,key),'old key must not decrypt new generation');
 await saveRememberedBrowserKey(scope,replacement,nextSalt,'88888888-8888-4888-8888-888888888888');
@@ -144,6 +144,7 @@ assert.doesNotMatch(auth,/ui\.remember\.checked|rememberTabUnlock|restoredTabUnl
 assert.match(auth,/readRememberedBrowserKey\(scope\)/);
 assert.match(auth,/await candidate\.unlockWithKey\(stored\.key,stored\.salt\)/,'a fresh remote index must be decrypted');
 assert.match(auth,/tabLocks\.canAutoResumePersistent\(\)/);
+assert.match(auth,/await candidate\.unlockWithKey\(stored\.key,stored\.salt\)[\s\S]*?candidate\.rememberedKeyGeneration\(\)!==stored\.generation[\s\S]*?await candidate\.resumeFromSnapshot\(session\.key,session\.salt,true\)/,'live decrypt and generation check precede display restore');
 assert.match(auth,/if\(previousVault\)throw new Error\('以前に記憶したPayroll保管庫の索引が見つかりません/,'remote 404 with a remembered key must not create a replacement vault');
 assert.match(auth,/tabLocks\.permitPersistentAutoResume\(startEpoch\)/);
 assert.match(auth,/tabLocks\.broadcast\(\)/,'manual lock remains global');

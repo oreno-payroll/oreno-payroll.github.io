@@ -29,7 +29,7 @@ PayrollGraph.prototype.checkpointStorage=async function(receipt,action){
  checkpoints.delete(receipt);return true;
 };
 function fixture(){
- const state={lock:null,serial:0,writes:0,lostCreate:false,delayedCreate:false,createStatus:201,lostWrite:false,lostRelease:false,blockedRelease:false,events:[],content:null,contentMode:"ok",rejectStatus:0,lockReject:0,sessionReject:0,chunkReject:0,contentReadBlocked:false,lockReads:0,lockDownloads:0,incomeFolderReads:0,incomePathAbsent:false};
+ const state={lock:null,serial:0,writes:0,lostCreate:false,delayedCreate:false,createStatus:201,creationParent:undefined,lostWrite:false,lostRelease:false,blockedRelease:false,events:[],content:null,contentMode:"ok",rejectStatus:0,lockReject:0,sessionReject:0,chunkReject:0,contentReadBlocked:false,lockReads:0,lockDownloads:0,annualFolderReads:0,annualPathAbsent:false};
  const meta=()=>({name,id:state.lock.id,eTag:state.lock.etag,size:state.lock.text.length,'@microsoft.graph.downloadUrl':'https://storage.example.test/'+state.lock.id});
  const http=async(raw,init={})=>{
   const u=new URL(raw),method=init.method??'GET';
@@ -53,7 +53,7 @@ function fixture(){
    if(state.delayedCreate){state.delayed=created;throw Error('creation pending');}
    state.lock=created;
    assert.match(state.lock.text,/^[a-f0-9]{64}$/);state.events.push('acquire');
-   if(state.lostCreate)throw Error('lost acquire response');return Response.json(meta(),{status:state.createStatus});
+   if(state.lostCreate)throw Error('lost acquire response');return Response.json({...meta(),...(state.creationParent===undefined?{}:{parentReference:{id:state.creationParent}})},{status:state.createStatus});
   }
   if(u.pathname.endsWith('/root:/'+name)&&method==='GET'){
    state.lockReads++;
@@ -61,18 +61,22 @@ function fixture(){
    return Response.json(meta());
   }
   if(method==='DELETE'&&u.pathname.includes('/items/lock-')){
+   if(state.moved&&u.pathname.endsWith('/'+state.moved.id)){
+    if(new Headers(init.headers).get('If-Match')!==state.moved.etag)return new Response(null,{status:412});
+    throw Error('moved lock must never be deleted');
+   }
    if(!state.lock||!u.pathname.endsWith('/'+state.lock.id))return new Response(null,{status:404});
    if(new Headers(init.headers).get('If-Match')!==state.lock.etag)return new Response(null,{status:412});
    if(state.blockedRelease)throw Error('release unavailable');
    state.lock=null;state.events.push('release');if(state.lostRelease)throw Error('lost release response');return new Response(null,{status:204});
   }
-  if(u.pathname.endsWith('/root:/payroll')&&method==='GET')return Response.json({id:'payroll-folder',folder:{}});
-  if(u.pathname.endsWith('/payroll-folder:/income')&&method==='GET'){state.incomeFolderReads++;return Response.json({id:'income-folder',folder:{}});}
-  if(u.pathname.endsWith('/payroll-folder:/income/2026.enc')&&method==='GET'){
-   if(state.incomePathAbsent)return new Response(null,{status:404});
-   return Response.json({id:'income-file',eTag:'income-etag',size:state.content.text.length,'@microsoft.graph.downloadUrl':'https://storage.example.test/data'});
+  if(u.pathname.endsWith('/root:/payroll')&&method==='GET')return Response.json({id:'payroll-folder',name:'payroll',folder:{}});
+  if(u.pathname.endsWith('/payroll-folder:/statements')&&method==='GET'){state.annualFolderReads++;return Response.json({id:'annual-folder',folder:{}});}
+  if((u.pathname.endsWith('/payroll-folder:/statements/2026.enc')||u.pathname.endsWith('/root:/payroll/statements/2026.enc'))&&method==='GET'){
+   if(state.annualPathAbsent)return new Response(null,{status:404});
+   return Response.json({id:'annual-file',name:'2026.enc',eTag:'annual-etag',size:state.content.text.length,'@microsoft.graph.downloadUrl':'https://storage.example.test/data'});
   }
-  if(u.pathname.endsWith('/income-file/createUploadSession')&&method==='POST')assert.equal(new Headers(init.headers).get('If-Match'),'income-etag');
+  if(u.pathname.endsWith('/annual-file/createUploadSession')&&method==='POST')assert.equal(new Headers(init.headers).get('If-Match'),'annual-etag');
   if(u.pathname.endsWith('/root:/data.enc:/content')&&method==='PUT')return saveContent(init.body);
   if(u.pathname.endsWith('/createUploadSession')&&method==='POST'){
    if(state.sessionReject)return new Response(null,{status:state.sessionReject});
@@ -99,42 +103,74 @@ function fixture(){
  const graph=()=>new PayrollGraph('fixture',http);
  return {state,graph,write:g=>g.request('/synthetic-write',{method:'POST'})};
 }
+// 8D-pre: exact 201 receipt skips only the initial body proof. The first
+// business write still checks the live owner and release remains conditional.
+for(const mode of ['complete','missing','wrong-parent','successor']){
+ const f=fixture(),a=f.graph();
+ f.state.creationParent=mode==='missing'?undefined:mode==='wrong-parent'?'foreign':'root';
+ const run=()=>a.withWriteLock(async()=>{
+  assert.equal(f.state.lockReads,mode==='missing'?2:0);
+  assert.equal(f.state.lockDownloads,mode==='missing'?1:0);
+  if(mode==='successor')f.state.lock={id:'successor',etag:'next',text:'f'.repeat(64)};
+  await f.write(a);
+ });
+ if(mode==='wrong-parent'||mode==='successor'){
+  await assert.rejects(run());assert.equal(f.state.writes,0);
+  if(mode==='successor')assert.equal(f.state.lock.id,'successor');
+ }else{
+  await run();assert.equal(f.state.writes,1);assert.equal(f.state.lock,null);
+  assert.equal(f.state.lockReads,mode==='missing'?3:1);
+ }
+}
+console.log('PASS 8D-pre: exact creation receipt skips acquisition read only; missing evidence, wrong parent and successor protected');
 // R13 normal release reuses the authenticated acquisition body, but still
-// checks the exact current version and conditionally deletes it.
+// uses the exact acquired version for conditional DELETE; failures re-read.
 {
  const f=fixture(),a=f.graph();let reads,downloads;
  await a.withWriteLock(async()=>{reads=f.state.lockReads;downloads=f.state.lockDownloads;});
- assert.equal(f.state.lockReads-reads,1);assert.equal(f.state.lockDownloads-downloads,0);assert.equal(f.state.lock,null);
+ assert.equal(f.state.lockReads-reads,0);assert.equal(f.state.lockDownloads-downloads,0);assert.equal(f.state.lock,null);
  const g=fixture(),b=g.graph();
  await assert.rejects(b.withWriteLock(async()=>{g.state.lock={id:'successor',etag:'next',text:'a'.repeat(64)};}),/解除/);
  assert.equal(g.state.lock.id,'successor');assert.equal(g.state.lockDownloads,2,'different owner must take strict recovery read');
  const h=fixture(),c=h.graph();h.state.lostRelease=true;
  await c.withWriteLock(async()=>{});assert.equal(h.state.lock,null);
- console.log('PASS R13: normal owner release uses metadata only, successor retained, lost DELETE confirmed');
+ for(const mode of ['changed-version','moved','moved-successor']){
+  const q=fixture(),g=q.graph();q.state.creationParent='root';
+  const operation=()=>g.withWriteLock(async()=>{
+   if(mode==='changed-version'){q.state.lock.etag='changed-version';return;}
+   q.state.moved={...q.state.lock,etag:'moved-version'};
+   q.state.lock=mode==='moved'?null:{id:'successor',etag:'next',text:'f'.repeat(64)};
+  });
+  if(mode==='moved')await operation();else await assert.rejects(operation(),/解除/);
+  assert.equal(q.state.events.includes('release'),false);
+  if(mode!=='changed-version')assert.equal(q.state.moved.etag,'moved-version');
+  if(mode==='moved-successor')assert.equal(q.state.lock.id,'successor');
+ }
+ console.log('PASS R13: normal owner release uses exact conditional DELETE without pre-read, successor retained, lost DELETE confirmed');
 }
 // Existing file ID update can skip folder discovery only after a fresh
 // path-bound observation in this exact operation. No proof after a 404,
 // an intervening mutation or a different owner.
 for(const mode of ['matched','missing-size','absent','mutated','old-owner']){
- const f=fixture(),a=f.graph(),path=['payroll','income'];
- f.state.content={text:'ciphertext-fixture',etag:'income-etag'};
+ const f=fixture(),a=f.graph(),path=['payroll','statements'];
+ f.state.content={text:'ciphertext-fixture',etag:'annual-etag'};
  let prior;
  if(mode==='old-owner')await a.withWriteLock(async()=>{prior=await a.read(path,'2026.enc',1000,true);});
  await a.withWriteLock(async()=>{
   if(mode!=='old-owner')prior=await a.read(path,'2026.enc',1000,true);
-  assert.equal(f.state.incomeFolderReads,0);
+  assert.equal(f.state.annualFolderReads,0);
   if(mode==='missing-size')prior={id:prior.id,etag:prior.etag};
   if(mode==='absent'){
-   f.state.incomePathAbsent=true;assert.equal(await a.read(path,'2026.enc',1000,true),null);
-   f.state.incomePathAbsent=false;
+   f.state.annualPathAbsent=true;assert.equal(await a.read(path,'2026.enc',1000,true),null);
+   f.state.annualPathAbsent=false;
   }
   if(mode==='mutated')await f.write(a);
   await a.write(path,'2026.enc','new-ciphertext',prior,1000);
-  assert.equal(f.state.incomeFolderReads,mode==='matched'?0:1);
+  assert.equal(f.state.annualFolderReads,mode==='matched'?0:1);
  });
  assert.equal(f.state.lock,null);
 }
-console.log('PASS R13: existing income path proof skips parent lookup, missing size/404/mutation/owner change fall back');
+console.log('PASS R13: existing annual path proof skips parent lookup, missing size/404/mutation/owner change fall back');
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 {
  const f=fixture(),a=f.graph(),b=f.graph(),entered=deferred(),resume=deferred();
@@ -558,6 +594,38 @@ for(const large of [false,true])for(const variant of ['valid','no-etag','bad-id'
  else assert.equal(receipt,undefined,variant);
 }
 console.log('PASS P03: verified creation receipt for single PUT and upload session; incomplete/mismatched/non-creation responses retain readback');
+
+// 8A: a conditional replacement can be proven only by the final response of
+// that very upload session. A metadata-only or 201 replacement never qualifies.
+for(const large of [false,true])for(const variant of ['valid','missing-etag','old-etag','blank-etag','wrong-id','wrong-name','wrong-parent','missing-parent','folder','creation-status','not-fresh','bad-size']){
+ const text='x'.repeat(large?4*1024*1024+1:12),size=text.length;let sent=0,puts=0,session=0;
+ const graph=new PayrollGraph('fixture',async(raw,init)=>{
+  const u=new URL(raw);
+  if(init.method==='POST'){
+   assert.match(u.pathname,/items\/existing-file\/createUploadSession$/);
+   assert.equal(new Headers(init.headers).get('If-Match'),'old-etag');session++;
+   return Response.json({uploadUrl:'https://storage.example.test/receipt'});
+  }
+  assert.equal(init.method,'PUT');assert.equal(u.hostname,'storage.example.test');puts++;sent+=init.body.length;
+  if(sent<size)return new Response(null,{status:202});
+  const item={id:variant==='wrong-id'?'other':'existing-file',name:variant==='wrong-name'?'other.enc':'2026.enc',
+   eTag:variant==='missing-etag'?undefined:variant==='old-etag'?'old-etag':variant==='blank-etag'?' ':'new-etag',
+   size:variant==='bad-size'?size-1:size,folder:variant==='folder'?{}:undefined,
+   parentReference:variant==='missing-parent'?undefined:{id:variant==='wrong-parent'?'other':'parent'}};
+  return Response.json(item,{status:variant==='creation-status'?201:200});
+ },()=>{},undefined,undefined,false);
+ graph.folder=async()=> 'parent';
+ const write=()=>graph.write(['payroll','statements'],'2026.enc',text,{id:'existing-file',etag:'old-etag'},size,undefined,variant!=='not-fresh');
+ if(variant==='bad-size')await assert.rejects(write,/保存IDまたはサイズ/);
+ else{
+  const result=await write();
+  if(variant==='valid')assert.deepEqual(JSON.parse(JSON.stringify(result)),{id:'existing-file',etag:'new-etag',size,name:'2026.enc'});
+  else assert.equal(result,undefined,variant);
+ }
+ assert.equal(session,1);assert.equal(puts,large?2:1);
+}
+console.log('PASS 8A: single/multi-chunk conditional replacement receipt; incomplete, wrong target/version or non-final proof falls back');
+
 
 // Explicit Settings recovery must not create a new lock or replay a business write.
 {

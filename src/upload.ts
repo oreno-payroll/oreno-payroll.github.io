@@ -97,7 +97,7 @@ function defaultEmployer(entry:Entry):void{
  const next=currentEmployer(employerDirectory,entry.form.job);
  if(entry.employerId!==next){entry.employerId=next;setReviewed(entry,false);}
 }
-/** Explicit load or save preflight. Never write on the first load or after a directory change. */
+/** Initial display may reuse a verified snapshot. Explicit refresh and recovery are live. */
 async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):Promise<boolean>{
  if(employerLoading)return false;
  employerLoading=true;updateSaveState();
@@ -106,7 +106,7 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
  try{
   const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
   if(!vault){employerStatus.textContent='保管庫を開くと勤務先を選択できます。';return false;}
-  const fresh=await vault.readEmployerDirectory();
+  const fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
   if(!authorized())return false;
   const before=entries.map(entry=>entry.employerId??null);
   employerDirectory=fresh;employerLoadFailed=false;employerRefreshRequested=false;
@@ -229,9 +229,8 @@ function showSaveProgress(view:PayrollSaveFeedback):void {
   '重複を確認中…':'save-duplicates','保存ロックを取得中':'save-lock','保存済みデータを再確認中':'save-records',
   'PDF原本を確認中…':'save-inventory','PDF原本の一覧を確認中…':'save-inventory',
   '未参照PDF原本を確認中…':'save-detached','PDF原本の一覧を再確認中…':'save-inventory',
-  'Finance連携を更新中…':'save-finance','Finance連携データを確認中…':'save-finance',
  };
- const phase:SavePerfPhase|undefined=view.phase===0?preflight[view.title]:view.phase===1?'save-original':view.phase===2?'save-annual':view.phase===3?'save-finance':'save-finish';
+ const phase:SavePerfPhase|undefined=view.phase===0?preflight[view.title]:view.phase===1?'save-original':view.phase===2?'save-annual':'save-finish';
  if(phase&&view.phase>=savePhase)savePerf?.mark(phase);
  // Parallel PDFs can report in different order. Do not move the visible stage backwards.
  if(view.phase>=savePhase){savePhase=view.phase;savePhaseLabel=`${view.count}${view.title}`;}
@@ -946,19 +945,11 @@ uploadRecoveryRecheck.addEventListener('click',()=>{void(async()=>{
   uploadRecoveryStatus.textContent='OneDriveの保存結果を確認中…';
   try{
     const vault=await cloudVault();
-    let report=await inspectUploadRecovery(vault,attempt,recordSignature,stage=>{uploadRecoveryStatus.textContent=stage;});
+    const report=await inspectUploadRecovery(vault,attempt,recordSignature,stage=>{uploadRecoveryStatus.textContent=stage;});
     if(!authorized()||attempt!==uploadSaveAttempt)throw new Error('接続状態が変更されました。');
-    // Release a proven, settled own lock before testing derived-data consistency.
+    // Release a proven, settled own lock after verifying the saved records.
     if(uploadLockState){await vault.reconcileUploadLock(uploadLockState);uploadLockState=undefined;}
     if(!authorized())throw new Error('接続状態が変更されました。');
-    if(report.incomeUnsyncedYears.length){
-      uploadRecoveryStatus.textContent='Finance連携を再試行中…';
-      const syncState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
-      try{await vault.syncIncome(new Set(report.incomeUnsyncedYears),syncState);}
-      catch(error){if(syncState.lock==='held'||syncState.lock==='unknown')uploadLockState=syncState;throw error;}
-      if(!authorized())throw new Error('接続状態が変更されました。');
-      report=await inspectUploadRecovery(vault,attempt,recordSignature,stage=>{uploadRecoveryStatus.textContent=stage;});
-    }
     requireSafeUploadRecovery(report,true);
     if(!authorized()||attempt!==uploadSaveAttempt)throw new Error('接続状態が変更されました。');
     // Keep the in-memory drafts. The next save repeats its live duplicate and
@@ -997,7 +988,9 @@ saveButton.addEventListener("click", async () => {
   try {
     await yieldSavePaint();
     showSaveProgress({phase:0,title:'OneDriveへの接続を確認中…',count:'',percent:null});
-    const unchanged=await refreshEmployerChoices();
+    // Ordinary single registration already validates the selected employer inside the locked preflight.
+    const reuseEmployerChoice=!recoverAcrossMonths&&!uploadLockState&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&employerObservedEpoch===sharedNavigationEpoch()&&candidates().length===1;
+    const unchanged=reuseEmployerChoice||await refreshEmployerChoices();
     if(!unchanged||!authorized()||before!==zeroCandidatesFingerprint(candidates()))
       throw new Error('勤務先または接続状態を確認してから再試行してください。');
     if(uploadLockState){
@@ -1050,12 +1043,14 @@ saveButton.addEventListener("click", async () => {
       };
     });
     // Revalidate the selected employer against the exact locked index. The
-    // initial UI check can update the visible choices without holding a lock.
+    // initial UI check is only needed outside the ordinary single-record path.
     const result = await saveRecordsSkippingDuplicates(records,showSaveProgress,writeState,authorized,recoverAcrossMonths,directory=>{
       if(!authorized()||uploadable.some(entry=>
         entry.employerId&&!directory.some(e=>e.id===entry.employerId&&e.role===entry.form.job)||
-        !entry.employerChosen&&currentEmployer(directory,entry.form.job)!==entry.employerId))
+        !entry.employerChosen&&currentEmployer(directory,entry.form.job)!==entry.employerId)){
+        employerRefreshRequested=true;
         throw new Error('勤務先一覧が更新されました。確認してから再試行してください。');
+      }
     });
     recoverAcrossMonths=false;
     const duplicateOwnersAtSave=duplicated();
@@ -1118,7 +1113,7 @@ saveButton.addEventListener("click", async () => {
     if(uploadSaveRecoveryRequired){
       uploadSaveAttempt=attempt;
       uploadRecovery.hidden=false;
-      const result=writeState.completed?'データの保存・照合は完了しましたが、終了処理を確認できません。':writeState.payrollSaved?'給与明細は保存済みです。Finance連携の結果を確認してください。':writeState.uncertain?'書き込み結果が不明です。OneDriveの状態を確認してください。':'書き込み開始後に中断しました。OneDriveの状態を確認してください。';
+      const result=writeState.completed?'データの保存・照合は完了しましたが、終了処理を確認できません。':writeState.payrollSaved?'給与明細は保存済みです。終了処理を確認してください。':writeState.uncertain?'書き込み結果が不明です。OneDriveの状態を確認してください。':'書き込み開始後に中断しました。OneDriveの状態を確認してください。';
       clearInlineError(saveStatus);
       showInlineError(uploadRecoveryStatus,`${result} ${detail} 選択したPDFと入力内容は保持しています。`);
     }else{
@@ -1128,7 +1123,7 @@ saveButton.addEventListener("click", async () => {
     }
     saving = false;
     updateSaveState();
-    if(authorized())recordNotification('upload-saved',writeState.payrollSaved||writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.payrollSaved&&!writeState.completed?'finance':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
+    if(authorized())recordNotification('upload-saved',writeState.payrollSaved||writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
     appStatus.clear();
   }
 });

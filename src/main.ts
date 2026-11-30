@@ -11,7 +11,7 @@ import { capturePdfHandoffAuthorization,captureOperationAuthorization } from './
 /** 給与ダッシュボード：OneDrive暗号化保管庫の解析JSONから集計する。 */
 import { deleteRecords, getOriginalForVerifiedEdit, getOriginalForBatchExport, loadRecordSummaries, summaryCacheInfo, recordSignature, type SavedPayrollRecord, type SavedPayrollSummary } from './storage/payrollStore';
 import {PayrollPartialSuccessError} from './storage/operationError';
-import {incompleteDeleteIncomeNotice,incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
+import {incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
 import {mutationEpoch,authEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
 import { amountOrMissing } from './storage/payrollValidation';
 import { summary, withEstimates, type Summary, type SummaryKey } from './forecast/summary';
@@ -98,8 +98,8 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
  if(!guard())return;
  confirmingDeletion=true;
  const approved=await confirmOperation({title:'給与明細を削除',subject:deletionLabel(record),tone:'danger',acceptLabel:'明細を削除',details:[
-  '明細情報とFinance連携用の収入情報から選択した明細を除外します。',
-  '明細とFinance連携を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
+  '選択した明細を収入集計から除外します。',
+  '明細を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
   '復元には削除前のバックアップなどが必要です。',
  ]},guard);
  confirmingDeletion=false;
@@ -108,20 +108,17 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
  render();
  appStatus.loading(`明細 ${targets.length}件を削除しています…`);
  let completion:{kind:AppStatusKind;message:string};
+ let confirmed:Awaited<ReturnType<typeof deleteRecords>>=null;
  try{
-  await deleteRecords(targets);
-  completion={kind:'success',message:`明細 ${targets.length}件を削除しました。Finance連携を確認しました。暗号化PDF原本は保全しています。`};
+  confirmed=await deleteRecords(targets);
+  completion={kind:'success',message:`明細 ${targets.length}件を削除しました。暗号化PDF原本は保全しています。`};
  }catch(error){
-  if(error instanceof PayrollPartialSuccessError&&error.stage==='income-sync'){
-   completion={kind:'partial',message:incompleteDeleteIncomeNotice()};
-   if(authorized())appStatus.show('partial',completion.message,false,{code:'delete-income-partial',reason:noticeReason(error)});
-   await showOperationMessage({title:'明細削除・一部完了',details:[incompleteDeleteIncomeNotice()],tone:'warning',acceptLabel:'閉じる'},authorized);
-  }else if(error instanceof PayrollPartialSuccessError&&error.stage==='original-trash'){
+  if(error instanceof PayrollPartialSuccessError&&error.stage==='original-trash'){
    completion={kind:'partial',message:incompleteDeleteOriginalNotice()};
    if(authorized())appStatus.show('partial',completion.message,false,{code:'delete-original-partial',reason:noticeReason(error)});
    await showOperationMessage({title:'PDF原本の整理・一部完了',details:[completion.message],tone:'warning',acceptLabel:'閉じる'},authorized);
   }else{
-   completion={kind:'error',message:'削除結果を確認できません。年度ごとに一部確定した可能性があります。最新データを確認し、設定からFinance連携を再生成してください。'};
+   completion={kind:'error',message:'削除結果を確認できません。年度ごとに一部確定した可能性があります。最新データを確認してください。'};
    if(authorized())appStatus.show('error',completion.message,false,{code:'delete-saved',reason:noticeReason(error)});
    await showOperationMessage({title:'削除結果を確認してください',details:[completion.message],tone:'danger',acceptLabel:'閉じる'},authorized);
   }
@@ -130,7 +127,7 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
  }
  if(authorized()){
   if(completion.kind==='success')recordNotification('delete-saved','success');
-  await refreshDashboard(true,completion);
+  await refreshDashboard(true,completion,confirmed);
  }
 }
 const sideZipButton = required<HTMLButtonElement>('#download-side-zip');
@@ -587,7 +584,7 @@ function updatePeriodControls():void{
  const disabled=!dashboardHasView;
  for(const control of [yearSelect,fiscalModeButton,calendarModeButton,bonusToggle,forecastToggle,...Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))])control.disabled=disabled;
 }
-async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string}): Promise<void> {
+async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>): Promise<void> {
   if(dashboardLoading||deletionBusy())return;
   const hadView=dashboardHasView;
   dashboardLoading=true;
@@ -610,8 +607,9 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   updatePeriodControls();
   sideZipButton.disabled=true;
   try {
-    let nextDirectory:EmployerEntry[]=[];
-    const nextSaved = await loadRecordSummaries({
+    const accepted=completion?.kind==='success'&&confirmed?.isCurrent()?confirmed:null;
+    let nextDirectory:EmployerEntry[]=accepted?.directory??[];
+    const nextSaved = accepted?accepted.records:await loadRecordSummaries({
       onEmployerDirectory:directory=>{nextDirectory=directory;},
       forceFresh,
       priorityYears:[String(preferred),String(preferred-1)],
@@ -632,8 +630,8 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     updateYearOptions();
     render();
     dashboardHasView=true;updatePeriodControls();
-    dashboardMutationEpoch=mutationEpoch();
-    const cache=await summaryCacheInfo();dashboardValidUntil=cache.deadline;
+    dashboardMutationEpoch=accepted?.epoch??mutationEpoch();
+    const cache=accepted?{cached:false,deadline:accepted.deadline}:await summaryCacheInfo();dashboardValidUntil=cache.deadline;
     if(dashboardMutationEpoch!==mutationEpoch())throw new Error('明細の読み込み中にデータが更新されました。最新データを確認してください。');
     const freshState=cache.cached?'snapshot':'verified';
     if(indicator){indicator.textContent=dashboardFreshnessLabel(freshState);indicator.dataset.freshness=freshState;}

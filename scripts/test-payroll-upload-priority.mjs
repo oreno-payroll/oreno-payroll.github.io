@@ -21,12 +21,12 @@ function fixture(mode,count=1){
  const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;}};};
  const entries=Array.from({length:count},(_,i)=>({id:String(i),file:new Blob(['%PDF-1.7 synthetic']),hash:'a'.repeat(64),status:'ready',employerId:'fixture',form:{job:'fixture',kind:'salary',paymentDate:'2026-11-25',workDays:1},pages:1}));
  const forms=entries.map(e=>e.form);
- const ctx={noticeReason,Error,Date,Uint8Array,Blob,MAX_FILE_BYTES:25*1024*1024,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,
+ const ctx={noticeReason,Error,Date,Uint8Array,Blob,MAX_FILE_BYTES:25*1024*1024,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,employerDirectory:undefined,employerLoadFailed:false,employerRefreshRequested:false,employerObservedEpoch:"fixture-epoch",sharedNavigationEpoch:()=>"fixture-epoch",
   saveButton:node(),zeroCheckbox:node(),zeroConsentFingerprint:'fingerprint',saveStatus:node(),saveFeedback:node(),saveStage:node(),saveProgress:node(),saveProgressFill:node(),saveGuidance:node(),saveButtonLabel:node(),uploadRecovery:node(),uploadRecoveryStatus:node(),uploadRecoveryRecheck:node(),saveDuplicates:node(),
   candidates:()=>entries,zeroCandidatesFingerprint:()=> 'fingerprint',captureOperationAuthorization:()=>()=>true,authEpoch:()=>1,
   clearInlineError,showInlineError,beginSaveFeedback:()=>events.push('feedback'),updateSaveState:()=>{ctx.saveButton.disabled=ctx.saving||ctx.uploadSaveRecoveryRequired;},showSaveProgress:s=>events.push(s),
   refreshEmployerChoices:async()=>{reads++;events.push('directory');await ready.promise;return true;},
-  cloudVault:async()=>({reconcileUploadLock:async()=>{reconciles++;events.push('reconcile');if(mode==='finance-unknown')throw Error('unsettled write');},syncIncome:async years=>{syncs++;events.push('finance');assert.deepEqual([...years],['2026']);}}),uploadRecoveryAttempt:e=>e,recordSignature:()=>'',inspectUploadRecovery:async()=>({saved:1,attempted:1,detached:mode==='finance-detached'?1:0,incomeUnsyncedYears:(mode==='finance'||mode==='finance-unknown'||mode==='finance-detached')&&!syncs?['2026']:[]}),requireSafeUploadRecovery:()=>{},uploadRecoveryMessage:()=> 'confirmed',notice:()=>{},
+  cloudVault:async()=>({reconcileUploadLock:async()=>{reconciles++;events.push('reconcile');if(mode==='finance-unknown')throw Error('unsettled write');}}),uploadRecoveryAttempt:e=>e,recordSignature:()=>'',inspectUploadRecovery:async()=>({saved:1,attempted:1,detached:mode==='finance-detached'?1:0}),requireSafeUploadRecovery:()=>{},uploadRecoveryMessage:()=> 'confirmed',notice:()=>{},
   formError:()=>false,validEmployerId:()=>true,hasReviewIssue:()=>false,isReviewed:()=>true,verifyPdfBytes:()=>{},zeroIntroducedWarnings:()=>[],ceilWorkDays:v=>v,prepareOptionalZeros:form=>({form}),storedPdfName:()=> 'synthetic.pdf',createPayrollSemantics:()=>({}),
   saveRecordsSkippingDuplicates:async(records,progress,state,_authorized,recover)=>{assert.equal(recover,ctx.recoverAcrossMonths);calls++;assert.equal(records.length,count);if(mode==='prewrite')throw Error('preflight failure');if(mode==='partial'||mode==='uncertain'||mode==='completed'||mode==='finance'||mode==='finance-unknown'||mode==='finance-detached'){state.attempted=true;state.uncertain=mode==='uncertain'||mode==='finance-unknown';state.completed=mode==='completed';state.payrollSaved=mode==='finance'||mode==='finance-unknown'||mode==='finance-detached';state.lock='held';throw Error('save failure');}return {saved:count,skipped:[]};},duplicated:()=>new Map(),describeUploadDuplicates:()=>[],updateSaveClock:()=>{},stopSaveClock:()=>{stops++;},appStatus:{clear(){}},recordNotification:()=>{},rememberNavigationNotice:()=>{},window:{location:{assign:()=>{redirects++;},reload:()=>{throw Error('reload forbidden');}}}};
  runInNewContext(code,ctx);
@@ -46,14 +46,24 @@ for(const mode of ['finance','finance-detached']){
  const f=fixture(mode),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
  assert.match(c.saveRecoveryStatus?.textContent??c.uploadRecoveryStatus.textContent,/給与明細は保存済み/);
  c.uploadRecoveryRecheck.click();await tick();
- assert.equal(f.stats().calls,1,'no second payroll save');assert.equal(f.stats().syncs,1);assert.equal(f.stats().reconciles,1);
- assert.ok(f.events.indexOf('reconcile')<f.events.indexOf('finance'));
+ assert.equal(f.stats().calls,1,'no second payroll save');assert.equal(f.stats().syncs,0);assert.equal(f.stats().reconciles,1);
+ assert.ok(f.events.includes('reconcile'));
  assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.entries[0].form,f.forms[0]);
 }
 {
  const f=fixture('finance-unknown'),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
  c.uploadRecoveryRecheck.click();await tick();assert.equal(f.stats().syncs,0);assert.equal(f.stats().calls,1);
  assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.recoverAcrossMonths,false);assert.equal(c.entries[0].form,f.forms[0]);
+}
+// Warm single upload skips only the UI directory read; all uncertain/explicit paths above retain it.
+{
+ const f=fixture('success'),c=f.ctx;c.employerDirectory=[];
+ await c.saveButton.click();assert.equal(f.stats().reads,0);assert.equal(f.stats().calls,1);assert.equal(f.stats().redirects,1);
+}
+{
+ const f=fixture('success'),c=f.ctx;c.employerDirectory=[];c.employerObservedEpoch='old';
+ const pending=c.saveButton.click();await tick();assert.equal(f.stats().reads,1);f.ready.resolve();await pending;
+ assert.equal(f.stats().calls,1);
 }
 console.log('PASS: immediate paint and double-click guard, 1/multiple save, pre-write retry, partial/unknown/completed recovery preserves drafts');
 

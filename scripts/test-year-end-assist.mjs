@@ -60,3 +60,20 @@ assert.doesNotMatch(ui,/from ['"]\.\/storage\/payrollStore/);
 assert.match(ui,/await approveYearEnd\(/);
 assert.match(ui,/clearDrafts\(\)/);
 console.log('PASS: year-end isolated model, taxable arithmetic, 2026 forecast, manual review, no cross-person mixing, new AAD, deletion guard');
+
+// Past gaps are manual-only; existing past estimates retain the exact original record.
+const now=new Date(2026,10,15,12);
+assert.equal(m.isAutomaticSalaryMonth('2026-10',now),false);
+assert.equal(m.isAutomaticSalaryMonth('2026-11',now),true);
+assert.equal(m.isAutomaticSalaryMonth('2027-01',now),true);
+assert.equal(m.isAutomaticSalaryMonth('2025-12',now),false);
+const historical={month:'2026-02',amount:245000,method:'latest',references:[a.id],updatedAt:'2026-11-01T00:00:00Z'};
+const pastYear={...year,estimates:[historical]};
+const proposal=m.editorForecastPreview(pastYear,'average3',['2026-01','2026-02','2026-12'],{'2026-01':10000,'2026-02':245000,'2026-12':253333},['2026-01','2026-02'],['2026-02']);
+assert.deepEqual(proposal.references.map(r=>r.amount),[255000,260000,245000]);
+assert.equal(proposal.estimated[0].method,'manual');assert.deepEqual(proposal.estimated[0].references,[]);
+assert.deepEqual(proposal.estimated[1],historical);assert.equal(proposal.estimated[2].method,'average3');
+assert.equal(proposal.estimated[2].amount,253333);
+const noActual=m.editorForecastPreview(m.emptyYear(id,2026),'latest',['2026-01'],{'2026-01':123},['2026-01'],[]);
+assert.deepEqual(noActual.references,[]);assert.equal(noActual.estimated[0].method,'manual');
+console.log('PASS: local calendar cutoff, historical manual values and preserved estimate provenance, future reference independence');

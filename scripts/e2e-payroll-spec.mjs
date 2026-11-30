@@ -176,23 +176,38 @@ test('mobile Microsoft account actions occupy their settings row width', async (
   await page.goto('/backup/index.html');
   await expect(page.getByRole('heading', { name: '設定', exact: true })).toBeVisible();
   if (!isMobile) return;
-  await page.getByRole('button',{name:/^Microsoft接続・認証/}).click();
+  // The default category is auth. Wait for the actual navigation controller,
+  // not merely a visible heading; a redundant click on auth is a no-op.
+  const auth = page.getByRole('button',{name:/^Microsoft接続・認証/});
+  const panel = page.locator('#settings-auth-panel');
+  try {
+    await expect(auth).toBeEnabled();
+    await expect(auth).toHaveAttribute('aria-current','true');
+    await expect(panel).toBeVisible();
+  } catch (error) {
+    throw new Error(`Microsoft settings readiness: ${JSON.stringify(await page.evaluate(()=>({readyState:document.readyState,authCurrent:document.querySelector('[data-settings-open=auth]')?.getAttribute('aria-current'),authHidden:document.getElementById('settings-auth-panel')?.hidden})))}`,{cause:error});
+  }
   const dimensions = await page.evaluate(() => {
     const row = document.querySelector('.settings-connection-account > .settings-action-row');
     if (!row) throw new Error('Microsoft settings actions not mounted');
     const actions = ['backup-cloud-login', 'backup-cloud-logout', 'backup-cloud-reconnect'];
     return actions.map(id => {
       const button = document.getElementById(id);
-      if (!button) throw new Error('Missing Microsoft action');
-      // CSS-only inspection, no account changes or button clicks.
-      button.hidden = false;
-      const width = button.getBoundingClientRect().width;
-      return { id, width, rowWidth: row.getBoundingClientRect().width };
+      if (!button || button.parentElement!==row) throw new Error('Missing Microsoft action in its settings row: '+id);
+      // CSS-only inspection, no account changes or button clicks. Restore the
+      // live visibility immediately; never leave synthetic state on the page.
+      const wasHidden=button.hidden;
+      try {
+        button.hidden = false;
+        const width = button.getBoundingClientRect().width;
+        return { id, width, rowWidth: row.getBoundingClientRect().width, viewport:innerWidth };
+      } finally { button.hidden=wasHidden; }
     });
   });
-  for (const { id, width, rowWidth } of dimensions) {
-    expect(width, id).toBeGreaterThan(150);
-    expect(Math.abs(width - rowWidth), id).toBeLessThan(2);
+  for (const { id, width, rowWidth, viewport } of dimensions) {
+    const context=`${id}: button=${width}, row=${rowWidth}, viewport=${viewport}`;
+    expect(width, context).toBeGreaterThan(150);
+    expect(Math.abs(width - rowWidth), context).toBeLessThan(2);
   }
 });
 
@@ -535,10 +550,10 @@ test('PDF diagnostic uses one dialog and copies only the selected disclosure mod
  await expect(page.locator('#review-content')).toBeVisible();
  const trigger=page.locator('#diagnostic-button');
  await expect(trigger).toBeVisible();
- const current=page.locator('.file-list__current');
+ await expect(page.locator('.file-list__current')).toHaveCount(0);
+ await expect(page.locator('.file-list__item.is-selected .file-list__select')).toHaveAttribute('aria-pressed','true');
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
-  expect(await current.evaluate(el=>{const s=getComputedStyle(el);return [s.backgroundColor,s.borderTopWidth,s.paddingTop];})).toEqual(['rgba(0, 0, 0, 0)','0px','0px']);
   await trigger.click();
   const outer=page.locator('#diagnostic-dialog'),shared=outer.locator('#diagnostic-shared'),copy=outer.locator('#diagnostic-copy');
   await expect(copy).toBeEnabled();await expect(shared).toHaveText(/\[マスク済み\]/);await expect(shared).not.toHaveText(/"synthetic"/);
@@ -657,7 +672,7 @@ test('settings overview separates categories and retains only in-page drafts',as
  await expect(page.locator('#restore-add-button')).toBeDisabled();
  await expect(page.locator('#restore-add-inspect')).toBeDisabled();
  await expect(page.locator('#restore-add-ack')).toHaveCount(0);
- await expect(page.locator('#restore-ack')).toBeDisabled();
+ await expect(page.locator('#restore-ack')).toHaveCount(0);
  const secret=page.locator('#export-password');
  await secret.fill('synthetic-only');
  await page.locator('[data-toggle-password="export-password"]').click();
@@ -703,6 +718,11 @@ test('settings overview separates categories and retains only in-page drafts',as
  await expect(page.locator('#employer-bulk-save')).toBeDisabled();
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  await menu.getByRole('button',{name:/^メンテナンス/}).click();
+ await expect(page.locator('#detached-original-check')).toBeVisible();
+ await expect(page.locator('#detached-original-check')).toHaveText('本人のPDFを確認');
+ await expect(page.locator('#detached-yearend-check')).toBeVisible();
+ await expect(page.locator('#detached-yearend-check')).toHaveText('年末調整のPDFを確認');
+ await expect(page.locator('#detached-original-list > li')).toHaveCount(0);
  await expect(page.locator('#legacy-cleanup-delete')).toBeHidden();
  await page.locator('.settings-legacy > details > summary').click();
  await expect(page.locator('#legacy-cleanup-delete')).toBeVisible();
@@ -834,7 +854,7 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    });
    const uploadActions=await page.evaluate(()=>{
     const r=s=>document.querySelector(s).getBoundingClientRect(),a=r('.selected-file__actions'),f=r('.selected-file'),o=r('#open-pdf'),d=r('#diagnostic-button'),e=r('#employer-id'),u=r('#employer-load'),er=r('.employer-identity__row');
-    return {square:Math.abs(d.width-d.height)<1,sameHeight:Math.abs(o.height-d.height)<1,inside:d.right<=a.right+1&&a.right<=f.right+1&&o.right<=d.left+1,refreshInside:u.right<=er.right+1&&e.right<=u.left+1,refreshAligned:Math.abs(e.height-u.height)<1};
+    return {square:Math.abs(d.width-d.height)<1&&Math.abs(o.width-o.height)<1,sameHeight:Math.abs(o.height-d.height)<1,inside:d.right<=a.right+1&&a.right<=f.right+1&&o.right<=d.left+1&&Math.abs(o.top-d.top)<1&&Math.abs((f.top+f.bottom-o.top-o.bottom)/2)<1,refreshInside:u.right<=er.right+1&&e.right<=u.left+1,refreshAligned:Math.abs(e.height-u.height)<1};
    });
    expect(uploadActions.square).toBe(true);expect(uploadActions.sameHeight).toBe(true);expect(uploadActions.inside).toBe(true);
    expect(uploadActions.refreshInside).toBe(true);if(width<=430)expect(uploadActions.refreshAligned).toBe(true);
@@ -846,7 +866,7 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
     const r=s=>document.querySelector(s).getBoundingClientRect();
     const original=r('#original-pdf'),download=r('#download-pdf'),remove=r('#edit-delete'),icon=r('#download-pdf .icon');
     const appearance=s=>{const c=getComputedStyle(document.querySelector(s));return [c.borderColor,c.borderWidth,c.borderStyle,c.borderRadius,c.backgroundColor,c.color];};
-    return {original:original.height,download:download.height,width:download.width,remove:remove.height,
+    return {original:original.height,download:download.height,width:download.width,remove:remove.height,allSquare:[original,download,remove,r('#record-diagnostic-open')].every(x=>Math.abs(x.width-x.height)<1),
      originalStyle:appearance('#original-pdf'),downloadStyle:appearance('#download-pdf'),removeStyle:appearance('#edit-delete'),
      icon:[icon.width,icon.height],overflow:document.documentElement.scrollWidth-innerWidth};
    },theme);
@@ -865,18 +885,22 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    expect(headingActionsFit).toBe(true);
    await refreshControl.evaluate(e=>e.hidden=true);
    expect(edit.download).toBe(edit.original);expect(edit.download).toBe(edit.remove);
-   expect(edit.width).toBe(edit.download);expect(edit.icon).toEqual([14,14]);expect(edit.overflow).toBe(0);
+   expect(edit.width).toBe(edit.download);expect(edit.allSquare).toBe(true);expect(edit.icon).toEqual([14,14]);expect(edit.overflow).toBe(0);
    expect(edit.downloadStyle).toEqual(edit.originalStyle);
-   expect(edit.removeStyle.slice(1,4)).toEqual(edit.originalStyle.slice(1,4));
-   expect(edit.removeStyle[0]).not.toBe(edit.originalStyle[0]);
+   expect(edit.removeStyle).toEqual(edit.originalStyle);
    await page.addStyleTag({content:'.selected-file__actions .btn { transition: none !important; }'});
    const hoveredStyle=id=>page.locator(id).evaluate(el=>{const c=getComputedStyle(el);return [c.borderColor,c.backgroundColor,c.color];});
    await page.locator('#original-pdf').hover();const originalHover=await hoveredStyle('#original-pdf');
    await page.locator('#download-pdf').hover();expect(await hoveredStyle('#download-pdf')).toEqual(originalHover);
+   await page.locator('#edit-delete').hover();expect(await hoveredStyle('#edit-delete')).toEqual(originalHover);
    await expect(page.locator('#download-pdf')).toHaveAttribute('aria-label','原本PDFをダウンロード');
+   await expect(page.locator('#original-pdf')).toHaveAttribute('aria-label','原本を見る');await expect(page.locator('#original-pdf')).toHaveText('');await expect(page.locator('#edit-delete')).toHaveText('');
   }
   await page.setViewportSize(originalViewport);
   await fixture('year-end-assist/index.html');
+  await page.evaluate(()=>{document.getElementById('yea-content').hidden=false;document.getElementById('yea-upload-accordion').open=true;document.getElementById('yea-review-content').hidden=false;});
+  await expect(page.locator('#yea-open-draft-pdf')).toHaveAttribute('aria-label','原本を見る');await expect(page.locator('#yea-open-draft-pdf')).toHaveText('');
+  expect(await page.locator('#yea-open-draft-pdf').evaluate(e=>{const r=e.getBoundingClientRect(),i=e.querySelector('svg').getBoundingClientRect();return [r.width,r.height,i.width,i.height];})).toEqual([36,36,14,14]);
   // Rendered accordion spacing and separators, independent of CSS syntax.
   const headers=await page.evaluate(theme=>{
    document.documentElement.dataset.theme=theme;const detail=document.getElementById('yea-content');detail.hidden=false;
@@ -976,6 +1000,46 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
 });
 
 // Actual page markup and CSS, with synthetic states; never access a real vault.
+// The same mobile save surface must keep long validation and error messages
+// readable without taking the save control or zero-consent out of reach.
+function longSaveMessageLayout(kind){
+ const edit=kind==='edit',status=document.getElementById(edit?'edit-status':'save-status'),button=document.getElementById(edit?'edit-save':'save-all'),footer=document.querySelector(edit?'.vault-bottom':'.save-bar'),zero=document.getElementById('zero-missing-amounts'),label=zero.closest('label'),region=status.parentElement;
+ const oldText=status.textContent,oldRole=status.getAttribute('role');
+ const message='合成データの保存結果を確認してください。'.repeat(30)+'synthetic_long_filename_'.repeat(25)+'.pdf';
+ const results=[];
+ for(const role of ['status','alert']){
+  status.setAttribute('role',role);status.textContent=message;
+  window.scrollTo(0,document.scrollingElement.scrollHeight);
+  const f=footer.getBoundingClientRect(),b=button.getBoundingClientRect(),r=region.getBoundingClientRect(),z=zero.getBoundingClientRect();
+  region.scrollTop=region.scrollHeight;
+  const hit=rect=>document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+  results.push({fullWidth:r.width>=f.width-28,aboveButton:r.bottom<=b.top+1,wrap:region.scrollWidth<=region.clientWidth+1,scrollable:region.scrollHeight>region.clientHeight&&region.scrollTop>0,complete:status.textContent===message,buttonReachable:button.contains(hit(b)),zeroReachable:hit(z)===zero,buttonSize:b.height>=44,compact:Math.abs(f.bottom-(innerHeight-12))<=1&&f.height<=innerHeight*.45+1,overflow:document.documentElement.scrollWidth>innerWidth,labelSize:getComputedStyle(label.querySelector('span')).fontSize,labelWeight:getComputedStyle(label.querySelector('span')).fontWeight,checkboxSize:z.width===17&&z.height===17});
+ }
+ status.textContent=oldText;if(oldRole===null)status.removeAttribute('role');else status.setAttribute('role',oldRole);region.scrollTop=0;
+ return results;
+}
+const expectedLongSaveMessage={fullWidth:true,aboveButton:true,wrap:true,scrollable:true,complete:true,buttonReachable:true,zeroReachable:true,buttonSize:true,compact:true,overflow:false,labelSize:'11px',labelWeight:'400',checkboxSize:true};
+
+// Use the visible native checkbox; measure both the page and inner scroll,
+// footer height and label alignment across a normal status transition.
+async function stableZeroFooter(page,kind){
+ const edit=kind==='edit',zero=page.locator('#zero-missing-amounts');
+ const geometry=()=>page.evaluate(edit=>{
+  const footer=document.querySelector(edit?'.vault-bottom':'.save-bar'),zero=document.getElementById('zero-missing-amounts'),status=document.getElementById(edit?'edit-status':'save-status'),label=zero.closest('label'),b=document.getElementById(edit?'edit-save':'save-all').getBoundingClientRect(),f=footer.getBoundingClientRect(),z=zero.getBoundingClientRect();
+  return {scroll:window.scrollY,inner:document.querySelector(edit?'.saved-editor-panel':'.review-panel').scrollTop,top:f.top,height:f.height,buttonTop:b.top,buttonLeft:b.left,left:z.left-f.left,above:z.bottom<=b.top+1,weight:getComputedStyle(label.querySelector('span')).fontWeight,size:getComputedStyle(label.querySelector('span')).fontSize,alert:status.getAttribute('role')==='alert'};
+ },edit);
+ // Isolated layout fixtures do not run the application. Emulate only its
+ // ordinary status-text transition; production validation has separate tests.
+ await page.evaluate(edit=>{const zero=document.getElementById('zero-missing-amounts'),status=document.getElementById(edit?'edit-status':'save-status');zero.checked=false;if(edit)status.textContent='';zero.addEventListener('change',()=>{if(edit)status.textContent=zero.checked?'未保存の変更があります。':'';});},edit);
+ for(const fraction of [0,.5,1]){
+  await page.evaluate(f=>window.scrollTo(0,(document.scrollingElement.scrollHeight-innerHeight)*f),fraction);
+  const before=await geometry();expect(before.left).toBeGreaterThanOrEqual(10);expect(before.left).toBeLessThanOrEqual(18);expect(before.above).toBe(true);expect(before.weight).toBe('400');expect(before.size).toBe('11px');expect(before.alert).toBe(false);
+  await zero.check();await expect(zero).toBeChecked();expect(await geometry()).toEqual(before);
+  await zero.uncheck();await expect(zero).not.toBeChecked();expect(await geometry()).toEqual(before);
+ }
+ // Leave the fixture in the state used by the existing subsequent checks.
+ await zero.check();
+}
 test('upload save footer remains usable through success and recovery at phone and desktop widths',async({page})=>{
  await page.route('**/*',route=>route.abort('blockedbyclient'));
  const url=new URL('../public/upload/index.html',import.meta.url);
@@ -985,7 +1049,7 @@ test('upload save footer remains usable through success and recovery at phone an
  for(const href of await page.locator('link[rel="stylesheet"]').evaluateAll(links=>links.map(link=>link.getAttribute('href')))){
   const source=new URL(href,url);source.search='';expect(styles.has(source.href)).toBe(true);await page.addStyleTag({content:readFileSync(source,'utf8')});
  }
- for(const [width,height] of [[360,800],[390,844],[412,915],[820,900],[1280,800]]){
+ for(const [width,height] of [[320,600],[360,800],[390,844],[412,915],[820,900],[1280,800]]){
   await page.setViewportSize({width,height});
   for(const theme of ['light','dark'])for(const state of ['before','checked','saving','failed','recovery','checking','success']){
    const out=await page.evaluate(([theme,state])=>{
@@ -996,7 +1060,7 @@ test('upload save footer remains usable through success and recovery at phone an
      const recover=['recovery','checking'].includes(state),active=state==='saving',failed=['failed','recovery','checking'].includes(state),success=state==='success';
      el('.save-bar').classList.toggle('is-recovering',recover);
      $('save-status').hidden=active||recover;$('save-status').setAttribute('role',state==='failed'?'alert':'status');$('save-status').textContent=state==='failed'?'保存に失敗しました: OneDriveフォルダー一覧の取得：OneDriveへの照会通信に失敗しました（再試行上限）。':'1件を保存できます。';
-     $('zero-approval').hidden=!['before','checked','failed'].includes(state);$('zero-approval-count').textContent='1件・9項目（未選択時は空欄）';$('zero-missing-amounts').checked=state==='checked';
+     $('zero-approval').hidden=!['before','checked','failed'].includes(state);$('zero-missing-amounts').checked=state==='checked';
      $('save-all').disabled=!['before','checked','failed'].includes(state);$('save-feedback').hidden=!active&&!success;$('save-feedback').classList.toggle('is-failed',failed);$('save-feedback').classList.toggle('is-complete',success);
      $('save-stage').textContent=failed?'保存を完了できませんでした':success?'OneDriveへの保存完了':'保存済みデータを確認中…';$('save-elapsed').textContent='経過 1:20';$('save-guidance').textContent=failed?'選択したPDFと入力内容は保持しています。':'完了するまでこの画面を開いてください。';
      $('upload-save-recovery').hidden=!recover;$('upload-save-recovery-status').textContent=state==='checking'?'OneDriveの保存結果を確認中…':'書き込み結果が不明です。OneDriveの状態を確認してください。入力内容は保持しています。';
@@ -1004,14 +1068,23 @@ test('upload save footer remains usable through success and recovery at phone an
      return {option:rect($('zero-approval')),hasDetails:Boolean($('zero-approval').querySelector('details')),stage:rect($('save-stage')),overflow:document.documentElement.scrollWidth-innerWidth,bar:rect(el('.save-bar')),status:rect(el('.save-bar__status')),actions:rect(el('.save-bar__actions')),button:rect($('save-all')),feedback:rect($('save-feedback')),list:rect($('file-list')),panel:rect(el('.file-panel')),review:rect(el('.review-panel')),recheck:rect($('upload-save-recheck')),rootHeight:document.documentElement.scrollHeight};
     },[theme,state]);
    const label=`${width} ${theme} ${state}`;
+   if(state==='before'){await expect(page.locator('#zero-approval .zero-approval__choice span')).toHaveCSS('font-size','11px');await expect(page.locator('#zero-approval .zero-approval__choice span')).toHaveCSS('font-weight','400');}
    expect(out.hasDetails,label).toBe(false);expect(out.overflow,label).toBeLessThanOrEqual(1);expect(out.list.h,label).toBeGreaterThan(15);expect(out.status.w,label).toBeGreaterThan(100);expect(out.bar.h,label).toBeLessThan(500);
    if(['before','checked','failed'].includes(state)){expect(out.option.w,label).toBeGreaterThanOrEqual(out.bar.w-45);expect(out.option.bottom,label).toBeLessThanOrEqual(out.status.y+1);}
    if(['failed','recovery','checking'].includes(state)){expect(out.stage.h,label).toBe(0);expect(out.feedback.h,label).toBe(0);}
-   if(width>860&&out.button.w){expect(out.button.x,label).toBeGreaterThanOrEqual(out.status.right);expect(out.status.w,label).toBeGreaterThan(out.bar.w*.65);}
-   if(width<=860){
+   if(out.button.w){
+    if(width<=680&&state==='failed'){expect(out.status.w,label).toBeGreaterThanOrEqual(out.bar.w-28);expect(out.status.bottom,label).toBeLessThanOrEqual(out.button.y+1);}
+    else{expect(out.button.x,label).toBeGreaterThanOrEqual(out.status.right-1);expect(Math.abs((out.status.y+out.status.bottom-out.button.y-out.button.bottom)/2),label).toBeLessThanOrEqual(1);}
+    if(['before','checked'].includes(state)&&width<=860)expect(out.bar.h,label).toBeLessThanOrEqual(100);
+    if(width<=680){expect(Math.abs(out.button.right-(out.bar.right-13)),label).toBeLessThanOrEqual(1);expect(Math.abs(out.bar.bottom-(height-12)),label).toBeLessThanOrEqual(1);expect(out.button.bottom,label).toBeLessThanOrEqual(out.bar.bottom);}
+   }else if(['recovery','checking'].includes(state)){
     expect(out.status.w,label).toBeGreaterThanOrEqual(out.bar.w-45);
-    if(!['recovery','checking'].includes(state)){expect(out.button.w,label).toBeGreaterThanOrEqual(out.bar.w-45);expect(out.actions.y,label).toBeGreaterThanOrEqual(out.status.bottom-1);}
-    else expect(out.recheck.w,label).toBeGreaterThan(out.bar.w*.75);
+    if(width<=860)expect(out.recheck.w,label).toBeGreaterThan(out.bar.w*.75);
+   }
+   if(width<=680&&!['recovery','checking'].includes(state)){
+    const scrolled=await page.evaluate(async()=>{const button=document.getElementById('save-all'),header=document.querySelector('.site-header'),heading=document.querySelector('.upload-heading'),footer=document.querySelector('.save-bar'),zero=document.getElementById('zero-missing-amounts');window.scrollTo(0,0);const a=footer.getBoundingClientRect(),z=zero.getBoundingClientRect(),hit=document.elementFromPoint(z.x+z.width/2,z.y+z.height/2);window.scrollTo(0,document.scrollingElement.scrollHeight);await new Promise(resolve=>requestAnimationFrame(resolve));const b=button.getBoundingClientRect(),bar=footer.getBoundingClientRect(),css=getComputedStyle(footer);return {fixed:css.position==='sticky'&&Math.abs(a.bottom-bar.bottom)<1,header:header.getBoundingClientRect().bottom<0&&heading.getBoundingClientRect().bottom<0,background:css.backgroundColor!=='rgba(0, 0, 0, 0)'&&css.borderTopWidth==='1px',contained:b.top>=bar.top&&b.bottom<=bar.bottom,zero:zero.closest('[hidden]')!==null||hit===zero};});
+    expect(scrolled,label).toEqual({fixed:true,header:true,background:true,contained:true,zero:true});
+    if(state==='before'){await stableZeroFooter(page,'upload');expect(await page.evaluate(longSaveMessageLayout,'upload'),label).toEqual([expectedLongSaveMessage,expectedLongSaveMessage]);}
    }
   }
  }
@@ -1257,7 +1330,7 @@ test('missing statement details show one distinct link per record on desktop and
 });
 
 // Real edit markup, styles and shared notification controller, without auth or cloud I/O.
-test('saved editor scrolls independently and keeps notices at bottom-right',async({page})=>{
+test('saved editor scrolls naturally on phones and keeps save controls reachable',async({page})=>{
  const {build}=await import('esbuild');
  const {fileURLToPath}=await import('node:url');
  const bundle=await build({stdin:{contents:"export {createAppStatus} from './src/ui/appStatus.ts'",resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'ts'},bundle:true,format:'iife',globalName:'NoticeFixture',write:false,logLevel:'silent'});
@@ -1295,14 +1368,30 @@ test('saved editor scrolls independently and keeps notices at bottom-right',asyn
    const refresh=document.getElementById('edit-recheck'),home=document.querySelector('.edit-home');refresh.hidden=false;const rr=refresh.getBoundingClientRect(),hr=home.getBoundingClientRect();
    const refreshLayout=refresh.nextElementSibling===home&&refresh.closest('.upload-heading')!==null&&refresh.textContent==='最新を取得'&&getComputedStyle(refresh).borderTopColor==='rgba(0, 0, 0, 0)'&&rr.right<=hr.left+1&&Math.abs(rr.top-hr.top)<=1&&hr.right<=innerWidth;refresh.hidden=true;
    const fits=()=>{const b=bar.getBoundingClientRect();return [...bar.querySelectorAll('.btn')].every(e=>{const r=e.getBoundingClientRect();return r.left>=b.left-1&&r.right<=b.right+1;})&&document.querySelector('.edit-scroll').scrollWidth<=document.querySelector('.edit-scroll').clientWidth&&document.documentElement.scrollWidth<=innerWidth;};
-   const compact=bounds.height<=(width>680?70:110),singleRow=Math.abs(d.top-bar.querySelector('.selected-file__actions').getBoundingClientRect().top)<1,normalFits=fits();
-   name.textContent='synthetic_long_filename_'.repeat(10)+'.pdf';const longFits=fits();name.textContent='synthetic-statement.pdf';
-   return {compact,singleRow,normalFits,longFits,refreshLayout,diagnosticInToolbar:bar.contains(diagnostic),diagnosticDisabled:diagnostic.disabled,diagnosticAccessible:diagnostic.getAttribute('aria-label')==='詳細診断',diagnosticSize:d.width>=36&&d.height>=36,insideEditor:document.querySelector('.saved-editor-panel').contains(bar),sharedFile:bar.querySelector('.selected-file__icon')!==null,headingOnly:document.querySelector('.edit-page > .upload-heading h1').textContent.trim()==='明細を編集'&&document.querySelector('.edit-home').textContent.trim()==='ホームに戻る'};
+   const actions=bar.querySelector('.selected-file__actions').getBoundingClientRect(),n=name.getBoundingClientRect();
+   const compact=bounds.height<=(width<=680?105:70),separateActions=width<=680?actions.top>=n.bottom-1:actions.left>=n.right-1,normalFits=fits();
+   const nameStyle=getComputedStyle(name);
+   name.textContent='synthetic_long_filename_'.repeat(10)+'.pdf';const longFits=fits()&&name.scrollWidth<=name.clientWidth+1&&name.scrollHeight<=name.clientHeight+1&&nameStyle.whiteSpace==='normal'&&nameStyle.textOverflow!=='ellipsis';name.textContent='synthetic-statement.pdf';
+   return {compact,separateActions,normalFits,longFits,refreshLayout,diagnosticInToolbar:bar.contains(diagnostic),diagnosticDisabled:diagnostic.disabled,diagnosticAccessible:diagnostic.getAttribute('aria-label')==='詳細診断',diagnosticSize:d.width>=36&&d.height>=36,insideEditor:document.querySelector('.saved-editor-panel').contains(bar),sharedFile:bar.querySelector('.selected-file__icon')!==null,headingOnly:document.querySelector('.edit-page > .upload-heading h1').textContent.trim()==='明細を編集'&&document.querySelector('.edit-home').textContent.trim()==='ホームに戻る'};
   },{width,theme});
-  expect(toolbar).toEqual({compact:true,singleRow:true,normalFits:true,longFits:true,refreshLayout:true,diagnosticInToolbar:true,diagnosticDisabled:true,diagnosticAccessible:true,diagnosticSize:true,insideEditor:true,sharedFile:true,headingOnly:true});
+  expect(toolbar).toEqual({compact:true,separateActions:true,normalFits:true,longFits:true,refreshLayout:true,diagnosticInToolbar:true,diagnosticDisabled:true,diagnosticAccessible:true,diagnosticSize:true,insideEditor:true,sharedFile:true,headingOnly:true});
+  await expect(page.locator('#edit-zero-approval .zero-approval__choice span')).toHaveCSS('font-size','11px');await expect(page.locator('#edit-zero-approval .zero-approval__choice span')).toHaveCSS('font-weight','400');
+  if(width>680){await page.evaluate(()=>{document.getElementById('edit-zero-approval').hidden=false;document.getElementById('zero-missing-amounts').disabled=false;});await stableZeroFooter(page,'edit');await page.evaluate(()=>{document.getElementById('edit-zero-approval').hidden=true;});}
+  if(width<=680){
+   const mobile=await page.evaluate(async()=>{
+    const button=document.getElementById('edit-save'),header=document.querySelector('.site-header'),title=document.querySelector('.upload-heading'),footer=document.querySelector('.vault-bottom'),status=document.getElementById('edit-status'),notice=window.editorNotice;
+    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    if(document.activeElement instanceof HTMLElement)document.activeElement.blur();notice.clear();status.textContent='未保存の変更があります。';document.getElementById('edit-zero-approval').hidden=false;document.getElementById('zero-missing-amounts').disabled=false;window.scrollTo(0,0);await settle();
+    const before=footer.getBoundingClientRect(),zero=document.getElementById('zero-missing-amounts'),z=zero.getBoundingClientRect(),hit=document.elementFromPoint(z.x+z.width/2,z.y+z.height/2);window.scrollTo(0,document.scrollingElement.scrollHeight);await settle();const after=footer.getBoundingClientRect(),field=document.querySelector('[name="otherDeductions"]');
+    const scrolls=window.scrollY>0&&header.getBoundingClientRect().bottom<0&&title.getBoundingClientRect().bottom<0&&getComputedStyle(footer).position==='sticky';
+    const fieldVisible=field.getBoundingClientRect().bottom<=after.top;notice.error('合成エラー'.repeat(80));await settle();const toast=notice.element.getBoundingClientRect();const separated=toast.bottom<=after.top-1&&toast.top>=0;notice.clear();
+    const css=getComputedStyle(footer),b=button.getBoundingClientRect();return {scrolls,fieldVisible,separated,anchor:Math.abs(before.bottom-after.bottom)<=1&&Math.abs(innerHeight-after.bottom-12)<=1&&Math.abs(after.right-b.right-13)<=1,background:css.backgroundColor!=='rgba(0, 0, 0, 0)'&&css.borderTopWidth==='1px',zero:hit===zero,compact:after.height<=100,sameRow:Math.abs((status.getBoundingClientRect().top+status.getBoundingClientRect().bottom-b.top-b.bottom)/2)<=1,overflow:document.documentElement.scrollWidth>innerWidth};
+   });
+   expect(mobile,`${width}×${height} ${theme}`).toEqual({scrolls:true,fieldVisible:true,separated:true,anchor:true,background:true,zero:true,compact:true,sameRow:true,overflow:false});await stableZeroFooter(page,'edit');expect(await page.evaluate(longSaveMessageLayout,'edit'),`${width} ${theme}`).toEqual([expectedLongSaveMessage,expectedLongSaveMessage]);continue;
+  }
   const result=await page.evaluate(async({width,theme})=>{
    document.documentElement.dataset.theme=theme;
-   const region=document.querySelector(width>680?'.saved-editor-panel':'.edit-scroll');
+   const region=document.querySelector('.saved-editor-panel');
    const footer=document.querySelector('.edit-page .vault-bottom'),button=document.getElementById('edit-save');
    const notice=window.editorNotice,el=notice.element;
    const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -1330,7 +1419,7 @@ test('saved editor scrolls independently and keeps notices at bottom-right',asyn
  }
  for(const [width,height] of [[390,430],[740,320],[320,250]])for(const theme of ['light','dark']){
   await page.setViewportSize({width,height});
-  const short=await page.evaluate(async theme=>{document.documentElement.dataset.theme=theme;const button=document.getElementById('edit-save'),notice=window.editorNotice;button.scrollIntoView({block:'end'});notice.error('合成の長文エラー'.repeat(80));button.scrollIntoView({block:'end'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const a=notice.element.getBoundingClientRect(),b=button.getBoundingClientRect();const result={natural:document.scrollingElement.scrollHeight>innerHeight,inline:notice.element.hasAttribute('data-inline'),button:b.top>=0&&b.bottom<=innerHeight+1,bottomRight:Math.abs(innerHeight-a.bottom-(innerWidth<=680?12:14))<=1&&Math.abs(innerWidth-a.right-(innerWidth<=680?12:14))<=1,overflow:document.documentElement.scrollWidth>innerWidth};notice.clear();return result;},theme);
+  const short=await page.evaluate(async theme=>{document.documentElement.dataset.theme=theme;const button=document.getElementById('edit-save'),notice=window.editorNotice;window.scrollTo(0,document.scrollingElement.scrollHeight);button.scrollIntoView({block:'end'});notice.error('合成の長文エラー'.repeat(80));button.scrollIntoView({block:'end'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const a=notice.element.getBoundingClientRect(),b=button.getBoundingClientRect();const result={natural:document.scrollingElement.scrollHeight>innerHeight,inline:notice.element.hasAttribute('data-inline'),button:b.top>=0&&b.bottom<=innerHeight+1,bottomRight:(innerWidth<=680&&innerHeight>=400?Math.abs(document.querySelector('.vault-bottom').getBoundingClientRect().top-a.bottom-8)<=1:Math.abs(innerHeight-a.bottom-(innerWidth<=680?12:14))<=1)&&Math.abs(innerWidth-a.right-(innerWidth<=680?12:14))<=1,overflow:document.documentElement.scrollWidth>innerWidth};notice.clear();return result;},theme);
   expect(short).toMatchObject({natural:true,button:true,bottomRight:true,overflow:false});
  }
  // Initial loading or failed authorization must not be clipped by the editor layout.
@@ -1459,14 +1548,15 @@ test('employee registration keeps progress and retry inside the native dialog',a
  const repo={createPerson(name){writes++;return new Promise((resolve,reject)=>{resolveWrite=()=>resolve({id:'fixture',displayName:name,createdAt:'2026-01-01'});rejectWrite=()=>reject(Error('合成通信障害'));});}};
  const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
  const renderPeople=()=>{};const updateYearControls=()=>{},updateDrafts=()=>{},updateUnsavedForecastPreview=()=>{};
- const estimateMonths=$('yea-estimate-months'),bonusMonthInput=$('yea-bonus-month'),bonusValueInput=$('yea-bonus-value'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
+ const estimateMonths=$('yea-estimate-months'),bonusList=$('yea-bonus-rows'),bonusAdd=$('yea-bonus-add'),bonusTotal=$('yea-bonus-total'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
  let forecastDirty=false,bonusDirty=false,saveRecoveryRequired=false,activeYear=2026;
+ const yen=String,yearMonth=(y,m)=>y+'-'+String(m).padStart(2,'0'),uploadIcon=()=>document.createElement('span');
  const selectedMethod=()=> 'manual',money=n=>Number.isSafeInteger(n)&&n>=0&&n<=999999999,monthOf=date=>date.slice(0,7);
  const parseYen=value=>{const v=value.trim();return /^\\d{1,9}$/.test(v)&&money(Number(v))?Number(v):null;};
- `+section('function setLocalError(','/** Read-only arithmetic:')+section('function markForecastDirty()','function resetBonusForm()')+section('function updateDirectoryControls()','function updateYearControls()')+section('function showBusy(','function el<')+section('async function action(','/** One decision for all draft categories')+section(" const createDialog=$<HTMLDialogElement>"," window.addEventListener('pagehide'")+section(" $<HTMLFormElement>('yea-person-create').addEventListener("," yearRetry.addEventListener(")+`
+ `+section('function setLocalError(','/** Read-only arithmetic:')+section('function markForecastDirty()','function resetBonusForm()')+section('function updateDirectoryControls()','function updateYearControls()')+section('function showBusy(','function el<')+section('function el<','function setLocalError(')+section('async function action(','/** One decision for all draft categories')+section(" const createDialog=$<HTMLDialogElement>"," window.addEventListener('pagehide'")+section(" $<HTMLFormElement>('yea-person-create').addEventListener("," yearRetry.addEventListener(")+`
  window.createFixture={fail:()=>rejectWrite(),succeed:()=>resolveWrite(),writes:()=>writes,history:()=>notificationHistory().entries,
  toast:kind=>{appStatus.show(kind,'合成通知',false,{record:false});},clear:()=>appStatus.clear(),
- forecast:()=>{selected='fixture';data={documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[]};directory.hidden=true;$('yea-content').hidden=false;$('yea-forecast-accordion').open=true;const cell=document.createElement('div');cell.className='yea-month';const input=document.createElement('input');input.type='number';input.min='0';input.step='1';input.dataset.override='2026-12';const error=document.createElement('span');error.dataset.monthError='';cell.append(input,error);estimateMonths.replaceChildren(cell);input.addEventListener('input',markForecastDirty);bonusValueInput.addEventListener('input',markBonusDirty);bonusMonthInput.addEventListener('input',markBonusDirty);updateForecastSaveState();}};updateDirectoryControls();
+ forecast:()=>{selected='fixture';data={documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[]};directory.hidden=true;$('yea-content').hidden=false;$('yea-forecast-accordion').open=true;const cell=document.createElement('div');cell.className='yea-month';const input=document.createElement('input');input.type='number';input.min='0';input.step='1';input.dataset.override='2026-12';const error=document.createElement('span');error.className='yea-month__error';error.dataset.monthError='';cell.append(input,error);estimateMonths.replaceChildren(cell);input.addEventListener('input',markForecastDirty);appendBonusRow({month:'2026-12',amount:'0',invalid:false});updateForecastSaveState();}};updateDirectoryControls();
  `,{mode:'strip'});
  await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
  await page.goto('/year-end-assist/index.html');
@@ -1483,15 +1573,16 @@ test('employee registration keeps progress and retry inside the native dialog',a
  expect(await page.evaluate(()=>window.createFixture.writes())).toBe(4);
  // Use the real forecast validation and button-state functions with a synthetic annual model.
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>window.createFixture.forecast());
- const salary=page.locator('#yea-estimate-months input'),bonus=page.locator('#yea-bonus-value'),month=page.locator('#yea-bonus-month'),commit=page.locator('#yea-commit');
+ const salary=page.locator('#yea-estimate-months input'),bonus=page.locator('#yea-bonus-rows input'),month=page.locator('#yea-bonus-rows select'),commit=page.locator('#yea-commit');
  for(const theme of ['light','dark']){
   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;window.createFixture.clear();},theme);
   await salary.fill('-1');await expect(salary).toHaveAttribute('aria-invalid','true');await expect(commit).toBeDisabled();
-  await expect(page.locator('#yea-forecast-error')).toHaveAttribute('role','alert');
+  await expect(page.locator('#yea-forecast-error')).toBeHidden();
+  const salaryError=page.locator('[data-month-error]');await expect(salaryError).toHaveAttribute('role','alert');await expect(salaryError).toBeVisible();
   const matchesColor=(el,variable)=>el.evaluate((e,v)=>{const probe=document.createElement('span');probe.style.color='var('+v+')';e.append(probe);const match=getComputedStyle(e).color===getComputedStyle(probe).color;probe.remove();return match;},variable);
-  expect(await matchesColor(page.locator('#yea-forecast-error'),'--color-danger')).toBe(true);
+  expect(await matchesColor(salaryError,'--color-danger')).toBe(true);
   await salary.fill('100');await expect(salary).toHaveAttribute('aria-invalid','false');await expect(page.locator('#yea-forecast-error')).toBeHidden();await expect(commit).toBeEnabled();
-  await month.fill('2026-12');await bonus.fill('-1');await expect(bonus).toHaveAttribute('aria-invalid','true');await expect(commit).toBeDisabled();expect(await matchesColor(page.locator('#yea-bonus-error'),'--color-danger')).toBe(true);
+  await month.selectOption('2026-12');await bonus.fill('-1');await expect(bonus).toHaveAttribute('aria-invalid','true');await expect(commit).toBeDisabled();expect(await matchesColor(page.locator('#yea-bonus-error'),'--color-danger')).toBe(true);
   await bonus.fill('200');await expect(bonus).toHaveAttribute('aria-invalid','false');await expect(page.locator('#yea-bonus-error')).toBeHidden();await expect(commit).toBeEnabled();
   for(const kind of ['error','warning','partial']){await page.evaluate(kind=>window.createFixture.toast(kind),kind);const toast=page.locator('#yea-status');await expect(toast).toHaveAttribute('data-state',kind);expect(await matchesColor(toast,kind==='error'?'--color-danger':'--state-warning-text')).toBe(true);await toast.getByRole('button',{name:'通知を閉じる'}).click();await expect(toast).toBeHidden();}
  }
@@ -1560,13 +1651,14 @@ function uploadRetryFixtureScript(stripTypeScriptTypes){
  return stripTypeScriptTypes(shared+`
  (()=>{
  const $=id=>document.getElementById(id);
- const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts'),zeroCount=$('zero-approval-count');
+ const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts');
  const reviewForm=$('review-form'),reviewConfirmation=$('upload-review-confirmation'),reviewConfirm=$('upload-review-confirm'),validationMessage=$('validation-message'),employerInput=$('employer-id'),employerLoad=$('employer-load'),clearButton=$('clear-files'),fileList=$('file-list'),fileInput=$('file-input'),mobileFilePicker=$('mobile-file-picker'),dropZone=$('drop-zone');
  const appStatus=createAppStatus($('toast'),'upload');activateNotificationHistory(()=>true);
  let employerLoading=false,employerDirectory=[],employerLoadFailed=false,employerRefreshRequested=false,zeroConsentFingerprint=null;
  const MAX_FILES=30,MAX_FILE_BYTES=25*1024*1024;
  const makeForm=()=>({job:'main',kind:'salary',paymentDate:'2026-12-25',workDays:1});
  const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),candidates=()=>entries;
+ const unresolvedPdfWarnings=()=>[],unresolvedPdfFields=()=>[];
  const formError=()=>null,validEmployerId=()=>true,hasReviewIssue=()=>false,isReviewed=()=>true,validatePayrollForm=()=>({errors:[],warnings:[]}),personalReviewRows=()=>[],renderReviewConfirmation=()=>{},emptyOptionalAmounts=()=>[],zeroIntroducedWarnings=()=>[];
  const zeroCandidatesFingerprint=items=>JSON.stringify(items.map(e=>e.id));
  let employerRefreshes=0,initialDirectoryReads=0,lockedDirectory=[],employerManageOpened=false;
@@ -1626,9 +1718,12 @@ test('single upload rejects a changed default employer before writing and offers
 // the repository call. No real auth, record, or OneDrive access.
 function editSaveFixtureScript(stripTypeScriptTypes){
  const source=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
+ const summaries=readFileSync(new URL('../src/ui/payrollReview.ts',import.meta.url),'utf8').split('\n').filter(line=>line.startsWith('export const PERSONAL_')).map(line=>line.replace('export ','')).join('\n');
  const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('edit fixture boundary changed: '+a);return source.slice(start,end);};
  const shared=['notificationHistory','appStatus'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
- return stripTypeScriptTypes(shared+`
+ const validation=readFileSync(new URL('../src/storage/payrollValidation.ts',import.meta.url),'utf8');
+ const inputValidation=(validation.slice(validation.indexOf('const PAYROLL_VALUE_LABELS'),validation.indexOf('export const DEDUCTION_KEYS'))+validation.slice(validation.indexOf('export function badPayrollNumberInputs('),validation.indexOf('export interface FormValidation'))).replace(/^export /gm,'');
+ return stripTypeScriptTypes(summaries+'\n'+shared+'\n'+inputValidation+`
  const $=id=>document.getElementById(id);
  const form=$('review-form'),editor=$('editor'),status=$('edit-status'),saveButton=$('edit-save'),zeroCheckbox=$('zero-missing-amounts'),zeroApproval=$('edit-zero-approval'),deleteButton=$('edit-delete'),confirmDiff=$('confirm-diff'),reviewConfirmation=$('edit-review-confirmation'),diagnosticButton=$('record-diagnostic-open'),currentReview=$('edit-current-review'),recheckButton=$('edit-recheck'),originalLink=$('original-pdf'),downloadLink=$('download-pdf'),employerInput=$('employer-id'),employerRefresh=$('employer-refresh'),employerManage=$('employer-manage');
  const appStatus=createAppStatus(undefined,'edit');activateNotificationHistory(()=>true);
@@ -1636,14 +1731,15 @@ function editSaveFixtureScript(stripTypeScriptTypes){
  const record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
  let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',saveNeedsReload=false,employerDirectory=[];
  const editAuthorized=()=>true,canUseRecord=()=>true,captureOperationAuthorization=()=>()=>true,authEpoch=()=>1;
- const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:Number(gross.value)<0?['総支給額に正しい金額を入力してください。']:[],warnings:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>true,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
+ let reviewPending=false;
+ const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:Number(gross.value)<0?['総支給額に正しい金額を入力してください。']:[],warnings:reviewPending?['合成検算警告']:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>!reviewPending,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
  const beginPerfOperation=()=>({mark(){},finish(){}}),storedPdfName=(...args)=>args[3],reconcilePayrollZeroResolution=()=>undefined,editedReviewRecord=()=>({}),needsEditConflictReview=()=>false,recordSignature=()=>'',employerDirectorySignature=()=>'',authorizationFailure=()=>false;
  class PayrollEditConflictError extends Error{};class PayrollPartialSuccessError extends Error{};
  let operation=null,writes=0;
  const updateRecordMetadata=(record,conflicts,signature,progress,directory,state)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(uncertain){if(uncertain){state.attempted=true;state.uncertain=true;state.lock='held';}reject(Error('合成編集障害'));}};});};
  `+section('function clearRetryableSaveFailure():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
  editor.hidden=false;form.addEventListener('input',()=>{clearRetryableSaveFailure();updateUI();});updateUI();
- window.editFixture={get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
+ window.editFixture={reviewPending(v){reviewPending=v;updateUI();},get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
  `,{mode:'strip'});
 }
 
@@ -1657,7 +1753,7 @@ test('actual editor save updates one notification then keeps failure beside the 
  await toast.getByRole('button',{name:'通知を閉じる'}).click();await page.evaluate(()=>window.editFixture.progress('保存結果を確認中'));await expect(toast).toBeHidden();
  await page.evaluate(()=>window.editFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成編集障害');await expect(toast).toBeHidden();await expect(gross).toHaveValue('200');await expect(save).toBeEnabled();
  await expect(status).toContainText('再試行');
- await gross.fill('-1000');await expect(status).toContainText('総支給額に正しい金額');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeDisabled();
+ await gross.fill('-1000');await expect(status).toHaveText('入力内容を確認してください。');await expect(page.locator('#edit-current-review')).toHaveText('総支給額に正しい金額を入力してください。');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeDisabled();
  await gross.fill('300');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);
  await page.evaluate(()=>window.editFixture.fail(true));await expect(status).toContainText('再読込');await expect(save).toBeDisabled();await gross.fill('400');await expect(status).toContainText('再読込');await expect(save).toBeDisabled();
  expect(await page.evaluate(()=>window.editFixture.writes)).toBe(2);
@@ -1706,24 +1802,26 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  const fixture=stripTypeScriptTypes(shared+'\n'+conflictClass+`
  const $=id=>document.getElementById(id);
  const yearContent=$('yea-content'),yearSelect=$('yea-calendar-year'),backDirectory=$('yea-back-directory'),yearRetry=$('yea-year-retry'),uiPdf=$('yea-pdfs'),directory=$('yea-directory'),uploadAccordion=$('yea-upload-accordion'),methodChoices=$('yea-method');
- const estimateMonths=$('yea-estimate-months'),bonusMonthInput=$('yea-bonus-month'),bonusValueInput=$('yea-bonus-value'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
+ const estimateMonths=$('yea-estimate-months'),bonusList=$('yea-bonus-rows'),bonusAdd=$('yea-bonus-add'),bonusTotal=$('yea-bonus-total'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
  const activeYear=2026,selected='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',at='2026-11-01T00:00:00Z';
  const row=(month,amount)=>({month,amount,method:'manual',references:[],updatedAt:at});
  let remote={...emptyYear(selected,activeYear),estimates:[row('2026-11',250000),row('2026-12',250000)],bonusEstimates:[row('2026-12',100000)],memo:'original synthetic memo'};
- let data=structuredClone(remote),busy=false,saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,forecastBaseline=null,bonusClearedMonth='',bonusLastMonth='',uploadContext='',writes=0;
+ let data=structuredClone(remote),busy=false,saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,forecastBaseline=null,uploadContext='',writes=0;
+ const fileQueue=[],uploadIcon=()=>document.createElement('span');
  const pendingDeletions=new Map(),selectedMethod=()=>methodChoices.querySelector('input:checked').value,displayDate=v=>v;
  const captureOperationAuthorization=()=>()=>true,updateDrafts=()=>{},updateDirectoryControls=()=>{};
  const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
  const repo={async saveYearMemo(id,year,memo,expected){if(remote.memo!==memo){if(remote.memo!==expected)throw new YearMemoConflictError(remote.memo);remote={...remote,memo};writes++;}return structuredClone(remote);},
  async replaceIncomeForecasts(id,year,method,months,overrides,estimates,noPay,refs,bonuses,bonusDraft,salaryUpdate){
   if(JSON.stringify([estimates,noPay,bonuses])!==JSON.stringify([remote.estimates,remote.noPaymentMonths,remote.bonusEstimates]))throw Error('別の画面で見込みが変更されました。再読み込みしてから保存してください。');
-  throw Error('fixture must not accept a stale forecast');
+  const byMonth=new Map(remote.bonusEstimates.map(e=>[e.month,e]));for(const change of bonusDraft??[]){if(change.remove)byMonth.delete(change.month);else byMonth.set(change.month,row(change.month,change.amount));}
+  if(salaryUpdate)throw Error('fixture must not change salary in bonus-only test');remote={...remote,bonusEstimates:[...byMonth.values()]};writes++;return structuredClone(remote);
  }};
  `+ui("let memoKey=''",'const totalDetails=')+`
  const totalDetails=$('yea-taxable-breakdown'),zipDownload=$('yea-download-pdfs');
  `+ui('function showBusy(','function el<')+ui('function el<','function clearDrafts()')+ui('function updateYearControls()','const reviewForm=')+ui('async function action(','/** One decision for all draft categories')+ui('function renderYear()','function openBlobPdf(')+ui(" memoInput.addEventListener('input'"," window.addEventListener('beforeunload'")+`
- commit.addEventListener('click',saveForecast);directory.hidden=true;yearContent.hidden=false;$('yea-forecast-accordion').open=true;renderYear();updateYearControls();
- window.conflictFixture={changeForecast(){remote={...remote,estimates:[row('2026-11',280000),row('2026-12',250000)]};},changeMemo(value){remote={...remote,memo:value};},get remote(){return remote;},get writes(){return writes;}};
+ commit.addEventListener('click',saveForecast);`+ui(" bonusAdd.addEventListener('click'",'\n\n}\nbind();')+`directory.hidden=true;yearContent.hidden=false;$('yea-forecast-accordion').open=true;renderYear();updateYearControls();
+ window.conflictFixture={reload(){forecastDirty=false;bonusDirty=false;data=structuredClone(remote);renderYear();},changeForecast(){remote={...remote,estimates:[row('2026-11',280000),row('2026-12',250000)]};},changeMemo(value){remote={...remote,memo:value};},get remote(){return remote;},get writes(){return writes;}};
  `,{mode:'strip'});
  await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
  await page.goto('/year-end-assist/index.html');
@@ -1738,6 +1836,17 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  await review.scrollIntoViewIfNeeded();await expect(review).toBeInViewport();await review.click();await expect(panel).toBeHidden();await expect(memo).toHaveValue('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(1);
  await page.evaluate(()=>window.conflictFixture.changeMemo('third device synthetic memo'));await save.click();await expect(panel).toBeVisible();await expect(latest).toHaveValue('third device synthetic memo');
  await review.click();await save.click();await expect(panel).toBeHidden();await expect(latest).toHaveValue('');await expect(save).toBeDisabled();expect(await page.evaluate(()=>window.conflictFixture.remote.memo)).toBe('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(2);
+ await page.evaluate(()=>window.conflictFixture.reload());
+ const rows=page.locator('#yea-bonus-rows [data-bonus-row]'),total=page.locator('#yea-bonus-total');
+ await expect(rows).toHaveCount(1);await expect(rows.first().locator('input')).toHaveValue('100000');
+ await page.locator('#yea-bonus-add').click();await expect(rows).toHaveCount(2);
+ await rows.last().locator('input').fill('80000');await rows.last().locator('select').selectOption('2026-07');await expect(rows.last().locator('input')).toHaveValue('80000');
+ await expect(total).toHaveText('180,000円');await rows.last().locator('select').selectOption('2026-12');await expect(page.locator('#yea-commit')).toBeDisabled();
+ await rows.last().locator('select').selectOption('2026-07');await rows.first().locator('select').selectOption('2026-11');await expect(rows.first().locator('input')).toHaveValue('100000');
+ await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(3);
+ expect(await page.evaluate(()=>window.conflictFixture.remote.bonusEstimates.map(e=>[e.month,e.amount]).sort())).toEqual([['2026-07',80000],['2026-11',100000]]);
+ await rows.last().getByRole('button',{name:'賞与見込みを削除'}).click();await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(4);await expect(rows).toHaveCount(1);
+ await expect(total).toHaveText('80,000円');
 });
 
 
@@ -1746,9 +1855,10 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
 test('upload hides routine extraction notices and keeps actionable warnings across selections', async ({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  const source=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
- const start=source.indexOf('function renderIssues(entry: Entry): void {'),end=source.indexOf('function render(): void {',start+1);
+ const start=source.indexOf('function hasEnteredPdfField('),end=source.indexOf('function render(): void {',start+1);
  if(start<0||end<=start)throw Error('upload review fixture boundary changed');
- const fixture=stripTypeScriptTypes(`
+ const validation=readFileSync(new URL('../src/storage/payrollValidation.ts',import.meta.url),'utf8').replace(/^export /gm,'');
+ const fixture=stripTypeScriptTypes(validation+`
  const $=id=>document.getElementById(id);
  const reviewEmpty=$('review-empty'),reviewContent=$('review-content'),readResult=$('read-result'),reviewForm=$('review-form'),employerInput=$('employer-id');
  const analysisIssues=$('analysis-issues'),analysisIssuesList=$('analysis-issues-list'),analysisIssuesCount=$('analysis-issues-count');
@@ -1764,7 +1874,7 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
  window.reviewFixture=(state={})=>{
    duplicate=Boolean(state.duplicate);
    entry=state.empty?undefined:{id:1,file:{name:'synthetic-review.pdf',size:123},pages:1,textCount:16,currentPage:1,
-     status:state.status??'ready',form:{...Object.fromEntries(Array.from(reviewForm.querySelectorAll('input[name],select[name]'),control=>[control.name,''])),job:state.job??'main',kind:state.kind??'salary',targetMonth:state.targetMonth??'2026-12'},
+     status:state.status??'ready',form:{...Object.fromEntries(Array.from(reviewForm.querySelectorAll('input[name],select[name]'),control=>[control.name,''])),job:state.job??'main',kind:state.kind??'salary',targetMonth:state.targetMonth??'2026-12',...state.form},
      parsed:state.unknown?{warnings:state.warnings??['合成未対応書式'],missingFields:[]}: {profile:state.job??'main',layout:{status:state.suspect?'suspect':'ok'},fields:{kind:state.kind??'salary'},warnings:state.warnings??[],missingFields:state.missingFields??[],sourcePage:1},
      error:'合成読取エラー'};
    renderReview();
@@ -1820,6 +1930,8 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
  await expect(result).toBeHidden();await expect(issues).toBeVisible();
  await expect(issueList).toHaveText(['想定した「対象年月」欄がPDF内に見つかりませんでした。 原本をご確認ください。']);
  await expect(page.locator('.field:has([name="targetMonth"])')).toHaveClass(/field--missing/);
+ await quiet({form:{incomeTax:'0'},missingFields:[{field:'incomeTax',label:'所得税',reason:'unreadable'}]});
+ await show({form:{incomeTax:'0'},missingFields:[{field:'incomeTax',label:'所得税',reason:'unreadable'}],warnings:['合成検算警告']});await expect(issueList).toHaveText(['合成検算警告']);
  await quiet();
  await show({empty:true});await expect(result).toBeHidden();await expect(issues).toBeHidden();
 });
@@ -1909,7 +2021,7 @@ function yearEndParallelFixtureScript(stripTypeScriptTypes){
  const graph={async read(parts,name){if(name===oldId+'.enc')yearStarted=true;return get(parts,name)??null;},async metadata(parts,name){if(name==='profile.enc'&&blockProfile)await new Promise(resolve=>{releaseProfile=resolve;});return get(parts,name)??null;},async listFolder(){return [];},async write(){throw Error('writes prohibited');}};
  const cloudVault=async()=>({yearEndAccess:async()=>({path:base,key:fixtureKey,salt,graph})});
  const decryptJson=async(_,value)=>JSON.parse(value),beginPerfOperation=()=>({measure:async(_,work)=>work(),finish(){}});
- const repo=new YearEndRepository();let selected=personId,activeYear=2026,data=null,forecastDirty=false,bonusDirty=false,otherYearNames=[],loadOtherYearNames,ready=false;
+ const repo=new YearEndRepository();let selected=personId,activeYear=2026,data=null,forecastDirty=false,bonusDirty=false,otherYearNames=[],loadOtherYearNames,ready=false;const fileQueue=[];
  const person=()=>fixtureProfile,captureOperationAuthorization=()=>()=>true,displayPerson=p=>p.displayName,currentName=$('yea-current-name'),renderYearOptions=()=>{},renderPeople=()=>{};let directoryObservedEpoch='';
  const showYearPlaceholders=()=>{yearContent.hidden=false;yearContent.dataset.loading='true';yearRetry.hidden=true;yearError.hidden=true;memoInput.value='';memoInput.disabled=true;};
  const renderYear=()=>{memoInput.value=data.memo;};const updateYearControls=()=>{memoInput.disabled=!data;uiPdf.disabled=!data;};
@@ -1947,17 +2059,19 @@ function rememberedDashboardFixtureScript(stripTypeScriptTypes){
  const beginUnlock=async()=>{throw Error('unexpected auth gate');};let vault;
  const beginPerfOperation=()=>({measure:async(_,fn)=>fn(),finish(){}});
  let fixtureKey,salt,files,reads=[];
- const graph={async read(parts,name){reads.push(name);const f=files[name];return f?{...f,etag:name==='index.enc'?(sessionStorage.getItem('fixture-root-version')??f.etag):f.etag}:null;},async write(){throw Error('writes prohibited');}};
+ let stage='fixture-initialized';
+ const graph={async read(parts,name){stage='graph-read:'+name;reads.push(name);const f=files[name];return f?{...f,etag:name==='index.enc'?(sessionStorage.getItem('fixture-root-version')??f.etag):f.etag}:null;},async write(){throw Error('writes prohibited');}};
  const payrollGraph=()=>graph,cloudVault=async()=>vault??await resumeOrPrompt();
  `+auth.slice(start,end)+'\n'+store.slice(a,b).replace(/\bexport\s+/g,'')+`
- window.homeReloadFixture={ready:false,reads,async refresh(){reads.length=0;await loadRecordSummaries({forceFresh:true});return {cached:vault.isShowingSnapshot(),reads:[...reads]};}};
+ window.homeReloadFixture={ready:false,reads,get stage(){return stage;},async refresh(){reads.length=0;await loadRecordSummaries({forceFresh:true});return {cached:vault.isShowingSnapshot(),reads:[...reads]};}};
  void(async()=>{
   let seed=JSON.parse(sessionStorage.getItem('fixture-encrypted-remote')??'null');
-  salt=seed?.salt??createSalt();fixtureKey=await deriveKey('synthetic-dashboard-fixture',salt);
+  salt=seed?.salt??createSalt();stage='derive-fixture-key';fixtureKey=await deriveKey('synthetic-dashboard-fixture',salt);
+  stage='prepare-encrypted-remote';
   if(!seed){const index={format:'payroll-index-v2',years:['2026']};const annual={format:'payroll-annual-v1',records:[],deleted:[]};
    const file=async(name,kind,value)=>{const text=await encryptJson(kind,value,fixtureKey,salt);return {id:name,etag:'fixture-v1',size:new TextEncoder().encode(text).length,text};};
    seed={salt,files:{'index.enc':await file('index.enc','index',index),'2026.enc':await file('2026.enc','year',annual)}};sessionStorage.setItem('fixture-encrypted-remote',JSON.stringify(seed));}
-  files=seed.files;await loadRecordSummaries({});window.homeReloadFixture.cached=vault.isShowingSnapshot();window.homeReloadFixture.ready=true;
+  files=seed.files;stage='load-record-summaries';await loadRecordSummaries({});window.homeReloadFixture.cached=vault.isShowingSnapshot();stage='ready';window.homeReloadFixture.ready=true;
  })().catch(error=>{window.homeReloadFixture.error=String(error);});
  })();`,{mode:'transform'});
 }
@@ -1965,13 +2079,19 @@ function rememberedDashboardFixtureScript(stripTypeScriptTypes){
 test('remembered browser key reload verifies root then reuses the matching encrypted tab cache',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:rememberedDashboardFixtureScript(stripTypeScriptTypes)}));
- const ready=()=>expect.poll(()=>page.evaluate(()=>window.homeReloadFixture?.error??window.homeReloadFixture?.ready)).toBe(true);
+ // Preserve the original 10-second readiness assertion. On a stalled reload,
+ // expose the synthetic fixture stage and read trace rather than only false.
+ const ready=phase=>expect.poll(()=>page.evaluate(()=>{
+  const fixture=window.homeReloadFixture;
+  if(fixture?.ready===true&&!fixture.error)return true;
+  return {stage:fixture?.stage??'script-not-initialized',error:fixture?.error??null,reads:fixture?.reads??[]};
+ }),{message:`remembered dashboard readiness: ${phase}`}).toBe(true);
  const result=()=>page.evaluate(()=>({cached:window.homeReloadFixture.cached,reads:window.homeReloadFixture.reads}));
- await page.goto('/index.html');await ready();expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
- await page.reload();await ready();expect(await result()).toEqual({cached:true,reads:['index.enc']});
+ await page.goto('/index.html');await ready('initial');expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
+ await page.reload();await ready('matching-root-reload');expect(await result()).toEqual({cached:true,reads:['index.enc']});
  expect(await page.evaluate(()=>window.homeReloadFixture.refresh())).toEqual({cached:false,reads:['index.enc','2026.enc']});
  await page.evaluate(()=>sessionStorage.setItem('fixture-root-version','fixture-v2'));
- await page.reload();await ready();expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
+ await page.reload();await ready('changed-root-reload');expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
 });
 
 // Phase 4: real vault/store/viewer code, authenticated synthetic ciphertext,
@@ -2225,4 +2345,372 @@ for(const mode of ['edit-generation-race','edit-final-root-race','edit-foreign-r
  if(mode==='delete-release-unknown'){expect(r.error?.message).toContain('release unknown');expect(r.deletedView).toBeNull();expect(r.diagnostics).toEqual([false]);return;}
  if(mode.endsWith('-race')){expect(r.error).not.toBeNull();expect(r.error.stage).toBeNull();expect(r.resumed).toBe(false);return;}
  expect(r.error).toBeNull();expect(r.writes).toEqual([]);
+});
+
+// Run the exact production original-management handlers against an isolated
+// synthetic repository, never an unlocked real vault or external Graph.
+test('settings original management switches scope and requires explicit per-PDF consent',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
+ const backup=source('src/backup.ts');
+ const section=(start,end)=>{const a=backup.indexOf(start),b=backup.indexOf(end,a+1);if(a<0||b<=a)throw Error('Original management fixture boundary changed');return backup.slice(a,b);};
+ const dialog=source('src/ui/operationDialog.ts').replace(/^export /gm,'');
+ const pdfHelpers=['src/pdf/safePdf.ts','src/pdf/yearEndHandoff.ts'].map(p=>source(p).replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
+ const fixture=stripTypeScriptTypes(dialog+'\n'+pdfHelpers+`
+ const $=id=>document.getElementById(id);
+ let busy=false,authorized=true,failDelete=false,failScan=false,deleted=0,personalDeleted=0,scans=0,personalScans=0,reads=0,lastResult='';
+ const captureOperationAuthorization=()=>()=>authorized,capturePdfHandoffAuthorization=captureOperationAuthorization;
+ const sizes=n=>n+' B';const selectSettingsOperation=()=>{},finishOperation=(_status,message)=>{lastResult=message??'';},noticeReason=()=>undefined;const appStatus={error:message=>{lastResult=message;}};
+ const personal={month:'2026-01',uuid:'11111111-1111-4111-8111-111111111111',size:100};
+ const target={name:'22222222-2222-4222-8222-222222222222.enc',size:200};
+ const personalOther={month:'2026-02',uuid:'44444444-4444-4444-8444-444444444444',size:110};let personalRows=[personal,personalOther];
+ const vault={async inspectDetachedOriginals(){personalScans++;if(failScan)throw Error('synthetic scan failure');return {originals:[...personalRows],scan:personalScans};},async retrieveDetachedOriginal(){reads++;return new Blob(['%PDF-1.7\\nsynthetic\\n%%EOF'],{type:'application/pdf'});},async trashDetachedOriginal(report,item,guard){await guard();if(!personalRows.includes(item)||report.scan!==personalScans||!authorized||failDelete)throw Error('wrong scope');personalRows=personalRows.filter(x=>x!==item);personalDeleted++;}};
+ const cloudVault=async()=>vault;
+ const other={name:'33333333-3333-4333-8333-333333333333.enc',size:300};
+ let originals=[target,other];
+ const yearEndRepo={async inspectDetachedOriginals(){scans++;if(failScan)throw Error('synthetic scan failure');return [{label:'合成従業員',originals:[...originals],scan:scans}];},async retrieveDetachedOriginal(){reads++;return new Blob(['%PDF-1.7\\nsynthetic\\n%%EOF'],{type:'application/pdf'});},async trashDetachedOriginal(report,item){if(!originals.includes(item)||report.scan!==scans||!authorized||failDelete)throw Error('synthetic failure');originals=originals.filter(x=>x!==item);deleted++;}};
+ `+section('const detachedCheck=','let preview:')+`
+ function updateButtons(){
+ `+section('  detachedCheck.disabled=busy;','  exportButton.disabled = !passwordPairReady').replace("  $<HTMLButtonElement>('write-lock-check').disabled=busy;",'')+`
+ }
+ `+section('async function approveSettings(','let encryptedFile = false;')+section('// 共通の原本管理UI。','// 旧DBは任意検査可能。')+`
+ document.getElementById('settings-details-panel').hidden=false;
+ updateButtons();window.detachedFixture={get deleted(){return deleted;},get personalDeleted(){return personalDeleted;},get scans(){return scans;},get reads(){return reads;},get lastResult(){return lastResult;},set failDelete(v){failDelete=v;},set failScan(v){failScan=v;},set authorized(v){authorized=v;}};
+ `,{mode:'strip'});
+ await page.context().route('**/*',route=>new URL(route.request().url()).origin==='http://127.0.0.1:4177'?route.continue():route.abort('blockedbyclient'));
+ await page.route('**/backup.js',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ await page.route('**/release-history.js',route=>route.fulfill({contentType:'application/javascript',body:''}));
+ await page.goto('/backup/index.html');
+ const list=page.locator('#detached-original-list'),status=page.locator('#detached-original-status');
+ const self=page.locator('#detached-original-check'),yearEnd=page.locator('#detached-yearend-check');
+ await self.click();await expect(list).toContainText('2026-01');await expect(status).toContainText('本人：');
+ await yearEnd.click();await expect(list).toContainText('合成従業員');await expect(list).not.toContainText('2026-01');await expect(status).toContainText('年末調整：');
+ expect(await page.evaluate(()=>window.detachedFixture.reads)).toBe(0);
+ const popupPromise=page.context().waitForEvent('page');
+ await list.getByRole('button',{name:'原本を見る'}).first().click();
+ const viewer=await popupPromise;
+ await expect(viewer.locator('#pdf-reader')).toHaveAttribute('src',/^blob:/);
+ expect(await page.evaluate(()=>window.detachedFixture.reads)).toBe(1);
+ await viewer.close();
+ const trash=list.getByRole('button',{name:'ごみ箱へ移動'}).first();
+ await trash.click();let modal=page.locator('dialog.operation-dialog[open]');
+ await expect(modal).toBeVisible();await expect(modal).toContainText('合成従業員');await expect(modal).toContainText('旧暗号世代');
+ await expect(modal.getByRole('button',{name:'ごみ箱へ移動'})).toBeEnabled();
+ await expect(modal.locator('input')).toHaveCount(0);
+ await modal.getByRole('button',{name:'キャンセル'}).click();await expect(modal).toHaveCount(0);
+ expect(await page.evaluate(()=>window.detachedFixture.deleted)).toBe(0);
+ await page.evaluate(()=>window.detachedFixture.failDelete=true);
+ await trash.click();await modal.getByRole('button',{name:'ごみ箱へ移動'}).click();
+ await expect(status).toContainText('原本整理を中断');await expect(list.locator('li')).toHaveCount(0);await expect(yearEnd).toBeEnabled();
+ await page.evaluate(()=>window.detachedFixture.failDelete=false);await yearEnd.click();await expect(list).toContainText('合成従業員');
+ await trash.click();await modal.getByRole('button',{name:'ごみ箱へ移動'}).click();
+ await expect(status).toContainText('原本 1件');await expect(list.locator('li')).toHaveCount(1);
+ expect(await page.evaluate(()=>window.detachedFixture.deleted)).toBe(1);
+ expect(await page.evaluate(()=>window.detachedFixture.lastResult)).toBe('PDF原本をごみ箱へ移動しました。');
+ // No click on the scan button: the second delete must use fresh evidence.
+ await trash.click();await modal.getByRole('button',{name:'ごみ箱へ移動'}).click();
+ await expect(status).toContainText('未参照の暗号化PDF原本はありません');
+ expect(await page.evaluate(()=>window.detachedFixture.deleted)).toBe(2);
+ await self.click();await expect(list).toContainText('2026-01');
+ // A confirmed delete with a failed refresh is partial success, not a repeat DELETE.
+ await page.evaluate(()=>window.detachedFixture.failScan=true);await trash.click();await modal.getByRole('button',{name:'ごみ箱へ移動'}).click();
+ await expect(status).toContainText('残りの一覧を更新できませんでした');await expect(list.locator('li')).toHaveCount(0);
+ expect(await page.evaluate(()=>window.detachedFixture.personalDeleted)).toBe(1);
+ await page.evaluate(()=>window.detachedFixture.failScan=false);await self.click();await expect(list).toContainText('2026-02');await expect(list).not.toContainText('2026-01');
+ await trash.click();await modal.getByRole('button',{name:'ごみ箱へ移動'}).click();await expect(status).toContainText('未参照の暗号化PDF原本はありません');
+ expect(await page.evaluate(()=>window.detachedFixture.personalDeleted)).toBe(2);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+// Exercise the actual radio handler and production forecast functions on the original DOM.
+function forecastMethodFixtureScript(stripTypeScriptTypes){
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const src=read('src/year-end-assist.ts');
+ const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('forecast fixture boundary: '+a);return src.slice(i,j);};
+ const model=read('src/yearEnd/model.ts').replace(/^export /gm,'');
+ return stripTypeScriptTypes(model+`
+ const $=id=>document.getElementById(id),methodChoices=$('yea-method'),estimateMonths=$('yea-estimate-months'),forecastError=$('yea-forecast-error');
+ const selectedMethod=()=>methodChoices.querySelector('input:checked').value;
+ const activeYear=2026,personId=randomPersonId(),stamp='2026-11-01T00:00:00Z';
+ const salary=(month,taxable)=>({id:randomDocumentId(),personId,kind:'salary',paymentDate:'2026-'+month+'-25',targetMonth:'2026-'+month,taxable,gross:taxable,transportation:0,nonTaxable:0,healthInsurance:0,pension:0,employmentInsurance:0,incomeTax:0,residentTax:0,fileName:'synthetic.pdf',pdfSize:100,fileHash:crypto.randomUUID().replaceAll('-','').padEnd(64,'0'),confirmedAt:stamp,updatedAt:stamp,source:'pdf-reviewed',revision:1});
+ const documents=[salary('09',60000),salary('10',80000),salary('11',100000)];
+ const data={...emptyYear(personId,activeYear),documents,noPaymentMonths:['2026-02'],estimates:[{month:'2026-12',amount:100000,method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-03',amount:12345,method:'manual',references:[],updatedAt:stamp},{month:'2026-04',amount:43210,method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-05',amount:100000,method:'latest',references:[documents[2].id],updatedAt:stamp}]};
+ const el=(tag,klass='',label='')=>{const node=document.createElement(tag);node.className=klass;node.textContent=label;return node;};
+ const yen=String,updateForecastSaveState=()=>{},setLocalError=()=>{},markForecastDirty=()=>{};
+ `+section('function syncForecastAmounts(','function saveForecast(')+section(" methodChoices.addEventListener('change'"," commit.addEventListener('click',saveForecast)")+`
+ $('yea-directory').hidden=true;$('yea-content').hidden=false;$('yea-forecast-accordion').open=true;
+ renderEstimateMonths();window.forecastMethodFixture={selection:forecastSelection};
+ `,{mode:'strip'});
+}
+test('year-end method switch recalculates auto estimates and preserves manual and zero amounts',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.clock.setFixedTime(new Date('2026-11-15T12:00:00+09:00'));
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:forecastMethodFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const month=m=>page.locator('input[data-override="2026-'+m+'"]');
+ await expect(month('12')).toHaveValue('100000');await expect(month('01')).toHaveValue('');await expect(month('06')).toHaveValue('');await month('01').fill('55555');
+ await page.locator('#yea-method label').filter({has:page.locator('input[value="average3"]')}).click();
+ await expect(month('12')).toHaveValue('80000');await expect(month('01')).toHaveValue('55555');await expect(month('02')).toHaveValue('0');await expect(month('03')).toHaveValue('12345');await expect(month('04')).toHaveValue('43210');await expect(month('05')).toHaveValue('100000');await expect(month('06')).toHaveValue('');
+ expect(await page.evaluate(()=>window.forecastMethodFixture.selection().manualMonths)).toEqual(['2026-01','2026-02','2026-03','2026-04','2026-05']);
+ expect(await page.evaluate(()=>window.forecastMethodFixture.selection().retainedMonths)).toEqual(['2026-03','2026-04','2026-05']);
+ await page.locator('#yea-method label').filter({has:page.locator('input[value="latest"]')}).click();await expect(month('12')).toHaveValue('100000');
+});
+
+// Real export handlers and their button-state assignments; only storage/ZIP are delayed doubles.
+function backupPasswordFixtureScript(stripTypeScriptTypes){
+ const src=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
+ const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('backup fixture boundary: '+a);return src.slice(i,j);};
+ return stripTypeScriptTypes(`
+ const $=id=>document.getElementById(id),exportButton=$('export-button'),exportPassword=$('export-password'),exportConfirm=$('export-confirm'),yearEndExport=$('ye-backup-export'),yearEndPassword=$('ye-backup-password'),yearEndConfirm=$('ye-backup-confirm'),yearEndVerify=$('ye-restore-verify'),yearEndFile=$('ye-restore-file'),yearEndRestorePassword=$('ye-restore-password'),yearEndStatus=$('ye-backup-status'),changeCurrent=$('change-current'),changeNew=$('change-new'),changeConfirm=$('change-confirm'),changeButton=$('change-passphrase-button'),changeStatus=$('change-passphrase-status');
+ let busy=false,resolveRead,rejectRead,encryptedPassword=null;const selectSettingsOperation=()=>{},info=()=>{},reportYearEnd=()=>{},finishOperation=()=>{},yearEndError=()=>{},noticeReason=()=>{},sizes=String;
+ const cloudVault=async()=>({readEmployerDirectory:async()=>[]}),employerDirectorySignature=JSON.stringify;
+ const delayed=()=>new Promise((resolve,reject)=>{resolveRead=()=>resolve([]);rejectRead=()=>reject(Error('synthetic failure'));});
+ const loadRecords=delayed,createBackup=async()=>new Blob(['synthetic']),yearEndRepo={async exportBackupSnapshot(){await delayed();return {persons:[]};}},createYearEndBackup=createBackup;
+ const encryptBackup=async(_zip,password)=>{encryptedPassword=password;return new Blob(['synthetic']);};
+ `+section('function passwordPairReady(','function updateButtons(): void {')+`
+ function updateButtons(){
+ `+section('  exportButton.disabled = !passwordPairReady','  yearEndCommit.disabled=')+section('  for(const item of [yearEndPassword,yearEndConfirm,yearEndFile,yearEndRestorePassword])','  browserKeyRegister.hidden=')+`
+ for(const item of [changeCurrent,changeNew,changeConfirm])item.disabled=busy;
+ }
+ `+section('for(const input of [exportPassword,exportConfirm,yearEndPassword','function info(message:')+`
+ `+section("exportButton.addEventListener('click'",'async function verifyRestore(')+section("yearEndExport.addEventListener('click'","yearEndVerify.addEventListener('click'")+`
+ $('settings-backup-panel').hidden=false;$('settings-auth-panel').hidden=true;updateButtons();window.backupPasswordFixture={showAuth(){$('settings-backup-panel').hidden=true;$('settings-auth-panel').hidden=false;},get waiting(){return !!resolveRead;},get password(){return encryptedPassword;},fail(){rejectRead();resolveRead=null;},succeed(){resolveRead();resolveRead=null;}};
+ `,{mode:'strip'});
+}
+test('backup password inputs lock and the validated password survives delayed reads',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/backup.js*',route=>route.fulfill({contentType:'application/javascript',body:backupPasswordFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/backup/index.html');
+ const password=page.locator('#export-password'),confirm=page.locator('#export-confirm'),button=page.locator('#export-button');
+ await expect(button).toBeDisabled();await password.fill('short');await expect(page.locator('#export-password-error')).toContainText('12文字');await expect(button).toBeDisabled();
+ await password.fill('synthetic-password');await confirm.fill('synthetic-other-password');await expect(page.locator('#export-confirm-error')).toContainText('一致しません');await expect(button).toBeDisabled();
+ await confirm.fill('synthetic-password');await expect(button).toBeEnabled();await button.click();
+ await expect(password).toBeDisabled();await expect(confirm).toBeDisabled();await expect.poll(()=>page.evaluate(()=>window.backupPasswordFixture.waiting)).toBe(true);
+ await page.evaluate(()=>window.backupPasswordFixture.fail());await expect(password).toBeEnabled();await expect(confirm).toBeEnabled();await expect(password).toHaveValue('synthetic-password');
+ await button.click();await expect.poll(()=>page.evaluate(()=>window.backupPasswordFixture.waiting)).toBe(true);
+ await page.evaluate(()=>{document.getElementById('export-password').value='synthetic-other-password';window.backupPasswordFixture.succeed();});
+ await expect.poll(()=>page.evaluate(()=>window.backupPasswordFixture.password)).toBe('synthetic-password');await expect(password).toBeEnabled();await expect(password).toHaveValue('');await expect(button).toBeDisabled();
+ const employeePassword=page.locator('#ye-backup-password'),employeeConfirm=page.locator('#ye-backup-confirm'),employeeButton=page.locator('#ye-backup-export');
+ await expect(employeeButton).toBeDisabled();await employeePassword.fill('synthetic-employee');await employeeConfirm.fill('wrong');await expect(employeeButton).toBeDisabled();await employeeConfirm.fill('synthetic-employee');await expect(employeeButton).toBeEnabled();await employeeButton.click();await expect(employeePassword).toBeDisabled();await expect.poll(()=>page.evaluate(()=>window.backupPasswordFixture.waiting)).toBe(true);await page.evaluate(()=>window.backupPasswordFixture.succeed());await expect(employeeButton).toBeDisabled();await expect(employeePassword).toBeEnabled();
+ await page.evaluate(()=>window.backupPasswordFixture.showAuth());
+ const current=page.locator('#change-current'),next=page.locator('#change-new'),again=page.locator('#change-confirm'),change=page.locator('#change-passphrase-button');
+ await expect(page.locator('#change-ack')).toHaveCount(0);await expect(change).toBeDisabled();await current.fill('synthetic-current');await next.fill('synthetic-current');await again.fill('synthetic-current');await expect(change).toBeDisabled();await expect(page.locator('#change-new-error')).toContainText('現在と異なる');await next.fill('synthetic-changed');await again.fill('synthetic-changed');await expect(change).toBeEnabled();
+});
+
+// Use the real per-entry input/change handlers, formError and rendering on the original upload DOM.
+function uploadNumberFixtureScript(stripTypeScriptTypes){
+ const src=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8'),validation=readFileSync(new URL('../src/storage/payrollValidation.ts',import.meta.url),'utf8').replace(/^export /gm,'');
+ const summaries=readFileSync(new URL('../src/ui/payrollReview.ts',import.meta.url),'utf8').split('\n').filter(line=>line.startsWith('export const PERSONAL_')).map(line=>line.replace('export ','')).join('\n');
+ const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('upload number fixture boundary: '+a);return src.slice(i,j);};
+ return stripTypeScriptTypes(summaries+'\n'+validation+`
+ const $=id=>document.getElementById(id),reviewForm=$('review-form'),reviewEmpty=$('review-empty'),reviewContent=$('review-content'),readResult=$('read-result'),employerInput=$('employer-id'),analysisIssues=$('analysis-issues'),analysisIssuesList=$('analysis-issues-list'),analysisIssuesCount=$('analysis-issues-count');
+ const FIELDS=PAYROLL_FIELDS,ceilWorkDays=normalizeWorkDays,employerDirectory=[],saving=false,employerLoading=false;
+ const row=id=>({id,file:{name:'synthetic-'+id+'.pdf',size:100},pages:1,textCount:1,status:'ready',form:{...Object.fromEntries(FIELDS.map(k=>[k,''])),job:'main',kind:'salary',targetMonth:'2026-12',paymentDate:'2026-12-25',gross:'100',net:'100'},parsed:{profile:'main',layout:{status:'matched'},warnings:[],missingFields:[]}});
+ const entries=[row(1),row(2)];let selectedId=1;
+ const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),formatBytes=String,renderEmployerSelect=()=>{},defaultEmployer=()=>{},setReviewed=()=>{},resetRetryFeedback=()=>{};
+ const listEmpty=$('file-list-empty'),progressWrap=$('progress-wrap'),progressText=$('progress-text'),progressFill=$('progress-fill'),icon=()=>document.createElement('span'),employerDisplayName=()=>'',shortFileName=name=>name,removeFile=()=>{};
+ const selectFile=id=>{selectedId=id;renderFileList();renderReview();updateSaveState();};
+ const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts'),validationMessage=$('validation-message'),reviewConfirmation=$('upload-review-confirmation'),reviewConfirm=$('upload-review-confirm'),employerLoad=$('employer-load'),clearButton=$('clear-files'),fileList=$('file-list'),uploadRecoveryRecheck=$('upload-save-recheck'),saveStatus=$('save-status'),saveFeedback=$('save-feedback'),workspace=document.querySelector('.workspace'),saveBar=document.querySelector('.save-bar');
+ const uploadSaveRecoveryChecking=false,uploadSaveRecoveryRequired=false,employerLoadFailed=false,employerRefreshRequested=false;let zeroConsentFingerprint=null;
+ let zeroMismatch=false,reviewPending=false;
+ const candidates=()=>entries,isReviewed=()=>!reviewPending,validEmployerId=()=>true,personalReviewRows=()=>[],renderReviewConfirmation=()=>{},emptyOptionalAmounts=()=>['incomeTax'],zeroCandidatesFingerprint=()=>'',zeroIntroducedWarnings=entry=>zeroMismatch&&entry.id===1?['合成検算不一致']:[],updateFilePickerState=()=>{};
+ zeroCheckbox.addEventListener('change',()=>{zeroConsentFingerprint=zeroCheckbox.checked?'':null;updateSaveState();renderFileList();});
+ `+section('function statusLabel(','/** 複数PDFを操作するため')+section('function hasEnteredPdfField(','function render(): void {')+section('reviewForm.addEventListener("input"','reviewForm.addEventListener("submit"')+section('function hasReviewIssue(','/** A missing-to-zero')+section('function updateSaveState()','uploadRecoveryRecheck.addEventListener(')+`
+ document.querySelector('.workspace').classList.remove('is-empty');renderFileList();renderReview();updateSaveState();
+ window.uploadNumberFixture={select(id){selectFile(id);},error:id=>formError(entries.find(e=>e.id===id)),value:(id,key)=>entries.find(e=>e.id===id).form[key],setIssues(){entries[0].parsed.missingFields=[{field:'incomeTax',label:'所得税',reason:'unreadable'}];entries[0].parsed.warnings=['合成検算警告'];renderReview();updateSaveState();},requiresReview:()=>hasReviewIssue(entries[0]),zeroMismatch(v){zeroMismatch=v;updateSaveState();},reviewPending(v){reviewPending=v;updateSaveState();},pdfError(v){entries[0].status=v?'error':'ready';renderReview();updateSaveState();}};
+ `,{mode:'strip'});
+}
+test('invalid optional numbers block an entire upload batch after switching PDFs',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadNumberFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/upload/index.html');
+ const tax=page.locator('[name="incomeTax"]'),save=page.locator('#save-all');
+ await expect(save).toBeEnabled();await tax.press('e');expect(await tax.evaluate(e=>[e.value,e.validity.badInput])).toEqual(['',true]);await expect(save).toBeDisabled();await expect(page.locator('#validation-message')).toContainText('所得税を確認してください。');
+ await expect(page.locator('#save-status')).toHaveText('入力内容を確認してください。');
+ await page.evaluate(()=>window.uploadNumberFixture.select(2));await expect(save).toBeDisabled();await expect(page.locator('#save-status')).toHaveText('入力内容を確認してください。');
+ await page.evaluate(()=>window.uploadNumberFixture.select(1));await expect(tax).toHaveAttribute('aria-invalid','true');await expect(save).toBeDisabled();
+ await tax.fill('0');await expect(save).toBeEnabled();await tax.fill('');await expect(save).toBeEnabled();
+ expect(await page.evaluate(()=>window.uploadNumberFixture.value(1,'incomeTax'))).toBe('');
+ await page.setViewportSize({width:320,height:600});
+ const status=page.locator('#save-status'),zero=page.locator('#zero-missing-amounts'),detail=page.locator('#validation-message');
+ const layout=()=>page.evaluate(()=>{const bar=document.querySelector('.save-bar').getBoundingClientRect(),s=document.getElementById('save-status').getBoundingClientRect(),b=document.getElementById('save-all').getBoundingClientRect();return {height:bar.height,sameRow:Math.abs((s.top+s.bottom-b.top-b.bottom)/2)<2,overflow:document.documentElement.scrollWidth>innerWidth};});
+ const before=await layout();expect(before.sameRow).toBe(true);expect(before.overflow).toBe(false);
+ await page.evaluate(()=>window.uploadNumberFixture.zeroMismatch(true));await zero.check();await expect(save).toBeDisabled();await expect(status).toHaveText('入力内容を確認してください。');await expect(detail).toContainText('合成検算不一致');await expect(page.locator('#file-list .file-status').first()).toHaveText('要確認');expect(await layout()).toEqual(before);
+ await page.evaluate(()=>window.uploadNumberFixture.select(2));await expect(detail).toBeHidden();await expect(save).toBeDisabled();await expect(status).toHaveText('入力内容を確認してください。');
+ await page.evaluate(()=>window.uploadNumberFixture.select(1));await expect(detail).toContainText('合成検算不一致');await zero.uncheck();await expect(detail).toBeHidden();await expect(save).toBeEnabled();await expect(page.locator('#file-list .file-status').first()).toHaveText('自動入力済み');expect(await layout()).toEqual(before);
+ await page.evaluate(()=>window.uploadNumberFixture.pdfError(true));await expect(status).toHaveText('PDFを確認してください。');await expect(page.locator('#read-result')).toContainText('再追加');await expect(save).toBeDisabled();await page.evaluate(()=>window.uploadNumberFixture.pdfError(false));await expect(save).toBeEnabled();
+ await page.evaluate(()=>{window.uploadNumberFixture.setIssues();window.uploadNumberFixture.reviewPending(true);});await expect(page.locator('#analysis-issues-count')).toHaveText('2件');await expect(status).toHaveText('確認事項を原本と照合してください。');await expect(save).toBeDisabled();expect(await layout()).toEqual(before);await page.evaluate(()=>window.uploadNumberFixture.reviewPending(false));
+ await tax.fill('0');await expect(page.locator('#analysis-issues-count')).toHaveText('1件');await expect(page.locator('#analysis-issues-list')).toContainText('合成検算警告');expect(await page.evaluate(()=>window.uploadNumberFixture.requiresReview())).toBe(true);
+ await tax.fill('');await expect(page.locator('#analysis-issues-count')).toHaveText('2件');await expect(tax).toHaveAttribute('inputmode','decimal');await tax.fill('-100');await expect(tax).toHaveValue('-100');
+});
+
+test('invalid optional number in the personal editor blocks saving until corrected',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/edit.js*',route=>route.fulfill({contentType:'application/javascript',body:editSaveFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/edit/index.html');
+ const tax=page.locator('[name="incomeTax"]'),gross=page.locator('[name="gross"]'),save=page.locator('#edit-save');
+ await gross.fill('200');await expect(save).toBeEnabled();await tax.press('e');expect(await tax.evaluate(e=>e.validity.badInput)).toBe(true);await expect(save).toBeDisabled();
+ await expect(page.locator('#edit-status')).toHaveText('入力内容を確認してください。');await expect(page.locator('#edit-current-review')).toHaveText('所得税を確認してください。');
+ await tax.fill('0');await expect(save).toBeEnabled();await tax.fill('');await expect(save).toBeEnabled();
+ await page.setViewportSize({width:320,height:600});
+ const status=page.locator('#edit-status');
+ const layout=()=>page.evaluate(()=>{const bar=document.querySelector('.vault-bottom').getBoundingClientRect(),s=document.getElementById('edit-status').getBoundingClientRect(),b=document.getElementById('edit-save').getBoundingClientRect();return {height:bar.height,sameRow:Math.abs((s.top+s.bottom-b.top-b.bottom)/2)<2,overflow:document.documentElement.scrollWidth>innerWidth};});
+ const before=await layout();expect(before.sameRow).toBe(true);
+ await page.evaluate(()=>window.editFixture.reviewPending(true));await expect(status).toHaveText('確認事項を原本と照合してください。');await expect(save).toBeDisabled();expect(await layout()).toEqual(before);
+ await page.evaluate(()=>window.editFixture.reviewPending(false));await expect(save).toBeEnabled();expect(await layout()).toEqual(before);
+ expect(await page.evaluate(()=>window.editFixture.writes)).toBe(0);
+});
+
+// The actual queue and year-switch handlers retain the parsed File, without another parse.
+function yearEndQueueYearFixtureScript(stripTypeScriptTypes){
+ const source=readFileSync(new URL('../src/year-end-assist.ts',import.meta.url),'utf8');
+ const model=readFileSync(new URL('../src/yearEnd/model.ts',import.meta.url),'utf8').replace(/^export /gm,'');
+ const part=(a,b)=>{const i=source.indexOf(a),j=source.indexOf(b,i+1);if(i<0||j<=i)throw Error('year queue fixture boundary: '+a);return source.slice(i,j);};
+ return stripTypeScriptTypes(model+`
+ const $=id=>document.getElementById(id),uiPdf=$('yea-pdfs'),yearSelect=$('yea-calendar-year'),uploadAccordion=$('yea-upload-accordion'),saveResult=$('yea-save-result'),progress=$('yea-upload-progress');
+ let activeYear=2026,selected=randomPersonId(),data=emptyYear(selected,2026),busy=false,fileQueue=[],draftSerial=0,activeDraft=null,activeSavedId=null,documentSaveError='',saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,memoDirty=false,loadOtherYearNames,otherYearNames=[];
+ const savedEdits=new Map(),pendingDeletions=new Map(),captureOperationAuthorization=()=>()=>true,captureDetailConsent=()=>()=>true;
+ let parses=0,approvals=0,loads=0,failLoad=false,release,firstFile=null,firstDraft=null;
+ const validYearFixture=validYear,person=()=>({yearFiles:{}}),currentYear=2026;
+ const el=(tag,cls='',label='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=label;return e;};
+ const parseAssistedPdf=async(file)=>{parses++;await new Promise(r=>{release=r;});return {kind:'bonus',paymentDate:'2025-12-25',targetMonth:'2025-12',taxable:100000};};
+ const resetSaveRecovery=()=>{},clearMemo=()=>{},resetForecastForm=()=>{},resetBonusForm=()=>{},clearDrafts=()=>{fileQueue=[];activeDraft=null;};
+ const checkDetailExit=async()=>{approvals++;return false;};
+ const loadYear=async()=>{loads++;if(failLoad)throw Error('synthetic read failure');data=emptyYear(selected,activeYear);};
+ const say=()=>{},effectiveSavedDraft=r=>r;
+ const updateDrafts=()=>{progress.textContent=fileQueue.map(q=>validateQueueItem(q)||'保存可能').join(' / ');};
+ const action=async(_label,fn)=>{busy=true;yearSelect.disabled=true;try{await fn();}catch(e){progress.textContent=e.message;}finally{busy=false;yearSelect.disabled=false; if(data)updateDrafts();}};
+ `+part('function canKeepQueuedPdfs(','const displayPerson=')+part('function renderYearOptions()','async function selectPerson(')+part('function validateQueueItem(','function requiresAmountApproval(')+part(' const queuePdfFiles=',' const drop=$<HTMLElement>')+`
+ yearSelect.addEventListener('change',()=>{void changeActiveYear();});$('yea-year-retry').onclick=()=>void action('retry',loadYear,false);
+ $('yea-directory').hidden=true;$('yea-content').hidden=false;uploadAccordion.open=true;uiPdf.disabled=false;renderYearOptions();
+ window.queueYearFixture={get parses(){return parses;},get approvals(){return approvals;},get loads(){return loads;},get year(){return activeYear;},get count(){return fileQueue.length;},get waiting(){return !!release;},finish(){const r=release;release=null;r();},remember(){firstFile=fileQueue[0].file;firstDraft=fileQueue[0].draft;},get retained(){return firstFile===fileQueue[0]?.file&&firstDraft===fileQueue[0]?.draft&&fileQueue[0]?.year===activeYear;},setMemoDirty(v){memoDirty=v;},setFail(v){failLoad=v;},get amount(){return fileQueue[0]?.draft?.taxable;}};
+ `,{mode:'strip'});
+}
+test('year-end PDF parsing preserves accordion and single payment-year queue on year change',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndQueueYearFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const accordion=page.locator('#yea-upload-accordion'),year=page.locator('#yea-calendar-year'),progress=page.locator('#yea-upload-progress');
+ await page.locator('#yea-pdfs').setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic year')});
+ await expect.poll(()=>page.evaluate(()=>window.queueYearFixture.waiting)).toBe(true);await expect(accordion).toHaveAttribute('open','');
+ await page.evaluate(()=>window.queueYearFixture.finish());await expect(progress).toContainText('対象年を2025年に変更');await expect(accordion).toHaveAttribute('open','');
+ await page.evaluate(()=>{window.queueYearFixture.remember();window.queueYearFixture.setMemoDirty(true);});
+ await year.selectOption('2025');await expect(year).toHaveValue('2026');expect(await page.evaluate(()=>window.queueYearFixture.approvals)).toBe(1);
+ await page.evaluate(()=>window.queueYearFixture.setMemoDirty(false));await year.selectOption('2025');await expect(progress).toHaveText('保存可能');
+ expect(await page.evaluate(()=>[window.queueYearFixture.parses,window.queueYearFixture.loads,window.queueYearFixture.count,window.queueYearFixture.amount,window.queueYearFixture.retained])).toEqual([1,1,1,100000,true]);
+ await expect(accordion).toHaveAttribute('open','');
+});
+
+// Run the actual year-end row renderer, selection and input handlers; no writes.
+function yearEndSavedListFixtureScript(stripTypeScriptTypes){
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const src=read('src/year-end-assist.ts');
+ const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('saved list fixture boundary: '+a);return src.slice(i,j);};
+ const shared=['src/yearEnd/model.ts','src/storage/fileNaming.ts'].map(p=>read(p).replace(/^export /gm,'')).join('\n');
+ return stripTypeScriptTypes(shared+`
+ const $=id=>document.getElementById(id),drafts=$('yea-drafts'),reviewForm=$('yea-review-form'),reviewValidation=$('yea-review-validation'),reviewConfirmation=$('yea-review-confirmation'),reviewConfirm=$('yea-review-confirm'),saveAll=$('yea-save-all'),saveRecheck=$('yea-save-recheck'),saveResult=$('yea-save-result'),zipDownload=$('yea-download-pdfs');
+ const uiPdf=$('yea-pdfs');
+ const selected=randomPersonId(),activeYear=2026,at='2026-11-01T00:00:00Z';
+ const row=(month,kind='salary')=>({id:randomDocumentId(),personId:selected,kind,paymentDate:'2026-'+month+'-25',targetMonth:'2026-'+month,taxable:100000,gross:100000,nonTaxable:0,transportation:0,healthInsurance:0,pension:0,employmentInsurance:0,incomeTax:0,residentTax:0,fileName:'2026'+month+'_'+(kind==='bonus'?'賞与':'給与')+'明細.pdf',pdfSize:100,fileHash:month.padEnd(64,'a'),confirmedAt:at,updatedAt:at,source:'pdf-reviewed',revision:1});
+ const october=row('10'),november=row('11'),queued=row('09');
+ const data={...emptyYear(selected,activeYear),documents:[october,november]};
+ let busy=false,savingDocuments=false,saveRecoveryRequired=null,documentSaveError='',activeDraft=null,activeSavedId=october.id,pendingGroupExpanded=false;
+ const savedEdits=new Map(),pendingDeletions=new Map(),otherYearNames=[];
+ let fileQueue=[{id:1,personId:selected,year:activeYear,status:'ready',hash:queued.fileHash,file:new File(['synthetic'],'queued.pdf'),draft:{...queued,warnings:[]},fieldErrors:new Set()}];
+ const el=(tag,cls='',label='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=label;return n;};
+ const formatBytes=String,amountConsent={has:()=>true,set(){}},renderReviewConfirmation=()=>{},yearEndReviewRows=()=>[],renderYearOptions=()=>{};
+ `+section('function uploadIcon(', 'let memoKey=')+section('const reviewFields=','type ReviewField=')+section('const selectedQueueItem=','function planDocumentRecovery(')+section(" $<HTMLButtonElement>('yea-discard-edit').addEventListener"," reviewConfirm.addEventListener('change'")+section(" reviewForm.addEventListener('input'"," saveRecheck.addEventListener")+`
+ $('yea-directory').hidden=true;$('yea-content').hidden=false;$('yea-upload-accordion').open=true;updateDrafts();
+ window.savedListFixture={stored:()=>data.documents.map(r=>[r.targetMonth,r.paymentDate,r.fileName]),changed:()=>savedEdits.size};
+ `,{mode:'strip'});
+}
+test('year-end saved list follows unsaved target month and payment date, and undo restores it',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndSavedListFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const names=page.locator('#yea-drafts .file-name'),target=page.locator('[data-field="targetMonth"]'),payment=page.locator('[data-field="paymentDate"]');
+ await expect(names).toHaveText(['202609_給与明細.pdf','202610_給与明細.pdf','202611_給与明細.pdf']);
+ await target.fill('2026-12');await expect(names).toHaveText(['202609_給与明細.pdf','202611_給与明細.pdf','202610_給与明細.pdf']);
+ await payment.fill('2026-12-25');await expect(names).toHaveText(['202609_給与明細.pdf','202611_給与明細.pdf','202612_給与明細.pdf']);
+ await expect(page.locator('#yea-selected-name')).toHaveText('202612_給与明細.pdf');await expect(page.locator('#yea-drafts .is-selected .file-status')).toHaveText('変更あり');
+ expect(await page.evaluate(()=>window.savedListFixture.stored()[0])).toEqual(['2026-10','2026-10-25','202610_給与明細.pdf']);
+ await page.locator('#yea-discard-edit').click();await expect(names).toHaveText(['202609_給与明細.pdf','202610_給与明細.pdf','202611_給与明細.pdf']);await expect(page.locator('#yea-selected-name')).toHaveText('202610_給与明細.pdf');
+ expect(await page.evaluate(()=>window.savedListFixture.changed())).toBe(0);
+});
+
+// Compare computed row styles across both actual renderers, in both themes.
+async function assertPdfListAppearance(page,list){
+ const selected=list.locator('.file-list__item.is-selected');
+ const other=list.locator('.file-list__item:not(.is-selected):has(> .file-list__remove)').first();
+ await expect(selected).toHaveCount(1);await expect(other).toBeVisible();
+ await expect(list.locator('.file-list__current')).toHaveCount(0);
+ await expect(list.getByText('表示中',{exact:true})).toHaveCount(0);
+ await expect(selected.locator('.file-list__select')).toHaveAttribute('aria-pressed','true');
+ await expect(other.locator('.file-list__select')).toHaveAttribute('aria-pressed','false');
+ const snapshots=[];
+ const hover=await page.evaluate(()=>matchMedia('(hover: hover) and (pointer: fine)').matches);
+ for(const theme of ['light','dark']){
+  await page.mouse.move(0,0);
+  await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
+  const name=other.locator('.file-name'),remove=other.locator('.file-list__remove'),choose=other.locator('.file-list__select');
+  const read=row=>row.evaluate(el=>{
+   const st=n=>getComputedStyle(n),select=st(el.querySelector('.file-list__select')),name=st(el.querySelector('.file-name')),remove=st(el.querySelector('.file-list__remove')),icon=st(el.querySelector('.file-list__icon .icon')),close=st(el.querySelector('.file-list__remove .icon'));
+   return {background:st(el).backgroundColor,border:st(el).borderTopColor,name:name.color,nameSize:name.fontSize,selectHeight:select.minHeight,selectPadding:select.padding,removeBackground:remove.backgroundColor,removeBorder:remove.borderTopWidth,removeColor:remove.color,removeSize:[remove.width,remove.height],iconSize:[icon.width,icon.height],iconStroke:icon.strokeWidth,closeSize:[close.width,close.height],closeStroke:close.strokeWidth};
+  });
+  await list.evaluate(async el=>{getComputedStyle(el.querySelector('.is-selected')).backgroundColor;await Promise.all(el.getAnimations({subtree:true}).filter(a=>a instanceof CSSTransition).map(a=>a.finished.catch(()=>{})));});
+  const rest=await read(other),active=await read(selected);
+  expect(rest.removeBackground).toBe('rgba(0, 0, 0, 0)');expect(rest.removeBorder).toBe('0px');
+  expect(active.background).not.toBe(rest.background);expect(active.name).toBe(rest.name);
+  if(hover){
+   await choose.hover({position:{x:15,y:15}});
+   await expect(name).toHaveCSS('color',rest.name);
+   await expect(other).not.toHaveCSS('background-color',rest.background);
+   await expect(other).not.toHaveCSS('background-color',active.background);
+   await remove.hover();
+   await expect(remove).not.toHaveCSS('color',rest.removeColor);
+   await expect(remove).toHaveCSS('color',rest.name);
+   await expect(remove).toHaveCSS('background-color',rest.removeBackground);
+   await expect(other).toHaveCSS('background-color',rest.background);
+   await expect(other).toHaveCSS('border-top-color',rest.border);
+   await expect(name).toHaveCSS('color',rest.name);
+   await selected.locator('.file-list__remove').hover();
+   await expect(selected).toHaveCSS('background-color',active.background);
+   await expect(selected.locator('.file-name')).toHaveCSS('color',active.name);
+   await page.mouse.move(0,0);
+  }
+  snapshots.push({rest,active});
+ }
+ return snapshots;
+}
+test('PDF lists share selection, icon-only remove hover and stable filename colors',async({page})=>{
+ await page.goto('/upload/index.html');
+ await (await readyUploadInput(page)).setInputFiles(['synthetic-a.pdf','synthetic-b.pdf'].map(name=>({name,mimeType:'application/pdf',buffer:syntheticOnePagePdf()})));
+ const upload=page.locator('#file-list');
+ await expect(upload.locator('.file-list__item')).toHaveCount(2);
+ await expect(page.locator('#clear-files')).toHaveText('すべて削除');
+ await expect(page.locator('#zero-approval-count')).toHaveCount(0);
+ await expect(upload.locator('.file-status--pending')).toHaveCount(0);
+ const standard=await assertPdfListAppearance(page,upload);
+ const selected=await upload.locator('.is-selected .file-name').textContent();
+ await upload.locator('.file-list__item:not(.is-selected) .file-list__remove').click();
+ await expect(upload.locator('.file-list__item')).toHaveCount(1);
+ await expect(upload.locator('.is-selected .file-name')).toHaveText(selected);
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndSavedListFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const year=page.locator('#yea-drafts');
+ await expect(year.locator('.file-list__item')).toHaveCount(3);
+ await expect(page.locator('#yea-clear-all')).toHaveText('新規をすべて削除');
+ expect(await assertPdfListAppearance(page,year)).toEqual(standard);
+ const activeName=await year.locator('.is-selected .file-name').textContent();
+ await year.locator('.file-list__item.is-saved:not(.is-selected) .file-list__remove').click();
+ await expect(year.locator('.file-list__item.is-saved')).toHaveCount(1);
+ await expect(year.locator('.is-selected .file-name')).toHaveText(activeName);
+ await page.locator('#yea-clear-all').click();
+ await expect(year.locator('.file-list__item')).toHaveCount(2);
+ await expect(year.locator('.yea-file-pending')).toHaveCount(1);
+ await expect(year.locator('.file-list__item.is-saved')).toHaveCount(1);
+ await expect(year.locator('.is-selected .file-name')).toHaveText(activeName);
+ await expect(page.locator('#yea-clear-all')).toBeHidden();
+ expect(await page.evaluate(()=>window.savedListFixture.stored().length)).toBe(2);
 });

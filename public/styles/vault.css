@@ -25,8 +25,11 @@
 .edit-home { flex:none; gap:4px; }
 .edit-page .review-panel { height:auto; max-height:none; overflow:visible; padding:22px 23px 24px; }
 .edit-page .selected-file { min-width:0; }
-.edit-page .selected-file__actions { flex-wrap:wrap; }
-.edit-page .selected-file__actions .btn--square { width:var(--control-height-small); height:var(--control-height-small); padding:0; }
+.edit-page .selected-file__name-wrap strong { white-space:normal; overflow:visible; text-overflow:clip; overflow-wrap:anywhere; }
+@media(max-width:680px) {
+  .edit-page .selected-file { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 9px; }
+  .edit-page .selected-file__actions { grid-column:2; justify-content:flex-end; flex-wrap:wrap; }
+}
 @media (max-width:860px) {
   .edit-page { padding-top:15px; }
   .edit-page > .upload-heading { margin-bottom:9px; }
@@ -35,10 +38,11 @@
 .edit-page .review-panel .form-section:first-child { margin-top: 0; }
 .edit-page .review-panel .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .vault-bottom { position: sticky; bottom: 9px; z-index: 2; margin-top: 15px; }
+.edit-page .vault-bottom { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px 20px; }
 .vault-bottom__status { min-width: 0; }
-.edit-save-actions { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.edit-save-actions { display:flex; grid-column:2; align-items:center; justify-content:flex-end; min-width:0; }
 .edit-save-actions .btn { white-space: nowrap; }
-.vault-bottom__status p { margin: 0 0 8px; font-size: 12px; color: var(--color-muted); }
+.vault-bottom__status p { margin: 0; font-size: 12px; color: var(--color-muted); }
 .vault-bottom__status .vault-check { margin: 0; font-size: 11px; }
 .edit-page .field[data-salary-only][hidden],.edit-page .field[data-bonus-only][hidden] { display: none !important; }
 @media(max-width:680px) {
@@ -46,9 +50,9 @@
   .vault-section { padding: 19px 16px; }
   .edit-page { padding-top:15px; }
   .edit-page .review-panel .form-grid { grid-template-columns: 1fr; }
-  .vault-bottom { position: static; flex-direction: column; align-items: stretch; }
-  .vault-bottom .btn { width: 100%; }
-  .edit-save-actions { width: 100%; flex-direction: column; align-items: stretch; }
+  .vault-bottom { position:static; }
+  .edit-page .vault-bottom { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px 10px; }
+  .edit-save-actions #edit-save { min-height:44px; padding:8px 12px; }
 }
 
 /* 設定: バックアップ / 認証 / 旧データ移行の3区分。 */
@@ -130,15 +134,6 @@
   .settings-page .backup-cloud-settings__input .btn { width: 100%; }
 }
 
-/* The shared selected-file card has four actions on the editor instead of one. */
-@media (max-width:680px) {
-  .edit-page .selected-file { flex-wrap:wrap; gap:7px; padding:10px; }
-  .edit-page .selected-file__name-wrap { flex-basis:calc(100% - 55px); }
-  .edit-page .selected-file__actions { flex-basis:100%; display:flex; min-width:0; gap:4px; }
-  .edit-page .selected-file__actions .btn { width:auto; min-width:0; padding-inline:7px; gap:4px; }
-  .edit-page .selected-file__actions .btn--square { width:var(--control-height-small); padding:0; }
-  .edit-page #record-diagnostic-open { margin-left:auto; }
-}
 @media (max-width:480px) {
   .vault-page, .vault-section { min-width:0; }
 }
@@ -235,7 +230,7 @@
 .settings-page .settings-remember-browser__note{color:var(--color-muted);font-size:12px;line-height:1.6}
 .settings-page .settings-remember-browser__actions{display:flex;gap:9px;flex-wrap:wrap;justify-content:flex-start}
 
-/* Personal-only orphan PDF archive: bounded list, readable on small screens. */
+/* Shared orphan PDF archive: bounded list, readable on small screens. */
 .settings-page .settings-detached-originals .settings-action-row a.btn{display:flex;align-items:center;justify-content:center;min-height:40px;text-decoration:none;text-align:center;font-size:12px}
 .settings-page .detached-original-list{list-style:none;padding:0;margin:0;display:grid;gap:8px;max-height:360px;overflow-y:auto}
 .settings-page .detached-original-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid var(--color-border);border-radius:10px;font-size:12px;overflow-wrap:anywhere}
@@ -400,9 +395,9 @@
 .notification-history__meta time{color:var(--color-muted)}
 .notification-history__list p{margin:5px 0 0;font-size:14px}
 
-/* Saved editor: one scrollable content region, separate from the save controls.
- * Short viewports (including a resized software keyboard) retain natural scrolling. */
-@media (min-height: 540px) {
+/* Desktop editor: one scrollable content region. Phones and short windows
+ * scroll the whole document, including the header. */
+@media (min-height: 540px) and (min-width:681px) {
   body.payroll-edit-viewport:has(#editor:not([hidden])) { height:100dvh; min-height:0; overflow:hidden; }
   .payroll-edit-viewport > .app-shell:has(#editor:not([hidden])) { display:flex; flex-direction:column; height:100%; min-height:0; }
   .payroll-edit-viewport .site-header { flex:none; }
@@ -413,25 +408,20 @@
   .edit-page .vault-bottom { position:static; flex:none; margin:0; }
   .edit-page .vault-bottom__status { flex:1; overflow-wrap:anywhere; }
   .edit-page .vault-bottom__status p { margin:0; }
-  .edit-page .edit-save-actions { margin-left:auto; }
 }
 @media (min-height: 620px) and (min-width: 681px) {
   .edit-page .edit-scroll { display:flex; flex-direction:column; overflow-y:auto; }
   .edit-page .review-panel { flex:1 1 auto; min-height:120px; overflow-y:auto; overscroll-behavior-y:contain; scroll-padding-block:16px; }
 }
-@media (min-height: 540px) and (max-width:680px) {
-  .edit-page .vault-bottom { gap:8px; }
-  .edit-page .edit-save-actions { display:flex; flex-direction:row; flex-wrap:wrap; gap:6px; }
-  .edit-page .edit-save-actions .btn { flex:1 1 auto; width:auto; min-width:0; white-space:normal; min-height:42px; padding:8px 10px; }
-}
 
-.edit-page .vault-bottom__status:has(> p:empty){display:none}
+/* Keep the status slot even before editing, so a normal checkbox toggle does not add a row. */
+.edit-page .vault-bottom__status { min-height:19.2px; flex:1 1 auto; min-width:0; }
+@media(min-width:681px) and (max-width:860px){.edit-page .vault-bottom{gap:6px 10px}}
 @media(max-height:539px){.edit-page .vault-bottom{position:static}.edit-page .edit-save-actions{flex-wrap:wrap}.edit-page .edit-save-actions .btn{white-space:normal}}
 .settings-recovery-details{min-width:0;font-size:13px}
 .settings-recovery-details summary{cursor:pointer;color:var(--color-primary);line-height:1.6}
 .settings-recovery-details[open] > :not(summary){margin-top:10px!important}
 
-.edit-save-actions .zero-approval__choice[hidden]{display:none}
-.edit-save-actions .zero-approval__choice{font-size:13px}
-
 #edit-status[role="alert"]{color:var(--color-danger);overflow-wrap:anywhere}
+
+.settings-page .password-error { margin: 0; color: var(--color-danger); }

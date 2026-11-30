@@ -75,11 +75,11 @@ assert.equal(next.bonusEstimates[0].amount,50000,'new bonus entry can be saved a
 await replace(next,undefined);
 assert.equal(writes,4,'salary-only/no bonus change never clears existing bonus');
 const ui=read('src/year-end-assist.ts');
-assert.match(ui, /if\(data\?\.bonusEstimates\.some\(e=>e\.month===month\)\)return \{month,remove:true\}/);
-assert.match(ui, /bonusClearedMonth\?\{month:bonusClearedMonth,remove:true\}/);
-assert.match(ui, /bonusDirty\?requestedBonusChange\(\):undefined/);
-assert.match(ui, /bonusChange&&'amount' in bonusChange/,'deletion must not invoke amount preview');
-assert.match(ui, /bonusClearedMonth=!month&&bonusLastMonth/,'clearing month retains a precise saved deletion target');
+assert.match(ui,/function requestedBonusChanges\(\)/);
+assert.match(ui,/filter\(e=>!months.has\(e.month\)\)/);
+assert.match(ui,/row.remove\(\);markBonusDirty\(\)/);
+assert.match(ui,/bonusDirty\?requestedBonusChanges\(\):undefined/);
+assert.match(ui,/for\(const change of bonusChange\?\?\[\]\)if\('amount' in change\)/);
 // Bonus-only write must not rewrite old salary estimate metadata or migrate legacy no-pay months.
 const annualPath=key([...root,'persons',id,'years'],yearId+'.enc');
 const oldAnnual=await repo.year(id,2026);
@@ -102,3 +102,16 @@ await assert.rejects(repo.replaceIncomeForecasts(id,2026,'manual',[],{},prior.es
  'stale bonus-only edit must not overwrite a concurrent change');
 console.log('PASS: bonus-only preservation of mixed salary methods, references, timestamps, and no-pay markers');
 console.log('PASS: bonus forecast removal, 0 yen, independent months, no-op, stale-tab collision, year bounds, UI intent');
+
+// Multi-row insert, correction, move and deletion are one annual write; invalid batches write nothing.
+const batchBase=await repo.year(id,2026),batchWrites=writes;
+const saveBatch=(changes)=>repo.replaceIncomeForecasts(id,2026,'manual',[],{},batchBase.estimates,batchBase.noPaymentMonths,[],batchBase.bonusEstimates,changes,false);
+await assert.rejects(saveBatch([{month:'2026-11',remove:true},{month:'2026-05',amount:1}]),/登録|確定/);
+await assert.rejects(saveBatch([{month:'2026-07',amount:1},{month:'2026-07',amount:2}]),/重複/);
+assert.equal(writes,batchWrites);
+await saveBatch([{month:'2026-11',remove:true},{month:'2026-07',amount:80000},{month:'2026-12',amount:0}]);
+const batchResult=await repo.year(id,2026);
+assert.deepEqual(JSON.parse(JSON.stringify(batchResult.bonusEstimates.map(e=>[e.month,e.amount]))),[['2026-07',80000],['2026-12',0]]);
+assert.equal(writes,batchWrites+1);assert.deepEqual(JSON.parse(JSON.stringify(batchResult.estimates)),JSON.parse(JSON.stringify(batchBase.estimates)));
+await assert.rejects(saveBatch([{month:'2026-08',amount:1}]),/別の画面/);
+console.log('PASS: multi-row atomic bonus changes, duplicate and actual payment rejection, preserved salary');

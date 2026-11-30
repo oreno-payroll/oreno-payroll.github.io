@@ -1,4 +1,7 @@
 import {applicablePayrollForm,amountOrMissing,DEDUCTION_KEYS,type PayrollForm} from '../storage/payrollValidation.ts';
+// Shared footer summaries; detailed validation stays with the form.
+export const PERSONAL_INPUT_CHECK='入力内容を確認してください。';
+export const PERSONAL_ORIGINAL_CHECK='確認事項を原本と照合してください。';
 export type ReviewRow=readonly [label:string,value:number|string];
 export function personalReviewRows(input:PayrollForm):ReviewRow[]{
  const form=applicablePayrollForm(input),gross=amountOrMissing(form.gross),net=amountOrMissing(form.net);

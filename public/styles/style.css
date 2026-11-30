@@ -326,7 +326,6 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 .accordion-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; list-style:none; cursor:pointer; }
 .accordion-summary::-webkit-details-marker { display:none; }
 .accordion-summary::marker { content:''; }
-.accordion-summary::after { content:''; flex:none; width:9px; height:9px; border-right:2px solid var(--color-muted); border-bottom:2px solid var(--color-muted); transform:rotate(-45deg); transition:transform .15s; }
+.accordion-summary::after { content:''; flex:none; width:9px; height:9px; border-right:2px solid var(--color-muted); border-bottom:2px solid var(--color-muted); transform:rotate(-45deg); }
 details[open] > .accordion-summary::after { transform:rotate(45deg); }
 .accordion-summary:focus-visible { outline:2px solid var(--color-primary); outline-offset:-3px; }
-@media(prefers-reduced-motion:reduce){.accordion-summary::after{transition:none}}

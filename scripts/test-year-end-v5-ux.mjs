@@ -15,10 +15,9 @@ assert.match(ui,/function syncForecastAmounts\(methodChanged=false\)/);
 assert.match(ui,/syncForecastAmounts\(true\)/);
 assert.doesNotMatch(ui,/check\.addEventListener\('change'/);
 assert.match(ui,/for\(const input of fields\)/);
-// 2026-11: switching method must preserve explicit edits, saved amounts, and saved zero months.
+// Explicit method switches recalculate automatic estimates but retain manual and zero amounts.
 assert.match(ui,/if\(input\.dataset\.userEdited==='true'\)continue/,'switching method must not erase edited monthly drafts');
-assert.match(ui,/if\(method==='manual'\)input\.value=oldZero\?'0':existing\?String\(existing\.amount\):methodChanged\?'':input\.value/,'manual mode retains saved values');
-assert.match(ui,/else if\(calculated\.has\(month\)\)input\.value=oldZero\?'0':existing\?String\(existing\.amount\):String\(calculated\.get\(month\)!\)/,'auto mode retains saved values and zero');
+assert.match(ui,/isManualSalaryEstimate\(data,existing\)/);
 // Exercise the actual sync function in an isolated fake DOM. Synthetic numbers only,
 // without accessing a Microsoft account or storing any payroll information.
 const switchStart=ui.indexOf('function syncForecastAmounts(methodChanged=false){');
@@ -32,8 +31,11 @@ const savedZero=monthInput('2026-12','',false);
 const pending=monthInput('2026-09','',false);
 const controls=[editDraft,savedAmount,savedZero,pending];
 let selectedMode='manual';let redrawCount=0;
+const manualSaved=monthInput('2026-08','',false);controls.push(manualSaved);
+const model=await import('../src/yearEnd/model.ts');
 const forecastSandbox={
- data:{estimates:[{month:'2026-11',amount:250000}],noPaymentMonths:['2026-12']},
+ isManualSalaryEstimate:model.isManualSalaryEstimate,isAutomaticSalaryMonth:m=>model.isAutomaticSalaryMonth(m,new Date(2026,8,1)),
+ data:{documents:[{id:'reference',kind:'salary',taxable:250000}],estimates:[{month:'2026-11',amount:250000,method:'latest',references:['reference']},{month:'2026-08',amount:12345,method:'manual',references:[]}],noPaymentMonths:['2026-12']},
  selectedMethod:()=>selectedMode,
  estimateMonths:{querySelectorAll:()=>controls},
  forecastPreview:()=>({estimated:[{month:'2026-09',amount:111111},{month:'2026-10',amount:222222},{month:'2026-11',amount:333333},{month:'2026-12',amount:444444}]}),
@@ -48,10 +50,14 @@ assert.equal(savedZero.value,'0','manual switch keeps a saved zero month');
 assert.equal(pending.value,'','unfilled manual month remains blank');
 selectedMode='latest';forecastSandbox.runForecastSync(true);
 assert.equal(editDraft.value,'777777','auto switch keeps an explicitly typed draft');
-assert.equal(savedAmount.value,'250000','auto switch does not replace a saved amount');
+assert.equal(savedAmount.value,'333333','auto switch recalculates a saved automatic amount');
+assert.equal(manualSaved.value,'12345','saved manual amount survives auto switch');
 assert.equal(savedZero.value,'0','auto switch keeps a saved zero month');
 assert.equal(pending.value,'111111','auto switch fills only unsaved, untouched months');
 assert.equal(redrawCount,2,'both mode switches update the forecast preview');
+forecastSandbox.runForecastSync(false);assert.equal(savedAmount.value,'250000','initial render keeps saved automatic amount');
+assert.equal(model.isManualSalaryEstimate(forecastSandbox.data,{method:'latest',amount:250001,references:['reference']}),true,'legacy differing amount is preserved');
+assert.equal(model.isManualSalaryEstimate(forecastSandbox.data,{method:'latest',amount:0,references:['reference']}),true,'saved zero is preserved');
 assert.doesNotMatch(html,/id="yea-method-help"/);
 assert.match(ui,/\$<HTMLButtonElement>\('yea-discard-edit'\)\.hidden=!changed/);
 const save=ui.slice(ui.indexOf('async function saveAllDocuments()'),ui.indexOf('function bind()'));

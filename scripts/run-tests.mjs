@@ -111,6 +111,7 @@ const tests = [
   'scripts/test-readonly-diagnostics.mjs',
   'scripts/test-graph-read-retry.mjs',
   'scripts/test-detached-originals.mjs',
+  'scripts/test-year-end-detached-originals.mjs',
   'scripts/test-folder-metadata-minimal.mjs',
   'scripts/test-backup-layout.mjs',
   'scripts/test-cleanup-guard.mjs',

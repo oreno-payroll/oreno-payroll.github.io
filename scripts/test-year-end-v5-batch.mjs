@@ -81,6 +81,8 @@ assert.equal(annualWrites,before+1,'salary and bonus forecast must share one ann
 const after=await repo.year(id,2026);
 assert.equal(JSON.stringify(savedForecast),JSON.stringify(after),'returned forecast matches the verified persisted year');
 assert.equal(after.estimates.find(x=>x.month==='2026-12')?.amount,0);
+assert.equal(after.estimates.find(x=>x.month==='2026-12')?.method,'manual');
+assert.equal(after.estimates.find(x=>x.month==='2026-12')?.references.length,0);
 assert.equal(after.bonusEstimates.find(x=>x.month==='2026-09')?.amount,80000);
 assert.deepEqual(JSON.parse(JSON.stringify(after.noPaymentMonths)),[]);
 await assert.rejects(repo.replaceIncomeForecasts(id,2026,'manual',[],{},current.estimates,current.noPaymentMonths,
@@ -137,3 +139,26 @@ console.log('PASS: verified original reuse, corrupt orphan refusal, release reco
  assert.deepEqual([...reads.values()],[2,2,2],'read again only for bounded encryption, no all-file buffer cache');
 }
 console.log('PASS PRA-03: 27 MB synthetic input in bounded groups, one annual commit, two reads per immutable Blob');
+
+// Explicit nonzero override in an automatic method keeps its provenance on reload.
+{
+ const old=await repo.year(id,2026),months=['2026-09','2026-12'],overrides={'2026-09':250000,'2026-12':123456};
+ const proposal=await repo.preview(id,2026,'latest',months,overrides);
+ await repo.replaceIncomeForecasts(id,2026,'latest',months,overrides,old.estimates,old.noPaymentMonths,proposal.references,old.bonusEstimates,undefined,true,['2026-12']);
+ const restored=await repo.year(id,2026),automatic=restored.estimates.find(e=>e.month==='2026-09'),manual=restored.estimates.find(e=>e.month==='2026-12');
+ assert.equal(automatic.method,'latest');assert.ok(automatic.references.length);
+ assert.equal(manual.amount,123456);assert.equal(manual.method,'manual');assert.equal(manual.references.length,0);
+ console.log('PASS: explicit nonzero override persists as manual alongside automatic estimates');
+}
+
+// Editor mode preserves an exact stored past record during a mixed manual/automatic save.
+{
+ const old=await repo.year(id,2026);const retained=old.estimates.find(e=>e.month==='2026-09');
+ const months=['2026-08','2026-09','2026-12'],overrides={'2026-08':123,'2026-09':retained.amount,'2026-12':456};
+ const {editorForecastPreview}=await import('../src/yearEnd/model.ts');
+ const proposal=editorForecastPreview(old,'latest',months,overrides,['2026-08','2026-09','2026-12'],['2026-09']);
+ const restored=await repo.replaceIncomeForecasts(id,2026,'latest',months,overrides,old.estimates,old.noPaymentMonths,proposal.references,old.bonusEstimates,undefined,true,['2026-08','2026-09','2026-12'],['2026-09']);
+ assert.deepEqual(JSON.parse(JSON.stringify(restored.estimates.find(e=>e.month==='2026-09'))),JSON.parse(JSON.stringify(retained)));
+ assert.equal(restored.estimates.find(e=>e.month==='2026-08').method,'manual');
+ console.log('PASS: historical estimate preserved without changing method, references or timestamp');
+}

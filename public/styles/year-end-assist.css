@@ -94,11 +94,6 @@
  .yea-upload-left .file-panel__foot{flex:none}
 }
 .yea-upload-left .file-list{overflow-y:auto}
-.yea-upload-left .file-list__item{min-width:0}
-.yea-upload-left .file-list__select{min-width:0}
-.yea-upload-left .file-list__text{min-width:0;flex:1}
-.yea-upload-left .file-name{display:block;max-width:100%;min-width:0}
-.yea-upload-left .file-list__remove{background:transparent;border:0;cursor:pointer}
 .yea-upload-left .file-panel__foot{min-height:43px}
 .yea-upload-left .zone-content[aria-disabled="true"]{opacity:.55;cursor:default}
 .yea-upload-left .zone-content svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
@@ -110,7 +105,6 @@
 .yea-upload-workspace .read-result{white-space:pre-line;margin-bottom:12px}
 .yea-upload-workspace .validation-message{margin:15px 0 0}
 .yea-review-edit-actions{display:flex;align-items:center;gap:10px;margin:0 0 14px;flex-wrap:wrap}
-.yea-upload-workspace .selected-file__actions .btn .icon{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .yea-upload-savebar{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:16px}
 .yea-upload-savebar > .yea-upload-status{margin-right:auto;min-width:0;flex:1}
 .yea-upload-savebar #yea-upload-progress{font-size:12px;color:var(--color-muted);line-height:1.5}
@@ -127,17 +121,15 @@
 }
 @media(max-width:390px){.yea-upload-workspace .form-grid--two{grid-template-columns:minmax(0,1fr)}}
 
-/* Saved and unsaved PDF rows share the same safe remove affordance. */
-.yea-upload-left .file-list__icon .icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .yea-month__head{display:flex;align-items:center;gap:7px;min-height:20px}
 .yea-month__head strong{font-size:13px}
 .yea-month__amount{display:block;font-size:14px!important;font-weight:800;color:var(--color-text);font-variant-numeric:tabular-nums}
 .yea-month[data-state=actual] .yea-month__amount{color:#7b8493}
-.yea-bonus-fields{display:grid;grid-template-columns:minmax(0,155px) minmax(0,210px);gap:12px;align-items:end;max-width:385px;margin:0}
+.yea-bonus-fields{display:grid;grid-template-columns:minmax(0,125px) minmax(0,210px) auto;gap:12px;align-items:end;max-width:420px;margin:0}
 .yea-bonus-fields label{min-width:0;display:grid;gap:6px}
 .yea-bonus-fields input{width:100%;min-width:0}
 @media(max-width:640px){.yea-upload-summary{padding:13px 14px}.yea-upload-body{padding:12px}.yea-upload-left .upload-zone-card{padding:14px}}
-@media(max-width:420px){.yea-bonus-fields{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:8px;max-width:100%}}
+@media(max-width:420px){.yea-bonus-fields{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) auto;gap:8px;max-width:100%}}
 
 @media(max-width:760px){.yea-forecast-toolbar{grid-template-columns:minmax(0,1fr)}.yea-estimate-actions{padding:0}.yea-method-options{gap:7px}}
 @media(max-width:540px){.yea-method-options{grid-template-columns:minmax(0,1fr)}.yea-forecast-actions{align-items:stretch;flex-direction:column}.yea-forecast-actions .btn{width:100%}}
@@ -189,7 +181,7 @@
 .yea-pending-group{list-style:none;border-top:1px solid var(--color-border);min-width:0}
 .yea-pending-group__header{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 12px}
 .yea-pending-group__toggle{appearance:none;background:none;border:0;cursor:pointer;min-width:0;flex:1;text-align:left;color:var(--color-muted);font-size:12px;font-weight:700;padding:5px 0}
-.yea-pending-group__toggle::before{content:'▸';display:inline-block;margin-right:7px;transition:transform .15s ease}
+.yea-pending-group__toggle::before{content:'▸';display:inline-block;margin-right:7px}
 .yea-pending-group__toggle[aria-expanded='true']::before{transform:rotate(90deg)}
 .yea-pending-group .yea-undo-all{font-size:11px;min-height:28px;padding:4px 7px;white-space:nowrap;flex:none}
 .yea-pending-group__items{list-style:none;padding:0;margin:0;min-width:0}
@@ -214,7 +206,7 @@
 
 /* Invalid monthly forecasts must be visible before Save, including mobile. */
 .yea-month .yea-month__error:not([hidden]){display:block;font-size:11px;line-height:1.35;color:var(--color-danger,#b42318);overflow-wrap:anywhere}
-.yea-month input[aria-invalid="true"],.yea-forecast-bonus input[aria-invalid="true"]{border-color:var(--color-danger,#b42318);outline-color:var(--color-danger,#b42318)}
+.yea-month input[aria-invalid="true"],.yea-forecast-bonus input[aria-invalid="true"],.yea-forecast-bonus select[aria-invalid="true"]{border-color:var(--color-danger,#b42318);outline-color:var(--color-danger,#b42318)}
 
 .yea-directory-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:12px}
 
@@ -232,3 +224,8 @@
 .yea-upload-savebar .yea-upload-status:has(> [hidden]){display:none}
 .yea-upload-savebar .yea-save-recovery{width:100%;min-width:0;margin-top:0;overflow-wrap:anywhere}
 .yea-upload-savebar #yea-upload-progress[role="alert"],#yea-save-recovery-status[role="alert"]{color:var(--color-danger)}
+
+.yea-bonus-heading,.yea-bonus-total{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#yea-bonus-rows{display:grid;gap:10px}
+.yea-bonus-fields select{min-width:0;width:100%}
+.yea-bonus-fields button{padding:8px;align-self:end}

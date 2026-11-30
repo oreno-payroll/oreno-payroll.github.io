@@ -18,10 +18,10 @@ assert.doesNotMatch(ui, /が完了しました。/);
 assert.match(read('public/styles/style.css'), /\.app-status\[data-state=\"loading\"\]::before/);
 assert.match(html, /class="app-status yea-status"/);
 
-// The original button uses the same upload-page button class, icon and label.
-const originalButton=/<button[^>]*class="btn btn--soft btn--small"[^>]*id="yea-open-draft-pdf"[^>]*><svg[^>]*><use href="#icon-external"><\/use><\/svg>原本を見る<\/button>/;
+// The original button uses the same upload-page icon-only button class, icon and accessible label.
+const originalButton=/<button[^>]*class="btn btn--soft btn--small btn--square"[^>]*id="yea-open-draft-pdf"[^>]*><svg[^>]*><use href="#icon-external"><\/use><\/svg><\/button>/;
 assert.match(html, originalButton);
-assert.match(normal, /id="open-pdf"[^>]*><svg[^>]*><use href="#icon-external"><\/use><\/svg>原本を見る<\/button>/);
+assert.match(normal, /id="open-pdf"[^>]*aria-label="原本を見る"[^>]*><svg[^>]*><use href="#icon-external"><\/use><\/svg><\/button>/);
 assert.doesNotMatch(html, /yea-replace|yea-copy|yea-copy-raw/);
 assert.doesNotMatch(ui, /await repo\.deleteDocument\(id,year,r\.id\)/);
 assert.match(ui, /pendingDeletions\.set\(r\.id,r\.revision\)/);

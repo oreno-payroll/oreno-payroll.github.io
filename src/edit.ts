@@ -1,6 +1,6 @@
 import {recordNotification,noticeReason,type NoticeReason} from './ui/notificationHistory';
 import {openRecordDiagnostic} from './ui/recordDiagnostic';
-import {personalReviewRows,renderReviewConfirmation,editedReviewRecord} from './ui/payrollReview';
+import {personalReviewRows,renderReviewConfirmation,editedReviewRecord,PERSONAL_INPUT_CHECK,PERSONAL_ORIGINAL_CHECK} from './ui/payrollReview';
 import {confirmOperation,showOperationMessage} from './ui/operationDialog';
 import {rememberNavigationNotice} from './ui/navigationNotice';
 import {authEpoch,sharedNavigationEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
@@ -19,7 +19,7 @@ import {GraphError,type PayrollWriteState} from './cloud/graph';
 import {MicrosoftSignInRequiredError} from './cloud/msalPolicy';
 import {InterruptedRotationError} from './cloud/vault';
 import {renderEmployerSelect,employerAssignmentAllowed,employerDisplayName} from './ui/employerSelection';
-import { validatePayrollForm, normalizeWorkDays, applicablePayrollForm } from './storage/payrollValidation';
+import { validatePayrollForm, normalizeWorkDays, applicablePayrollForm, badPayrollNumberInputs, invalidPayrollValue } from './storage/payrollValidation';
 import { storedPdfName } from './storage/fileNaming';
 import { showInlineError, clearInlineError } from './ui/feedback';
 import {PayrollPartialSuccessError} from './storage/operationError';
@@ -191,12 +191,13 @@ function updateUI(): void {
   zeroCheckbox.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload||zeroCount===0;
   const values = effectiveValues();
   const { errors, warnings } = validatePayrollForm(values);
+  errors.unshift(...badPayrollNumberInputs(form).map(input=>invalidPayrollValue(input.name)));
   const selected=employerInput.value||undefined;
   if(employerRoleSelectionRequired||!validEmployerId(selected)||!employerAssignmentAllowed(employerDirectory,values.job,selected,record))errors.unshift('勤務区分に対応する勤務先（または未設定）を選び直してください。');
   const changed = hasUnsavedChanges();
   form.inert=saving||deletionConfirming||deletionNeedsReload;
   renderReviewConfirmation(reviewConfirmation,confirmDiff,{required:changed&&warnings.length>0,approved:hasApproval(),disabled:saving||errors.length>0,warnings,rows:personalReviewRows(values)});
-  currentReview.textContent=errors.length?'現在の入力内容にエラーがあります。':warnings.length?`現在の検算警告：${warnings.length}件${changed?'（保存前の入力内容）':'（保存済みの入力内容）'}`:'検算警告なし（未入力項目を除く）';
+  currentReview.textContent=errors.length?errors[0]:warnings.length?`現在の検算警告：${warnings.length}件${changed?'（保存前の入力内容）':'（保存済みの入力内容）'}`:'検算警告なし（未入力項目を除く）';
   // Show the same calculated rows for saved warnings, without asking for a new approval until edited.
   if(!changed&&warnings.length){
     renderReviewConfirmation(reviewConfirmation,confirmDiff,{required:true,approved:false,disabled:true,warnings,rows:personalReviewRows(values)});
@@ -205,14 +206,15 @@ function updateUI(): void {
   confirmDiff.closest('label')!.hidden=!changed;
   status.setAttribute('role','status');
   status.toggleAttribute('data-routine',!errors.length&&!(changed&&warnings.length&&!hasApproval()));
-  status.textContent = errors[0] ?? (changed&&warnings.length&&!hasApproval() ? '確認事項を原本と照合してください。' : changed
+  status.setAttribute('data-compact','');
+  status.textContent = errors.length ? PERSONAL_INPUT_CHECK : (changed&&warnings.length&&!hasApproval() ? PERSONAL_ORIGINAL_CHECK : changed
     ? '未保存の変更があります。'
     : '');
   saveButton.disabled = saving || deletionConfirming || employerRefreshing || !changed || errors.length > 0 || Boolean(warnings.length && !hasApproval());
   employerInput.disabled=saving||employerRefreshing||deletionNeedsReload;
   if(deletionNeedsReload){
     reviewConfirmation.hidden=true;currentReview.hidden=true;
-    status.removeAttribute('data-routine');
+    status.removeAttribute('data-routine');status.removeAttribute('data-compact');
     status.textContent='最新データを確認するため画面を開き直してください。';
     saveButton.disabled=true;
   }
@@ -223,12 +225,12 @@ function updateUI(): void {
   originalLink.inert=!ready;downloadLink.inert=!ready;employerManage.inert=!ready;employerRefresh.disabled=!ready||employerRefreshing;
   if(ready){originalLink.href=`../view/index.html#id=${encodeURIComponent(String(record.id))}`;downloadLink.href='#';}
   else {originalLink.removeAttribute('href');downloadLink.removeAttribute('href');saveButton.disabled=true;deleteButton.disabled=true;diagnosticButton.disabled=true;
-   status.removeAttribute('data-routine');
+   status.removeAttribute('data-routine');status.removeAttribute('data-compact');
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';
   }
   if(saveNeedsReload)saveButton.disabled=true;
   if(ready&&!saving&&!deletionNeedsReload&&saveFailure&&(saveNeedsReload||(!errors.length&&!(changed&&warnings.length&&!hasApproval())))){
-    status.removeAttribute('data-routine');status.setAttribute('role','alert');status.textContent=saveFailure;
+    status.removeAttribute('data-routine');status.removeAttribute('data-compact');status.setAttribute('role','alert');status.textContent=saveFailure;
   }
   recheckButton.hidden=verification!=='failed'&&verification!=='preview';
   recheckButton.disabled=saving||pdfDownloading||deletionConfirming||employerRefreshing;
@@ -264,7 +266,7 @@ form.addEventListener('input', event => {
 form.addEventListener('change', event => {
   clearRetryableSaveFailure();draftTouched=true;
   const el = event.target;
-  if (el instanceof HTMLInputElement && el.name === 'workDays') {
+  if (el instanceof HTMLInputElement && el.name === 'workDays' && !el.validity.badInput) {
     const next=normalizeWorkDays(el.value);if(next!==el.value)reviewApproval=null;el.value=next;
   }
   clearInlineError(errorView);
@@ -280,6 +282,7 @@ saveButton.addEventListener('click', async () => {
   const formValues = applicablePayrollForm(effectiveValues());
   if(employerRoleSelectionRequired||!validEmployerId(employerId)||!employerAssignmentAllowed(employerDirectory,formValues.job,employerId,record)){updateUI();return;}
   const checked = validatePayrollForm(formValues);
+  if(badPayrollNumberInputs(form).length){updateUI();return;}
   if (checked.errors.length) { updateUI(); return; }
   if (checked.warnings.length && !hasApproval()) return;
   const operationEpoch=authEpoch(),authorized=captureOperationAuthorization();
@@ -417,7 +420,7 @@ async function confirmRecordDeletion():Promise<void>{
   }
 }
 window.addEventListener('beforeunload', event => {
-  if (leavingAfterSave || (!hasUnsavedChanges()&&!saving)) return;
+  if (leavingAfterSave || (!hasUnsavedChanges()&&!saving&&!badPayrollNumberInputs(form).length)) return;
   event.preventDefault();
   event.returnValue = '';
 });

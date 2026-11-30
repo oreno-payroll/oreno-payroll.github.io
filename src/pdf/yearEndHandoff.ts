@@ -41,11 +41,11 @@ export function openYearEndPdf(id:string,load:()=>Promise<HandoffPdf>):void{
 
 export function receiveYearEndPdf(id:string,ticket:string):Promise<HandoffPdf>{
  if(!UUID.test(id)||!UUID.test(ticket)||typeof BroadcastChannel==='undefined')
-  throw new Error('PDF閲覧チケットが不正です。年末調整画面から開き直してください。');
+  throw new Error('PDF閲覧チケットが不正です。元の画面から開き直してください。');
  const channel=new BroadcastChannel(PREFIX+ticket);
  return new Promise((resolve,reject)=>{
   const close=()=>{clearTimeout(timer);channel.close();};
-  const timer=setTimeout(()=>{close();reject(new Error('元のタブと通信できませんでした。年末調整画面から開き直してください。'));},120_000);
+  const timer=setTimeout(()=>{close();reject(new Error('元のタブと通信できませんでした。元の画面から開き直してください。'));},120_000);
   channel.onmessage=event=>{
    const message=event.data as Partial<Message>;
    if(message?.ticket!==ticket||message.id!==id)return;

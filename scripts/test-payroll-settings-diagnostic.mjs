@@ -73,22 +73,22 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
   open('backup');open('notifications');open('backup');await new Promise(setImmediate);
   assert.equal(connectionReads,initial==='auth'?1:0);assert.equal(keyReads,initial==='auth'?1:0);
  }
- assert.match(backup,/exportButton\.disabled = busy;/);
- assert.match(backup,/restoreButton\.disabled = busy \|\| !preview \|\| !ack\.checked;/);
+ assert.match(backup,/exportButton\.disabled = !passwordPairReady\(exportPassword,exportConfirm\)\|\|busy;/);
+ assert.match(backup,/restoreButton\.disabled = busy \|\| !preview;/);
  assert.doesNotMatch(backup,/loadRecordSummaries|refreshCount|loadedDb|prepareBackupView|loadBackupCount/);
  const exports=stripTypeScriptTypes(segment("exportButton.addEventListener('click'",'async function verifyRestore(')+
  segment("yearEndExport.addEventListener('click'","yearEndVerify.addEventListener('click'"),{mode:'strip'});
  for(const kind of ['personal','employee']){
-  let personalReads=0,employeeReads=0,downloads=0,vaultReads=0,failed=false;
+  let personalReads=0,employeeReads=0,downloads=0,vaultReads=0,failed=false,encryptedPassword;
   let personalClick,employeeClick;
-  const ctx={busy:false,exportPassword:{value:''},exportConfirm:{value:''},yearEndPassword:{value:''},yearEndConfirm:{value:''},
+  const ctx={busy:false,exportPassword:{value:''},exportConfirm:{value:''},yearEndPassword:{value:''},yearEndConfirm:{value:''},yearEndStatus:{},
    exportButton:{addEventListener(_e,fn){personalClick=fn;}},yearEndExport:{addEventListener(_e,fn){employeeClick=fn;}},
    selectSettingsOperation(){},updateButtons(){},info(){},reportYearEnd(){},finishOperation(){},yearEndError(){},noticeReason(){},
    performance:{now:()=>0},setInterval:()=>1,clearInterval(){},setTimeout(){},sizes:String,
    cloudVault:async()=>{vaultReads++;if(failed)throw Error('synthetic unavailable');return {readEmployerDirectory:async()=>[]};},employerDirectorySignature:JSON.stringify,
-   loadRecords:async()=>{personalReads++;return [];},createBackup:async()=>({}),
-   yearEndRepo:{async exportBackupSnapshot(){employeeReads++;if(failed)throw Error('synthetic unavailable');return {persons:[]};}},createYearEndBackup:async()=>({}),
-   encryptBackup:async()=>({size:1}),URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){}},
+   loadRecords:async()=>{personalReads++;ctx.exportPassword.value='changed-after-start';return [];},createBackup:async()=>({}),
+   yearEndRepo:{async exportBackupSnapshot(){employeeReads++;if(failed)throw Error('synthetic unavailable');ctx.yearEndPassword.value='changed-after-start';return {persons:[]};}},createYearEndBackup:async()=>({}),
+   encryptBackup:async(_zip,password)=>{encryptedPassword=password;return {size:1};},URL:{createObjectURL:()=> 'blob:synthetic',revokeObjectURL(){}},
    document:{createElement:()=>({click(){downloads++;},remove(){}}),body:{append(){}}}};
   runInNewContext(exports,ctx);
   const click=kind==='personal'?personalClick:employeeClick;
@@ -97,7 +97,7 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
   await invoke();assert.equal(vaultReads+personalReads+employeeReads+downloads,0);
   pw.value='synthetic-password';confirm.value='not-matching';await invoke();assert.equal(vaultReads+personalReads+employeeReads+downloads,0);
   confirm.value=pw.value;failed=true;await invoke();assert.equal(ctx.busy,false);assert.equal(downloads,0);
-  failed=false;await invoke();assert.equal(ctx.busy,false);assert.equal(downloads,1);
+  failed=false;await invoke();assert.equal(ctx.busy,false);assert.equal(downloads,1);assert.equal(encryptedPassword,'synthetic-password','validated password is retained across asynchronous reads');
   assert.equal(personalReads,kind==='personal'?1:0);assert.equal(employeeReads,kind==='employee'?2:0);
   assert.equal(vaultReads,kind==='personal'?2:0);
  }

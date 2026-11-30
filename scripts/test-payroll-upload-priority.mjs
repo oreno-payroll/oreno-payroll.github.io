@@ -16,9 +16,9 @@ const recovery=src.slice(src.indexOf("uploadRecoveryRecheck.addEventListener('cl
 const code=stripTypeScriptTypes(recovery+src.slice(begin,end),{mode:'transform'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const tick=()=>new Promise(r=>setTimeout(r,10));
-function fixture(mode,count=1){
+function fixture(mode,count=1,mobile=false){
  const events=[],ready=deferred();let calls=0,reads=0,redirects=0,stops=0,syncs=0,reconciles=0;
- const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;}};};
+ const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;},scrollIntoView(){this.scrolled=true;}};};
  const entries=Array.from({length:count},(_,i)=>({id:String(i),file:new Blob(['%PDF-1.7 synthetic']),hash:'a'.repeat(64),status:'ready',employerId:'fixture',form:{job:'fixture',kind:'salary',paymentDate:'2026-11-25',workDays:1},pages:1}));
  const forms=entries.map(e=>e.form);
  const ctx={noticeReason,Error,Date,Uint8Array,Blob,MAX_FILE_BYTES:25*1024*1024,setTimeout,clearTimeout,requestAnimationFrame:f=>setTimeout(()=>{events.push('paint');f();},0),saving:false,uploadSaveRecoveryRequired:false,uploadSaveRecoveryChecking:false,uploadSaveAttempt:[],uploadLockState:undefined,recoverAcrossMonths:false,leavingAfterSave:false,entries,employerDirectory:undefined,employerLoadFailed:false,employerRefreshRequested:false,employerObservedEpoch:"fixture-epoch",sharedNavigationEpoch:()=>"fixture-epoch",
@@ -28,7 +28,7 @@ function fixture(mode,count=1){
   refreshEmployerChoices:async()=>{reads++;events.push('directory');await ready.promise;return true;},
   cloudVault:async()=>({reconcileUploadLock:async()=>{reconciles++;events.push('reconcile');if(mode==='finance-unknown')throw Error('unsettled write');}}),uploadRecoveryAttempt:e=>e,recordSignature:()=>'',inspectUploadRecovery:async()=>({saved:1,attempted:1,detached:mode==='finance-detached'?1:0}),requireSafeUploadRecovery:()=>{},uploadRecoveryMessage:()=> 'confirmed',notice:()=>{},
   formError:()=>false,validEmployerId:()=>true,hasReviewIssue:()=>false,isReviewed:()=>true,verifyPdfBytes:()=>{},zeroIntroducedWarnings:()=>[],ceilWorkDays:v=>v,prepareOptionalZeros:form=>({form}),storedPdfName:()=> 'synthetic.pdf',createPayrollSemantics:()=>({}),
-  saveRecordsSkippingDuplicates:async(records,progress,state,_authorized,recover)=>{assert.equal(recover,ctx.recoverAcrossMonths);calls++;assert.equal(records.length,count);if(mode==='prewrite')throw Error('preflight failure');if(mode==='partial'||mode==='uncertain'||mode==='completed'||mode==='finance'||mode==='finance-unknown'||mode==='finance-detached'){state.attempted=true;state.uncertain=mode==='uncertain'||mode==='finance-unknown';state.completed=mode==='completed';state.payrollSaved=mode==='finance'||mode==='finance-unknown'||mode==='finance-detached';state.lock='held';throw Error('save failure');}return {saved:count,skipped:[]};},duplicated:()=>new Map(),describeUploadDuplicates:()=>[],updateSaveClock:()=>{},stopSaveClock:()=>{stops++;},appStatus:{clear(){}},recordNotification:()=>{},rememberNavigationNotice:()=>{},window:{location:{assign:()=>{redirects++;},reload:()=>{throw Error('reload forbidden');}}}};
+  saveRecordsSkippingDuplicates:async(records,progress,state,_authorized,recover)=>{assert.equal(recover,ctx.recoverAcrossMonths);calls++;assert.equal(records.length,count);if(mode==='prewrite')throw Error('preflight failure');if(mode==='partial'||mode==='uncertain'||mode==='completed'||mode==='finance'||mode==='finance-unknown'||mode==='finance-detached'){state.attempted=true;state.uncertain=mode==='uncertain'||mode==='finance-unknown';state.completed=mode==='completed';state.payrollSaved=mode==='finance'||mode==='finance-unknown'||mode==='finance-detached';state.lock='held';throw Error('save failure');}return {saved:count,skipped:[]};},duplicated:()=>new Map(),describeUploadDuplicates:()=>[],updateSaveClock:()=>{},stopSaveClock:()=>{stops++;},appStatus:{clear(){}},recordNotification:()=>{},rememberNavigationNotice:()=>{},window:{matchMedia:()=>({matches:mobile}),location:{assign:()=>{redirects++;},reload:()=>{throw Error('reload forbidden');}}}};
  runInNewContext(code,ctx);
  return {ctx,events,ready,forms,stats:()=>({calls,reads,redirects,stops,syncs,reconciles})};
 }
@@ -95,3 +95,13 @@ console.log('PASS: actual PDF addition clears pre-write failure attributes but r
  assert.equal(hasVerifiedUploadPdfHash(blob,undefined),false);
  console.log('PASS PR04: exact immutable Blob and verified digest only; no reuse across Blob or hash');
 }
+
+// Floating mobile save can start from any scroll position: reveal progress and
+// then the appropriate recovery/error panel, without changing write semantics.
+for(const mode of ['prewrite','uncertain']){
+ const f=fixture(mode,1,true),c=f.ctx;const pending=c.saveButton.click();
+ assert.equal(c.saveFeedback.scrolled,true);f.ready.resolve();await pending;
+ assert.equal((mode==='prewrite'?c.saveStatus:c.uploadRecovery).scrolled,true);
+ assert.equal(f.stats().calls,1);assert.equal(c.saving,false);
+}
+console.log('PASS: mobile save reveals progress and failure/recovery');

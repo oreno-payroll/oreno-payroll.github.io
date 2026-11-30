@@ -4,8 +4,16 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {personalReviewRows,yearEndReviewRows,createDraftReviewConsent,renderReviewConfirmation,editedReviewRecord} from '../src/ui/payrollReview.ts';
+import {personalReviewRows,yearEndReviewRows,createDraftReviewConsent,renderReviewConfirmation,editedReviewRecord,PERSONAL_INPUT_CHECK,PERSONAL_ORIGINAL_CHECK} from '../src/ui/payrollReview.ts';
 import {documentAmountWarnings} from '../src/yearEnd/model.ts';
+assert.equal(PERSONAL_INPUT_CHECK,'入力内容を確認してください。');
+assert.equal(PERSONAL_ORIGINAL_CHECK,'確認事項を原本と照合してください。');
+for(const name of ['upload','edit']){
+ const source=readFileSync(new URL(`../src/${name}.ts`,import.meta.url),'utf8');
+ assert.match(source,/import .*PERSONAL_INPUT_CHECK,PERSONAL_ORIGINAL_CHECK.*payrollReview/);
+ assert.match(source,/(?:textContent = PERSONAL_ORIGINAL_CHECK|\? PERSONAL_ORIGINAL_CHECK)/);
+ assert.match(source,/(?:textContent = PERSONAL_INPUT_CHECK|\? PERSONAL_INPUT_CHECK)/);
+}
 const rows=personalReviewRows({kind:'salary',gross:'250000',net:'205000',incomeTax:'40000'});
 assert.deepEqual(rows.map(x=>x[1]),[250000,40000,210000,205000,5000]);
 assert.deepEqual(personalReviewRows({kind:'salary',gross:'250000',net:'210000',incomeTax:'40000'}),[]);

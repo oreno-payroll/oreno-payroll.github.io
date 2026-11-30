@@ -48,7 +48,7 @@ const sandbox={crypto:webcrypto,Blob,TextEncoder,TextDecoder,Uint8Array,Map,Set,
  cloudVault:async()=>({yearEndAccess:async()=>changeGeneration&&++generationCalls>1?{...access,path:[...root,'changed']}:access}),
  encryptJson:async(_,value)=>JSON.stringify(value),decryptJson:async(_,text)=>JSON.parse(text),
  encryptBytes:async()=>'',decryptBytes:async()=>new Uint8Array(),isCollision:e=>/collision/.test(e.message)};
-const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/storage/fileNaming.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,bonusEstimatePreview,parseYen,documentAmountWarnings,normalizeDetectedName,inconsistentDetectedNames,validDate,yearEndVisiblePdfName,yearEndPdfName})',sandbox);
+const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/storage/fileNaming.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,bonusEstimatePreview,parseYen,documentAmountWarnings,normalizeDetectedName,inconsistentDetectedNames,validDate,yearEndVisiblePdfName,yearEndPdfName,yearEndUpdatedPdfName})',sandbox);
 const id=api.randomPersonId(),yearId=api.randomDocumentId(),timestamp='2026-11-20T00:00:00Z';
 const indexPath=root,profilePath=[...root,'persons',id],yearPath=[...profilePath,'years'];
 put(indexPath,'index.enc',{format:'payroll-year-end-index-v1',persons:[{id,state:'active',createdAt:timestamp,updatedAt:timestamp}]});
@@ -91,7 +91,7 @@ console.log('PASS: changed active index, year reference, vault generation, annua
 // No remote account: both devices use the same synthetic annual-file Graph fixture.
 const ui=read('src/year-end-assist.ts');
 const section=(a,b)=>{const start=ui.indexOf(a),end=ui.indexOf(b,start+1);assert.ok(start>=0&&end>start,a);return ui.slice(start,end);};
-const documentApply=section('  const forecastSnapshot=forecastDirty?captureForecastInput():null;', '  if(result.data.documents.length)uploadAccordion.open=');
+const documentApply=section('  const forecastSnapshot=forecastDirty?captureForecastInput():null;', "  appStatus.show('success',result.cleanupPending?");
 const functions=section('function clearMemoConflict()', 'const yen=')+
  section('function markForecastDirty()', 'function clearDrafts()')+
  section('function renderYear()', '/** 支給日の暦年')+
@@ -101,9 +101,11 @@ const functions=section('function clearMemoConflict()', 'const yen=')+
 const node=(value='')=>({value,hidden:false,disabled:false,textContent:'',dataset:{},handlers:{},querySelector(){return null;},addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(){}});
 function makeEditor(loaded){
  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
- const memoInput=node(),memoButton=node(),memoState=node(),memoReview=node(),memoConflictPanel=node(),memoLatest=node(),bonusMonthInput=node(),bonusValueInput=node(),commit=node();
+ const memoInput=node(),memoButton=node(),memoState=node(),memoReview=node(),memoConflictPanel=node(),memoLatest=node(),commit=node();
+ const makeElement=(tag)=>{const n={...node(),tag,children:[],validity:{badInput:false,valid:true},append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},querySelector(tag){for(const child of this.children){if(child.tag===tag)return child;const nested=child.querySelector?.(tag);if(nested)return nested;}return null;},querySelectorAll(){return this.children;}};return n;};
+ const bonusList=makeElement('div');
  const ctx={...api,repo,$,data:loaded,selected:id,activeYear:2026,forecastBaseline:null,forecastDirty:false,bonusDirty:false,memoDirty:false,memoKey:'',memoBaseline:'',memoConflict:null,
-  memoInput,memoButton,memoState,memoReview,memoConflictPanel,memoLatest,bonusMonthInput,bonusValueInput,commit,bonusClearedMonth:'',bonusLastMonth:'',busy:false,saveRecoveryRequired:null,
+  memoInput,memoButton,memoState,memoReview,memoConflictPanel,memoLatest,bonusList,commit,el:makeElement,uploadIcon:()=>makeElement('svg'),yearMonth:(y,m)=>`${y}-${String(m).padStart(2,'0')}`,busy:false,saveRecoveryRequired:null,
   yearContent:node(),uploadContext:'',uploadAccordion:node(),forecastError:node(),bonusError:node(),zipDownload:node(),pendingDeletions:new Map(),methodChoices:{querySelector:()=>null},
   fields:[],estimateMonths:{querySelectorAll:()=>ctx.fields},selectedMethod:()=> 'manual',setLocalError(n,v=''){n.textContent=v;},renderTaxableBreakdown(){},updateForecastSaveState(){},updateDrafts(){},
   renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));ctx.updateForecastSaveState();},
@@ -119,7 +121,7 @@ for(const refresh of ['memo','documents']){
  put(yearPath,annualName,initial());const editor=makeEditor(await repo.year(id,2026));
  const baseline=editor.forecastBaseline;
  editor.fields[1].value='260000';editor.fields[1].dataset.userEdited='true';editor.markForecastDirty();
- editor.bonusMonthInput.value='2026-12';editor.bonusValueInput.value='120000';editor.markBonusDirty();
+ editor.bonusList.children[0].querySelector('input').value='120000';editor.markBonusDirty();
  // Other device updates both saved forecasts before the first device saves something else.
  const remote={...initial(),estimates:[estimate('2026-11',280000),estimate('2026-12',250000)],bonusEstimates:[estimate('2026-12',130000)]};
  put(yearPath,annualName,remote);
@@ -127,7 +129,7 @@ for(const refresh of ['memo','documents']){
   editor.memoInput.value='edited synthetic note';editor.memoInput.handlers.input();editor.memoButton.handlers.click();await editor.pending;
  }else editor.applyDocumentResult({data:await repo.year(id,2026),yearFiles:{'2026':yearId}});
  assert.equal(editor.forecastBaseline,baseline,'other save must retain the original forecast baseline');
- assert.equal(editor.fields[0].value,'250000');assert.equal(editor.fields[1].value,'260000');assert.equal(editor.bonusValueInput.value,'120000');
+ assert.equal(editor.fields[0].value,'250000');assert.equal(editor.fields[1].value,'260000');assert.equal(editor.bonusList.children[0].querySelector('input').value,'120000');
  const writes=calls.yearWrites;editor.saveForecast();await assert.rejects(editor.pending,/別の画面で見込みが変更/);
  assert.equal(calls.yearWrites,writes,'conflicting UI save must not write the annual file');
  const actual=await repo.year(id,2026);assert.equal(actual.estimates[0].amount,280000);assert.equal(actual.estimates[1].amount,250000);assert.equal(actual.bonusEstimates[0].amount,130000);
@@ -135,9 +137,9 @@ for(const refresh of ['memo','documents']){
 }
 // Bonus-only removal (including the cleared month/last month) survives a memo save.
 put(yearPath,annualName,initial());const bonusEditor=makeEditor(await repo.year(id,2026));
-bonusEditor.bonusClearedMonth='2026-12';bonusEditor.bonusLastMonth='';bonusEditor.markBonusDirty();
+bonusEditor.bonusList.replaceChildren();bonusEditor.markBonusDirty();
 bonusEditor.memoInput.value='new note';bonusEditor.memoInput.handlers.input();bonusEditor.memoButton.handlers.click();await bonusEditor.pending;
-assert.equal(bonusEditor.bonusClearedMonth,'2026-12');assert.equal(bonusEditor.bonusLastMonth,'');
+assert.equal(bonusEditor.bonusList.children.length,0);
 bonusEditor.saveForecast();await bonusEditor.pending;assert.equal((await repo.year(id,2026)).bonusEstimates.length,0);
 assert.equal(bonusEditor.forecastBaseline,bonusEditor.data,'successful forecast save establishes a new baseline');
 // A memo conflict must show the saved text without changing the draft or writing.
@@ -192,7 +194,7 @@ for(const refresh of ['memo','forecast']){
  // Another device saves the same statement while the first device edits it.
  const latest={...seedDocuments(),documents:[{...original,taxable:280000,revision:2}]};put(yearPath,annualName,latest);
  if(refresh==='memo'){editor.memoInput.value='updated synthetic memo';editor.memoInput.handlers.input();editor.memoButton.handlers.click();await editor.pending;}
- else {editor.bonusMonthInput.value='2026-12';editor.bonusValueInput.value='120000';editor.markBonusDirty();editor.saveForecast();await editor.pending;}
+ else {editor.bonusList.children[0].querySelector('input').value='120000';editor.markBonusDirty();editor.saveForecast();await editor.pending;}
  assert.equal(editor.data.documents[0].revision,2);assert.equal(editor.savedEdits.get(documentId),draft);assert.equal(draft.expectedRevision,1);
  assert.equal(workspace.fields.get('taxable').value,'250000');assert.equal(workspace.fields.get('transportation').value,'8000');assert.equal(editor.saveAll.disabled,true);
  const writes=calls.yearWrites;await editor.saveAllDocuments();assert.equal(calls.yearWrites,writes);assert.equal((await repo.year(id,2026)).documents[0].taxable,280000);

@@ -47,7 +47,7 @@ const parsed={
  assert.equal(proof.pdfZeroFields.includes('nonTaxable'),true);
  assert.equal(proof.missingAtImport.some(x=>x.field==='gross'),false);
  assert.equal(isValidPayrollZeroResolution(proof,resolved),true);
- assert.deepEqual(validatePayrollForm(resolved).errors,[]);
+ assert.deepEqual(validatePayrollForm(resolved),{errors:[],warnings:[]},'a valid optional-zero confirmation must not introduce a warning');
  assert.equal(f.residentTax,'','confirmation never mutates the input form');
  assert.deepEqual(prepareOptionalZeros(f,parsed,true,proof.approvedAt).form,resolved,'deterministic batch projection');
  console.log('PASS: consent fills only optional active blanks and authenticates the field-level record');
@@ -101,26 +101,28 @@ const parsed={
 }
 {
  const html=src('public/upload/index.html');const css=src('public/styles/upload.css');const upload=src('src/upload.ts');
- for(const id of ['zero-approval','zero-missing-amounts','zero-approval-count'])
+ for(const id of ['zero-approval','zero-missing-amounts'])
   assert.match(html,new RegExp(`id="${id}"`));
  assert.ok(html.indexOf('zero-missing-amounts')<html.indexOf('id="save-all"'));
  assert.match(html,/id="zero-missing-amounts" type="checkbox" autocomplete="off"/);
  assert.match(css,/\.zero-approval\[hidden\]/);
- assert.doesNotMatch(html,/zero-approval-(?:list|details)/);
+ assert.doesNotMatch(html,/zero-approval-(?:list|details|count)/);
+ assert.doesNotMatch(upload,/zero-approval-count|未選択時は空欄/);
  assert.doesNotMatch(css,/\.zero-approval__details/);
  assert.doesNotMatch(upload,/zeroList|zero-approval-list/);
- const start=upload.indexOf('  const zeroCounts=');const end=upload.indexOf('  saveButton.disabled',start);
+ const start=upload.indexOf('  const hasBlankAmounts=');const end=upload.indexOf('  // The footer is a summary',start);
  assert.ok(start>=0&&end>start);
- const count=runInNewContext(`(uploadable,emptyOptionalAmounts,zeroCheckbox,zeroApproval,zeroCount,zeroIntroducedWarnings)=>{const saving=false,uploadSaveRecoveryRequired=false,pending=false,badPdf=null,invalidEntry=null,unreviewed=[];${upload.slice(start,end)}}`);
- for(const [fields,checked,contradiction,expected,hidden] of [
-  [[[],[]],false,false,'0件・0項目（未選択時は空欄）',true],
-  [[['a','b'],[],['c']],false,false,'2件・3項目（未選択時は空欄）',false],
-  [[['a'],['b']],true,false,'2件・2項目（未選択時は空欄）',false],
-  [[['a']],true,true,'1件・1項目（未選択時は空欄）',false],
+ const evaluateApproval=runInNewContext(`(uploadable,emptyOptionalAmounts,zeroCheckbox,zeroApproval,zeroIntroducedWarnings)=>{const saving=false,uploadSaveRecoveryRequired=false,pending=false,badPdf=null,invalidEntry=null,unreviewed=[];${upload.slice(start,end)};return zeroContradictions.length}`);
+ for(const [fields,checked,contradiction,hidden] of [
+  [[[],[]],false,false,true],
+  [[['a','b'],[],['c']],false,false,false],
+  [[['a'],['b']],true,false,false],
+  [[['a']],true,true,false],
  ]){
-  const approval={},label={},checkbox={checked};
-  count(fields.map(form=>({form})),form=>form,checkbox,approval,label,()=>contradiction?['warning']:[]);
-  assert.equal(approval.hidden,hidden);assert.equal(label.textContent,expected);assert.equal(checkbox.checked,checked);
+  const approval={},checkbox={checked};
+  const conflicts=evaluateApproval(fields.map(form=>({form})),form=>form,checkbox,approval,()=>contradiction?['warning']:[]);
+  assert.equal(conflicts,checked&&contradiction?fields.length:0);
+  assert.equal(approval.hidden,hidden);assert.equal(checkbox.checked,checked);
  }
  assert.match(upload,/zeroConsentFingerprint!==fingerprint/,'consent must reset after candidate change');
  assert.match(upload,/zeroCheckbox.checked=false; \/\/ Never restore/,'browser reload cannot restore opt-in');
@@ -143,6 +145,7 @@ console.log('PASS: Round 4/B zero-resolution and import provenance regression');
  const code=extract('function zeroInputTargets(', 'function updateUI(');
  assert.doesNotMatch(html,/id="edit-save-zero"/);
  assert.match(html,/id="zero-missing-amounts" type="checkbox"/);
+ assert.match(html,/<div class="vault-bottom">\s*<div class="zero-approval" id="edit-zero-approval" hidden>\s*<label class="zero-approval__choice"/,'editor must use the same first-row wrapper as upload');
  assert.match(edit,/applicablePayrollForm\(effectiveValues\(\)\)/);
  for(const mode of ['salary','bonus','invalid','unchecked']){
   const values=form(mode==='bonus'?'bonus':'salary');

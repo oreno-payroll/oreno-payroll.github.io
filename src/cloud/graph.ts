@@ -1080,17 +1080,20 @@ export class PayrollGraph {
     }
     throw new Error('OneDriveのフォルダー一覧が大きすぎます。');
   }
-  /** After a verified year-end document replacement, trash only its orphaned encrypted original. */
-  async trashFile(parts:string[],item:CloudFolderItem):Promise<void> {
-    if(item.folder||parts.length<5||parts.at(-1)!=='originals'||parts.at(-3)!=='persons'||
-       !/^[0-9a-f-]{36}\.enc$/i.test(item.name))
+  /** Explicit year-end original management. Recheck live references immediately before DELETE. */
+  async trashFile(parts:string[],item:CloudFolderItem,beforeDelete:()=>Promise<void>):Promise<void> {
+    const legacy=parts.length===5&&parts[0]==='payroll'&&parts[1]==='year-end-assist';
+    const generated=parts.length===7&&parts[0]==='payroll'&&parts[1]==='versions'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parts[2])&&parts[3]==='year-end-assist';
+    if(typeof beforeDelete!=='function'||(!legacy&&!generated)||parts.at(-1)!=='originals'||parts.at(-3)!=='persons'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parts.at(-2)??'')||
+       item.folder||!item.id||!item.etag||!Number.isSafeInteger(item.size)||item.size<1||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.enc$/i.test(item.name))
       throw new Error('年末調整の原本暗号ファイル以外は整理できません。');
     const latest=(await this.listFolder(parts))?.find(x=>x.name===item.name);
-    if(!latest||latest.folder||latest.id!==item.id||latest.etag!==item.etag)
-      throw new Error('整理対象が更新されました。古い原本の削除を中断しました。');
+    if(!latest||latest.folder||latest.id!==item.id||latest.etag!==item.etag||latest.size!==item.size)
+      throw new Error('整理対象が更新されました。原本を再検査してください。');
     await this.request(`/me/drive/items/${encodeURIComponent(item.id)}`,{
       method:'DELETE',headers:{'If-Match':item.etag},
-    });
+    },false,beforeDelete);
+    if(await this.metadata(parts,item.name))throw new Error('ごみ箱への移動結果を確認できません。再検査してください。');
   }
   /** 本人の未参照PDF原本だけをごみ箱へ。現行の参照有無は Vault 側で再検証する。 */
   async trashPayrollOriginal(parts:string[],item:CloudFolderItem,beforeDelete:()=>Promise<void>):Promise<void> {

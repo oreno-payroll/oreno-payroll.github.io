@@ -90,7 +90,7 @@ const restore=backup.slice(backup.indexOf("restoreButton.addEventListener('click
 assert.ok(helper.startsWith('async function approveSettings('));
 async function restoreScenario(change,approve=true){
  let click,request,release,writes=0,nav=0,valid=true;
- const context={noticeReason,busy:false,preview:{records:[{id:1}]},ack:{checked:true},initialSnapshot:undefined,
+ const context={noticeReason,busy:false,preview:{records:[{id:1}]},initialSnapshot:undefined,
   cloudVault:async()=>({}),inspectReplacementRestoreBaseline:async()=>({physical:'synthetic-record',directory:'[]',count:1,bytes:1}),cancelOperation(){},
   restoreButton:{addEventListener:(_event,fn)=>{click=fn;}},captureOperationAuthorization:()=>()=>valid,
   confirmOperation:(req,guard)=>{request=req;assert.equal(guard(),true);return new Promise(resolve=>{release=()=>resolve(approve&&guard());});},
@@ -99,7 +99,6 @@ async function restoreScenario(change,approve=true){
  runInNewContext(stripTypeScriptTypes(helper+'\n'+restore,{mode:'strip'}),context);
  const pending=click();await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(request.tone,'danger');assert.equal(request.acceptLabel,'置き換えて復元');
  if(change==='preview')context.preview={records:[]};
- if(change==='ack')context.ack.checked=false;
  if(change==='snapshot')context.initialSnapshot={physical:'changed',directory:'[]',count:1,bytes:1};
  if(change==='auth')valid=false;
  if(change==='busy')context.busy=true;
@@ -108,7 +107,7 @@ async function restoreScenario(change,approve=true){
 }
 assert.deepEqual(await restoreScenario(null),{writes:1,nav:1});
 assert.deepEqual(await restoreScenario(null,false),{writes:0,nav:0});
-for(const change of ['preview','ack','snapshot','auth','busy'])assert.deepEqual(await restoreScenario(change),{writes:0,nav:0});
+for(const change of ['preview','snapshot','auth','busy'])assert.deepEqual(await restoreScenario(change),{writes:0,nav:0});
 // Actual helper is also checked for invalidation after an affirmative dialog result.
 let approved=true;
 const approve=runInNewContext(stripTypeScriptTypes(helper,{mode:'strip'})+'\napproveSettings',{
@@ -121,16 +120,16 @@ let authValid=true;
 const queue={id:1,file:{},personId:'synthetic-person',year:2026,hash:'synthetic-hash',status:'ready',draft:{taxable:100},error:'',fieldErrors:new Set()};
 const context={captureOperationAuthorization:()=>()=>authValid,selected:'synthetic-person',activeYear:2026,data:{},busy:false,
  fileQueue:[queue],memoInput:{value:''},memoDirty:false,forecastDirty:false,bonusDirty:false,captureForecastInput:()=>({method:'latest',months:{}}),
- bonusMonthInput:{value:''},bonusValueInput:{value:''},savedEdits:new Map(),pendingDeletions:new Map()};
+ captureBonusInput:()=>[],savedEdits:new Map(),pendingDeletions:new Map()};
 const captureDetailFn=runInNewContext(stripTypeScriptTypes(captureDetail,{mode:'strip'})+'\ncaptureDetailConsent',context);
 for(const change of [()=>{queue.draft.taxable++;},()=>{queue.file={};},()=>{queue.fieldErrors.add('gross');},()=>{context.activeYear++;},()=>{context.memoInput.value+='changed';},()=>{context.pendingDeletions.set('synthetic-doc',1);},()=>{authValid=false;}]){
  const current=captureDetailFn();assert.equal(current(),true);change();assert.equal(current(),false);
 }
 for(const source of [backup,yearend,read('src/cloud/auth.ts')])assert.doesNotMatch(source,/\b(?:window\.)?(?:confirm|prompt)\(/);
-assert.match(backup,/requiredText:'整理'/);assert.match(backup,/requiredText:'原本整理'/);
+assert.match(backup,/requiredText:'整理'/);assert.doesNotMatch(backup,/requiredText:'原本整理'/);
 assert.match(yearend,/requiredText:name/);
 assert.match(read('src/cloud/auth.ts'),/await confirmOperation\(\{title:'暗号化保管庫を作成'[\s\S]*?stillCurrent\)\|\|!stillCurrent\(\)/);
-console.log('PASS: real settings restore and year-end consent guards reject changed drafts, auth, plan, or cancellation; typed cleanup and creation checks retained');
+console.log('PASS: real settings restore and year-end consent guards reject changed drafts, auth, plan, or cancellation; typed bulk cleanup and creation checks retained');
 
 // Actual additive restore button: an expired plan, cancellation or replaced approval never writes.
 const addDescription=backup.slice(backup.indexOf('function describeAddPlan('),backup.indexOf("addInspect.addEventListener('click'"));
@@ -138,7 +137,7 @@ const addHandler=backup.slice(backup.indexOf("addButton.addEventListener('click'
 async function addScenario(change,approve=true){
  let click,request,release,writes=0,valid=true;
  const plan={signature:'synthetic-plan',add:1,samePdf:2,sameId:0,samePeriod:0,ambiguous:0,backupConflict:0,employersAdded:0};
- const context={noticeReason,busy:false,preview:{records:[{id:1}],unreviewedWarnings:0},ack:{checked:false},addPlan:plan,addPlanAuthorized:()=>valid,
+ const context={noticeReason,busy:false,preview:{records:[{id:1}],unreviewedWarnings:0},addPlan:plan,addPlanAuthorized:()=>valid,
   addButton:{addEventListener:(_event,fn)=>{click=fn;}},captureOperationAuthorization:()=>()=>valid,
   confirmOperation:(req,guard)=>{request=req;assert.equal(guard(),true);return new Promise(resolve=>{release=()=>resolve(approve&&guard());});},
   selectSettingsOperation(code){assert.equal(code,'restore-add-button');},updateButtons(){},info(){},finishOperation(){},restoreAdditiveRecords:async(_records,signature)=>{assert.equal(signature,plan.signature);writes++;return plan;},
@@ -164,7 +163,7 @@ async function employeeScenario(change,approve=true){
  const context={noticeReason,busy:false,yearEndPreview:{persons:[{id:'fixture'}]},yearEndPlan:plan,
   yearEndCommit:{addEventListener:(_event,fn)=>{click=fn;}},captureOperationAuthorization:()=>()=>valid,
   confirmOperation:(req,guard)=>{request=req;assert.equal(guard(),true);return new Promise(resolve=>{release=()=>resolve(approve&&guard());});},
-  selectSettingsOperation(code){assert.equal(code,'ye-restore-commit');},updateButtons(){},reportYearEnd(){},finishOperation(){},invalidateYearEndPreview(){},yearEndFile:{},
+  selectSettingsOperation(code){assert.equal(code,'ye-restore-commit');},updateButtons(){},reportYearEnd(){},finishOperation(){},invalidateYearEndPreview(){},yearEndFile:{},yearEndStatus:{},
   yearEndRepo:{restoreBackupSnapshot:async()=>{writes++;return {restored:1,skipped:2};}}};
  // Await the actual async handler instead of the UI's fire-and-forget wrapper.
  const handler=employeeHandler.replace('()=>{void(async()=>{','async()=>{').replace('})()});','});');
@@ -182,3 +181,27 @@ assert.equal(await employeeScenario(null),1);
 assert.equal(await employeeScenario(null,false),0);
 for(const change of ['plan','preview','auth','busy','blocked','empty'])assert.equal(await employeeScenario(change),0);
 console.log('PASS: employee additive restore single confirmation, warnings, stale plan, backup, auth and cancellation');
+
+// Rotation requires exactly one final consent. Changing any password or the
+// authorization during the modal cannot approve a write. Long work reports in the toast.
+const rotationHandler=backup.slice(backup.indexOf("changeButton.addEventListener('click'"),backup.indexOf("cloudCheck.addEventListener('click'"));
+async function rotationScenario(change,approve=true){
+ let click,request,release,writes=0,authorized=true;const notifications=[];
+ const context={noticeReason,busy:false,changeCurrent:{value:'synthetic-current'},changeNew:{value:'synthetic-replacement'},changeConfirm:{value:'synthetic-replacement'},changeStatus:{textContent:''},
+  passphraseReady:()=>true,changeButton:{addEventListener(_event,fn){click=fn;}},captureOperationAuthorization:()=>()=>authorized,
+  confirmOperation:(req,guard)=>{request=req;return new Promise(resolve=>{release=()=>resolve(approve&&guard());});},
+  selectSettingsOperation(){},updateButtons(){},performance:{now:()=>0},setInterval:()=>1,clearInterval(){},
+  appStatus:{show(kind,message){notifications.push([kind,message]);},begin(){return {}; }},notificationScope:{},
+  cloudVault:async()=>({async changePassphrase(current,next,report){assert.equal(current,'synthetic-current');assert.equal(next,'synthetic-replacement');writes++;report('合成進捗');}}),
+  clearNavigationSnapshot(){},refreshSessionAfterKeyRotation:async()=> 'not-registered',finishOperation(kind){assert.equal(kind,'success');},refreshBrowserKeyState:async()=>{}};
+ const handler=rotationHandler.replace('()=>{void(async()=>{','async()=>{').replace('})()});','});');
+ runInNewContext(stripTypeScriptTypes(helper+'\n'+handler,{mode:'strip'}),context);
+ const pending=click();assert.equal(writes,0);assert.equal(request.acceptLabel,'鍵の変更を開始');assert.ok(request.details.some(x=>x.includes('バックアップと他タブ')));
+ if(change==='current')context.changeCurrent.value+='x';if(change==='new')context.changeNew.value+='x';if(change==='confirm')context.changeConfirm.value+='x';if(change==='auth')authorized=false;if(change==='busy')context.busy=true;
+ release();await pending;
+ if(writes){assert.ok(notifications.some(([kind,message])=>kind==='loading'&&message.includes('合成進捗')));assert.equal(context.changeStatus.textContent,'');assert.equal(context.busy,false);}
+ return writes;
+}
+assert.equal(await rotationScenario(null),1);assert.equal(await rotationScenario(null,false),0);
+for(const change of ['current','new','confirm','auth','busy'])assert.equal(await rotationScenario(change),0);
+console.log('PASS: rotation single consent, changed inputs/auth reject, long progress uses toast');

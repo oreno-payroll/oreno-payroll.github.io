@@ -7,6 +7,27 @@ export const PAYROLL_FIELDS = [
 ] as const;
 export type PayrollFieldKey = typeof PAYROLL_FIELDS[number];
 export type PayrollForm = Record<string, string>;
+const PAYROLL_VALUE_LABELS: Readonly<Record<string,string>> = {
+  "gross": "総支給額",
+  "net": "手取り",
+  "taxable": "課税支給額",
+  "nonTaxable": "非課税支給額",
+  "transportation": "交通費",
+  "reimbursedExpenses": "立替経費",
+  "workDays": "出勤日数",
+  "incomeTax": "所得税",
+  "residentTax": "住民税",
+  "healthInsurance": "健康保険料",
+  "careInsurance": "介護保険料",
+  "childcareSupport": "子ども・子育て支援金",
+  "pension": "厚生年金保険料",
+  "employmentInsurance": "雇用保険料",
+  "otherDeductions": "その他控除",
+  "yearEndAdjustment": "年調過不足税額",
+  "bonusBase": "賞与額・賞与手当",
+  "performanceBonus": "業績手当"
+};
+export const invalidPayrollValue=(key:string)=>`${PAYROLL_VALUE_LABELS[key]??'入力項目'}を確認してください。`;
 export const DEDUCTION_KEYS = [
   'incomeTax', 'yearEndAdjustment', 'residentTax', 'healthInsurance', 'careInsurance',
   'childcareSupport', 'pension', 'employmentInsurance', 'otherDeductions',
@@ -29,15 +50,27 @@ export function applicablePayrollForm<T extends PayrollForm>(form: T): T {
   return copy;
 }
 
+export function badPayrollNumberInputs(form:HTMLFormElement):HTMLInputElement[] {
+ return Array.from(form.querySelectorAll<HTMLInputElement>('input[type="number"]'))
+  .filter(input=>!input.closest('[hidden]')&&input.validity.badInput);
+}
+
+
 export interface FormValidation { errors: string[]; warnings: string[] }
 
-function validDate(date: string): boolean {
+export function validPayrollDate(date: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   if (!match) return false;
   const [y, m, d] = match.slice(1).map(Number);
   if (y < 1900 || y > 9999) return false;
   const parsed = new Date(Date.UTC(y, m - 1, d));
   return parsed.getUTCFullYear() === y && parsed.getUTCMonth() === m - 1 && parsed.getUTCDate() === d;
+}
+export function validPayrollNumericValue(key:string,raw:string):boolean {
+  if(!raw.trim())return false;
+  const n=Number(raw);
+  return Number.isFinite(n)&&(key==='workDays'?n>=0&&Number.isSafeInteger(Math.ceil(n)):Number.isSafeInteger(n))&&
+    (!NONNEGATIVE_KEYS.some(k=>k===key)||n>=0);
 }
 export function normalizeWorkDays(value: string): string {
   if (value.trim() === '') return '';
@@ -57,24 +90,20 @@ export function validatePayrollForm(input: PayrollForm): FormValidation {
   if (form.job !== 'main' && form.job !== 'side') errors.push('勤務区分を選択してください。');
   if (form.kind !== 'salary' && form.kind !== 'bonus') errors.push('明細種別を選択してください。');
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(form.targetMonth ?? '')) errors.push('対象年月が不正です。');
-  if (!validDate(form.paymentDate ?? '')) errors.push('支給日が不正です。');
+  if (!validPayrollDate(form.paymentDate ?? '')) errors.push('支給日が不正です。');
   const allowed = new Set<string>(PAYROLL_FIELDS);
   for (const [key, raw] of Object.entries(form)) {
-    if (!allowed.has(key)) { errors.push(`不明な入力項目があります: ${key}`); continue; }
+    if (!allowed.has(key)) { errors.push('不明な入力項目があります。'); continue; }
     if (['job', 'kind', 'targetMonth', 'paymentDate'].includes(key)) continue;
-    if (typeof raw !== 'string') { errors.push(`${key}の形式が不正です。`); continue; }
+    if (typeof raw !== 'string') { errors.push(invalidPayrollValue(key)); continue; }
     if (raw.trim() === '') {
       if (key === 'gross' || key === 'net') errors.push(`${key === 'gross' ? '総支給額' : '手取り'}は必須です。`);
       continue;
     }
-    const n = Number(raw);
-    if (!Number.isFinite(n) || (key === 'workDays' ? !Number.isSafeInteger(Math.ceil(n)) : !Number.isSafeInteger(n)) ||
-      (key === 'workDays' && n < 0) || NONNEGATIVE_KEYS.some(k => k === key) && n < 0) {
-      errors.push(`${key}の金額または日数が不正です。`);
-    }
+    if (!validPayrollNumericValue(key,raw)) errors.push(invalidPayrollValue(key));
   }
   for (const key of ['gross', 'net'] as const) {
-    if (!Object.hasOwn(form, key)) errors.push(`${key}がありません。`);
+    if (!Object.hasOwn(form, key)) errors.push(`${PAYROLL_VALUE_LABELS[key]}は必須です。`);
   }
   if (errors.length) return { errors, warnings };
   const gross = amountOrMissing(form.gross)!;

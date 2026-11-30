@@ -111,9 +111,9 @@
         </div>
         <div class="backup-secret-fields">
           <label for="export-password">パスワード（12文字以上）</label>
-          <span class="password-field"><input id="export-password" type="password" autocomplete="new-password" maxlength="512" placeholder="パスワード"><button type="button" class="password-visibility" data-toggle-password="export-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
+          <span class="password-field"><input id="export-password" aria-describedby="export-password-error" type="password" autocomplete="new-password" maxlength="512" placeholder="パスワード"><button type="button" class="password-visibility" data-toggle-password="export-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span><p id="export-password-error" class="vault-status password-error" aria-live="polite"></p>
           <label for="export-confirm">パスワードの確認</label>
-          <span class="password-field"><input id="export-confirm" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="export-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
+          <span class="password-field"><input id="export-confirm" aria-describedby="export-confirm-error" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="export-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span><p id="export-confirm-error" class="vault-status password-error" aria-live="polite"></p>
         </div>
         <button type="button" id="export-button" class="btn btn--primary backup-save-button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>バックアップを保存</button>
       </section>
@@ -139,7 +139,6 @@
         </div>
         <div class="backup-card__footer backup-restore-actions" data-personal-restore-stage hidden>
           <h4>現在の明細を置き換える</h4>
-          <label class="vault-check"><input type="checkbox" id="restore-ack" disabled>現在の本人明細をすべて置き換えることを確認しました</label>
           <button type="button" id="restore-button" class="btn btn--danger-outline" disabled>置き換えて復元</button>
         </div>
       </section>
@@ -157,11 +156,11 @@
         </div>
         <div class="backup-secret-fields">
           <label for="ye-backup-password">バックアップのパスワード（12文字以上）</label>
-          <span class="password-field"><input id="ye-backup-password" type="password" maxlength="512" autocomplete="new-password"><button type="button" class="password-visibility" data-toggle-password="ye-backup-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
+          <span class="password-field"><input id="ye-backup-password" aria-describedby="ye-backup-password-error" type="password" maxlength="512" autocomplete="new-password"><button type="button" class="password-visibility" data-toggle-password="ye-backup-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span><p id="ye-backup-password-error" class="vault-status password-error" aria-live="polite"></p>
           <label for="ye-backup-confirm">パスワードの確認</label>
-          <span class="password-field"><input id="ye-backup-confirm" type="password" maxlength="512" autocomplete="new-password"><button type="button" class="password-visibility" data-toggle-password="ye-backup-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
+          <span class="password-field"><input id="ye-backup-confirm" aria-describedby="ye-backup-confirm-error" type="password" maxlength="512" autocomplete="new-password"><button type="button" class="password-visibility" data-toggle-password="ye-backup-confirm" aria-label="パスワードを表示" aria-pressed="false">表示</button></span><p id="ye-backup-confirm-error" class="vault-status password-error" aria-live="polite"></p>
         </div>
-        <button type="button" class="btn btn--primary backup-save-button ye-backup-export" id="ye-backup-export"><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>従業員バックアップを保存</button>
+        <button type="button" class="btn btn--primary backup-save-button ye-backup-export" id="ye-backup-export" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>従業員バックアップを保存</button>
       </section>
       <section class="card vault-section" aria-labelledby="ye-backup-restore-heading">
         <div class="vault-section__head"><h3 id="ye-backup-restore-heading">従業員データを復元</h3></div>
@@ -217,14 +216,13 @@
         <div class="backup-key-change__body">
           <div class="backup-key-change__fields backup-secret-fields">
             <div class="settings-field"><label for="change-current">現在のパスフレーズ</label>
-              <span class="password-field"><input id="change-current" type="password" autocomplete="current-password" maxlength="512" placeholder="現在のパスフレーズ"><button type="button" class="password-visibility" data-toggle-password="change-current" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span></div>
+              <span class="password-field"><input id="change-current" aria-describedby="change-current-error" type="password" autocomplete="current-password" maxlength="512" placeholder="現在のパスフレーズ"><button type="button" class="password-visibility" data-toggle-password="change-current" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span><p id="change-current-error" class="vault-status password-error" aria-live="polite"></p></div>
             <div class="settings-field"><label for="change-new">新しいパスフレーズ（12文字以上）</label>
-              <span class="password-field"><input id="change-new" type="password" autocomplete="new-password" maxlength="512" placeholder="新しいパスフレーズ"><button type="button" class="password-visibility" data-toggle-password="change-new" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span></div>
+              <span class="password-field"><input id="change-new" aria-describedby="change-new-error" type="password" autocomplete="new-password" maxlength="512" placeholder="新しいパスフレーズ"><button type="button" class="password-visibility" data-toggle-password="change-new" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span><p id="change-new-error" class="vault-status password-error" aria-live="polite"></p></div>
             <div class="settings-field"><label for="change-confirm">新しいパスフレーズの確認</label>
-              <span class="password-field"><input id="change-confirm" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="change-confirm" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span></div>
+              <span class="password-field"><input id="change-confirm" aria-describedby="change-confirm-error" type="password" autocomplete="new-password" maxlength="512" placeholder="もう一度入力"><button type="button" class="password-visibility" data-toggle-password="change-confirm" aria-label="パスフレーズを表示" aria-pressed="false">表示</button></span><p id="change-confirm-error" class="vault-status password-error" aria-live="polite"></p></div>
           </div>
-          <label class="vault-check"><input type="checkbox" id="change-ack">バックアップを保存し、他のタブを閉じました</label>
-          <div class="settings-action-row"><button type="button" id="change-passphrase-button" class="btn btn--secondary">パスフレーズを変更</button></div>
+          <div class="settings-action-row"><button type="button" id="change-passphrase-button" class="btn btn--secondary" disabled>パスフレーズを変更</button></div>
           <p id="change-passphrase-status" class="vault-status" role="status" aria-live="polite"></p>
         </div>
       </section>
@@ -292,9 +290,10 @@
       </section>
       <section class="settings-details-column settings-detached-originals" aria-labelledby="settings-detached-title">
         <h3 id="settings-detached-title">明細に紐付いていないPDF原本</h3>
-        <p class="settings-note">明細に紐付いていないPDF原本を確認・整理します。編集済みの明細情報を復元するにはバックアップが必要です。</p>
+        <p class="settings-note">本人・年末調整の明細に紐付いていないPDF原本を確認・整理します。編集済みの明細情報を復元するにはバックアップが必要です。</p>
         <div class="settings-action-row">
-          <button type="button" id="detached-original-check" class="btn btn--secondary">PDF原本を確認</button>
+          <button type="button" id="detached-original-check" class="btn btn--secondary">本人のPDFを確認</button>
+          <button type="button" id="detached-yearend-check" class="btn btn--secondary">年末調整のPDFを確認</button>
           <a href="../upload/" class="btn btn--secondary">PDFを追加</a>
         </div>
         <p id="detached-original-status" class="vault-status" role="status" aria-live="polite"></p>

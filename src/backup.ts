@@ -6,7 +6,7 @@ import { createAppStatus } from './ui/appStatus';
 import {microsoftDiagnostic} from './cloud/msalPolicy';
 import {operationFeedback,type OperationResult} from './ui/operationOutcome';
 /** 暗号化完全バックアップの書出・PDF.jsでの復元前検査・全件置換。 */
-import type {OrphanAnnualYear,DetachedOriginalReport,DetachedOriginal} from './cloud/vault';
+import type {OrphanAnnualYear,DetachedOriginal} from './cloud/vault';
 import {migrateFromLegacyIndexedDb, inspectLegacyIndexedDb, verifyLegacyIndexedDbCloudBeforeDelete, deleteLegacyIndexedDb, loadRecords, inspectReplacementRestoreBaseline, type ReplacementRestoreBaseline, replaceAllRecords,inspectAdditiveRestore,restoreAdditiveRecords,type AdditiveRestorePreview, inspectEmployerAssignment, assignEmployers, recordSignature, type SavedPayrollSummary } from './storage/payrollStore';
 import {employerDirectorySignature,upsertEmployer,type EmployerEntry} from './storage/employerDirectory';
 import {defaultEmployerForecast,validateEmployerForecast,SALARY_FORECAST_LABELS,type EmployerForecastPreferences} from './storage/employerForecast';
@@ -15,8 +15,10 @@ import {createEmployerId} from './storage/employerIdentity';
 import {legacyEmployers,employerDisplayName,employerNumber,type LegacyEmployer} from './ui/employerSelection';
 import { createBackup, readBackup, type LoadedBackup } from './storage/payrollBackup';
 import { encryptBackup, decryptBackup, isEncryptedBackup } from './storage/encryptedBackup';
-import {captureOperationAuthorization,cloudVault,tryResumeCloudVault,refreshSessionAfterKeyRotation,cloudConnectionState,saveCloudClientId,chooseMicrosoftAccount,signOutMicrosoftAccount,reconnectMicrosoftAccount,cloudRedirectUri,currentBrowserRememberState,rememberCurrentBrowser,forgetCurrentBrowser} from './cloud/auth';
+import {captureOperationAuthorization,capturePdfHandoffAuthorization,cloudVault,tryResumeCloudVault,refreshSessionAfterKeyRotation,cloudConnectionState,saveCloudClientId,chooseMicrosoftAccount,signOutMicrosoftAccount,reconnectMicrosoftAccount,cloudRedirectUri,currentBrowserRememberState,rememberCurrentBrowser,forgetCurrentBrowser} from './cloud/auth';
 import {clearNavigationSnapshot} from './cloud/snapshot';
+import {openYearEndPdf} from './pdf/yearEndHandoff';
+import {asVerifiedPdfBlob} from './pdf/safePdf';
 import type {CloudFolderItem} from './cloud/graph';
 import {YearEndRepository,type YearEndRestorePreview} from './yearEnd/repository';
 import {createYearEndBackup,readYearEndBackup,type YearEndBackupData} from './yearEnd/backup';
@@ -34,7 +36,6 @@ const restorePasswordRow = $<HTMLElement>('restore-password-row');
 const restorePassword = $<HTMLInputElement>('restore-password');
 const verifyButton = $<HTMLButtonElement>('verify-button');
 const restorePreview = $<HTMLElement>('restore-preview');
-const ack = $<HTMLInputElement>('restore-ack');
 const restoreButton = $<HTMLButtonElement>('restore-button');
 const addInspect=$<HTMLButtonElement>('restore-add-inspect');
 const addPreview=$<HTMLElement>('restore-add-preview');
@@ -45,7 +46,6 @@ const status = $<HTMLElement>('backup-status');
 const changeCurrent=$<HTMLInputElement>('change-current');
 const changeNew=$<HTMLInputElement>('change-new');
 const changeConfirm=$<HTMLInputElement>('change-confirm');
-const changeAck=$<HTMLInputElement>('change-ack');
 const changeButton=$<HTMLButtonElement>('change-passphrase-button');
 const changeStatus=$<HTMLElement>('change-passphrase-status');
 const browserKeyState=$<HTMLElement>('remember-browser-state');
@@ -67,9 +67,12 @@ const orphanCheck=$<HTMLButtonElement>('orphan-year-check');
 const orphanRecover=$<HTMLButtonElement>('orphan-year-recover');
 const orphanStatus=$<HTMLElement>('orphan-year-status');
 const detachedCheck=$<HTMLButtonElement>('detached-original-check');
+const detachedYearEndCheck=$<HTMLButtonElement>('detached-yearend-check');
 const detachedStatus=$<HTMLElement>('detached-original-status');
 const detachedList=$<HTMLElement>('detached-original-list');
-let detachedReport:DetachedOriginalReport|undefined;
+type DetachedRow={label:string;size:number;filename:string;retrieve:()=>Promise<Blob>;trash:()=>Promise<void>};
+type DetachedDisplayReport={rows:DetachedRow[];yearEnd:boolean;authorized:()=>boolean};
+let detachedReport:DetachedDisplayReport|undefined;
 let detachedPage=0;
 let preview: LoadedBackup | undefined;
 let initialSnapshot: ReplacementRestoreBaseline | undefined;
@@ -291,7 +294,10 @@ const operations: Record<string,Operation>={
  'orphan-year-check':{label:'年度データを検査',result:'orphan-year-status'},
  'orphan-year-recover':{label:'年度データを復旧',result:'orphan-year-status'},
  'write-lock-check':{label:'保存状態を確認・復旧',result:'write-lock-status'},
- 'detached-original-check':{label:'未参照PDFを検査',result:'detached-original-status'},
+ 'detached-original-check':{label:'本人の未参照PDFを検査',result:'detached-original-status'},
+ 'detached-yearend-check':{label:'年末調整の未参照PDFを検査',result:'detached-original-status'},
+ 'detached-original-trash':{label:'未参照PDF原本を整理',result:'detached-original-status'},
+ 'detached-original-download':{label:'PDF原本を回収',result:'detached-original-status'},
  'migrate-legacy-cloud':{label:'旧データを移行',result:'migrate-legacy-cloud-status'},
  'legacy-cleanup-check':{label:'旧データを検査',result:'legacy-cleanup-status'},
  'legacy-cleanup-delete':{label:'旧データを削除',result:'legacy-cleanup-status'},
@@ -299,6 +305,7 @@ const operations: Record<string,Operation>={
  'ye-restore-verify':{label:'従業員バックアップを検証',result:'ye-backup-status'},
  'ye-restore-commit':{label:'従業員データを復元',result:'ye-backup-status'},
  'ye-restore-resume':{label:'従業員データの復元を再開',result:'ye-backup-status'},
+ 'ye-restore-recheck':{label:'従業員データの復元状態を確認',result:'ye-backup-status'},
 };
 function selectSettingsOperation(code:string):void{
  currentOperation=operations[code]??null;operationResult=null;operationCancelled=false;
@@ -315,7 +322,7 @@ function settingsRetryTarget(code:string):object|string|undefined {
   case 'verify-button':case 'restore-add-inspect':return filePicker.files?.[0];
   case 'ye-restore-verify':return yearEndFile.files?.[0];
   case 'employer-directory-load':case 'employer-inventory-load':case 'export-button':
-  case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':
+  case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':case 'detached-yearend-check':
   case 'write-lock-check':case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
   // Destructive or partially completed operations need proof of the same target;
   // without it, keep the old important notice rather than clearing it incorrectly.
@@ -388,6 +395,27 @@ function showYearEndPlan(plan:YearEndRestorePreview){
 }
 
 
+function passwordPairReady(password:HTMLInputElement,confirmation:HTMLInputElement):boolean{
+ const short=[...password.value].length<12;
+ const mismatch=password.value!==confirmation.value;
+ const passwordError=password.value&&short?'12文字以上で入力してください。':'';
+ const confirmationError=confirmation.value&&mismatch?'パスワードが一致しません。':'';
+ setPasswordFieldError(password,passwordError);setPasswordFieldError(confirmation,confirmationError);
+ return !short&&!mismatch;
+}
+function setPasswordFieldError(input:HTMLInputElement,message:string):void{
+ const hint=document.getElementById(`${input.id}-error`);
+ if(hint)hint.textContent=message;
+ input.setAttribute('aria-invalid',String(Boolean(message)));
+}
+function passphraseReady():boolean{
+ const pair=passwordPairReady(changeNew,changeConfirm);
+ const short=[...changeCurrent.value].length<12;
+ const same=Boolean(changeNew.value)&&changeNew.value===changeCurrent.value;
+ setPasswordFieldError(changeCurrent,changeCurrent.value&&short?'12文字以上で入力してください。':'');
+ if(same)setPasswordFieldError(changeNew,'現在と異なるパスフレーズを指定してください。');
+ return pair&&!short&&!same;
+}
 function updateButtons(): void {
   settingsNavigation?.setBusy(busy);
   updateEmployerButtons();
@@ -397,16 +425,17 @@ function updateButtons(): void {
   if(!busy&&employerFocusTarget!==undefined){const target=employerEditButtons.get(employerFocusTarget);employerFocusTarget=undefined;const details=target?.closest('details');if(details)details.open=true;(target??(employerDirectoryAdd.hidden?employerDirectoryLoad:employerDirectoryAdd)).focus();}
   reportStatusTransition();
   orphanCheck.disabled=busy;orphanRecover.disabled=busy||!orphanYears?.length;
-  detachedCheck.disabled=busy;
+  detachedCheck.disabled=busy;detachedYearEndCheck.disabled=busy;
   $<HTMLButtonElement>('write-lock-check').disabled=busy;
-  detachedList.querySelectorAll<HTMLButtonElement>('button').forEach(button=>button.disabled=busy);
-  exportButton.disabled = busy;
-  yearEndExport.disabled=busy;yearEndVerify.disabled=busy||!yearEndFile.files?.length||!yearEndRestorePassword.value;
+  detachedList.querySelectorAll<HTMLButtonElement>('button').forEach(button=>button.disabled=busy||!detachedReport?.authorized()||button.dataset.pageBoundary==='true');
+  exportButton.disabled = !passwordPairReady(exportPassword,exportConfirm)||busy;
+  exportPassword.disabled=exportConfirm.disabled=busy;
+  yearEndExport.disabled=!passwordPairReady(yearEndPassword,yearEndConfirm)||busy;yearEndVerify.disabled=busy||!yearEndFile.files?.length||!yearEndRestorePassword.value;
   yearEndCommit.disabled=busy||!yearEndPreview||!yearEndPlan?.canRestore||!yearEndPlan.restorable;
   yearEndResume.disabled=busy||Boolean(yearEndResume.hidden)||!yearEndPreview;
   yearEndRecheck.disabled=busy||Boolean(yearEndRecheck.hidden)||!yearEndPreview;
   for(const item of [yearEndPassword,yearEndConfirm,yearEndFile,yearEndRestorePassword])item.disabled=busy;
-  changeButton.disabled=busy;
+  changeButton.disabled=!passphraseReady()||busy;
   browserKeyRegister.hidden=browserKeyStateValue!=='missing';
   browserKeyForget.hidden=browserKeyStateValue!=='saved';
   browserKeyRegister.disabled=busy||browserKeyStateValue!=='missing';
@@ -414,17 +443,19 @@ function updateButtons(): void {
   const logoutControl=document.getElementById('backup-cloud-logout') as HTMLButtonElement|null;
   if(logoutControl)logoutControl.disabled=busy||Boolean(logoutControl.hidden);
   cloudCheck.disabled=busy;cloudDelete.disabled=busy||!oldCloudPlan;localCheck.disabled=busy;localDelete.disabled=busy;
-  for(const item of [changeCurrent,changeNew,changeConfirm,changeAck])item.disabled=busy;
+  for(const item of [changeCurrent,changeNew,changeConfirm])item.disabled=busy;
   filePicker.disabled = busy;
   document.querySelector<HTMLButtonElement>('#migrate-legacy-cloud')?.toggleAttribute('disabled',busy);
   restorePassword.disabled = busy || !encryptedFile;
   verifyButton.disabled = busy || !filePicker.files?.length || (encryptedFile && !restorePassword.value);
   document.querySelectorAll<HTMLElement>('[data-personal-restore-stage]').forEach(panel=>panel.hidden=!preview);
   $<HTMLElement>('ye-restore-actions').hidden=!yearEndPreview||!yearEndPlan;
-  ack.disabled = busy || !preview;
-  restoreButton.disabled = busy || !preview || !ack.checked;
+  restoreButton.disabled = busy || !preview;
   addInspect.disabled=busy||!preview;
   addButton.disabled=busy||!preview||!addPlan||!addPlanAuthorized?.()||!(addPlan.add||addPlan.employersAdded);
+}
+for(const input of [exportPassword,exportConfirm,yearEndPassword,yearEndConfirm,changeCurrent,changeNew,changeConfirm]){
+ input.addEventListener('input',updateButtons);input.addEventListener('change',updateButtons);
 }
 function info(message: string, isError = false, detail = false, reason?:NoticeReason): void {
   status.textContent = isError||detail ? message : "";
@@ -436,13 +467,13 @@ function info(message: string, isError = false, detail = false, reason?:NoticeRe
 function resetPreview(): void {
   preview = undefined;
   addPlan=undefined;addPlanAuthorized=undefined;addPreview.textContent='ファイルを検証してから対象を確認してください。';
-  ack.checked = false;
   updateButtons();
 }
 exportButton.addEventListener('click', async () => {
   if (busy) return;
-  if (exportPassword.value !== exportConfirm.value) { info('2つのパスワードが一致しません。',true,false,'input'); return; }
-  if ([...exportPassword.value].length < 12) { info('パスワードは12文字以上にしてください。',true,false,'input'); return; }
+  const password=exportPassword.value;
+  if (password !== exportConfirm.value) { info('2つのパスワードが一致しません。',true,false,'input'); return; }
+  if ([...password].length < 12) { info('パスワードは12文字以上にしてください。',true,false,'input'); return; }
   selectSettingsOperation('export-button');busy = true; updateButtons(); info('暗号化バックアップを作成しています…');
   const started = performance.now();
   let step='OneDriveの原本PDFを確認しています…';
@@ -461,7 +492,7 @@ exportButton.addEventListener('click', async () => {
     if(employerDirectorySignature(await vault.readEmployerDirectory())!==employerDirectorySignature(employers))throw new Error('バックアップ中に勤務先一覧が更新されました。再実行してください。');
     const zip=await createBackup(records,employers);
     step='バックアップを暗号化しています…';display();
-    const blob = await encryptBackup(zip, exportPassword.value);
+    const blob = await encryptBackup(zip, password);
     const today = new Date();
     const stamp = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2,'0')}-${String(today.getHours()).padStart(2,'0')}${String(today.getMinutes()).padStart(2,'0')}${String(today.getSeconds()).padStart(2,'0')}`;
     const url = URL.createObjectURL(blob);
@@ -474,7 +505,7 @@ exportButton.addEventListener('click', async () => {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
     exportPassword.value = '';
     exportConfirm.value = '';
-    info(`暗号化バックアップを作成しました（${sizes(blob.size)}）。保存先でファイルがあることを確認してください。`,false,true);finishOperation('success');
+    finishOperation('success',`暗号化バックアップを作成しました（${sizes(blob.size)}）。保存先でファイルがあることを確認してください。`);
   } catch (error) { info(`バックアップに失敗しました: ${error instanceof Error ? error.message : String(error)}`,true,false,noticeReason(error)); }
   finally { if(timer)clearInterval(timer);busy = false;updateButtons(); }
 });
@@ -522,9 +553,8 @@ verifyButton.addEventListener('click', async () => {
   if (!file || busy || (encryptedFile && !restorePassword.value)) return;
   await verifyRestore(file, encryptedFile ? restorePassword.value : undefined);
 });
-ack.addEventListener('change', updateButtons);
 restoreButton.addEventListener('click', async () => {
-  if (busy || !preview || !ack.checked) return;
+  if (busy || !preview) return;
   const data = preview;
   let authorized:()=>boolean=()=>false;
   // The strict replacement baseline belongs to this destructive operation,
@@ -536,16 +566,16 @@ restoreButton.addEventListener('click', async () => {
     await cloudVault();
     authorized=captureOperationAuthorization();
     const baseline=await inspectReplacementRestoreBaseline();
-    if(!authorized()||preview!==data||!ack.checked)throw new Error('復元対象または認証状態が変更されました。再確認してください。');
+    if(!authorized()||preview!==data)throw new Error('復元対象または認証状態が変更されました。再確認してください。');
     initialSnapshot=baseline;
     cancelOperation();
   } catch(error) {
     info(`置き換え対象を確認できませんでした: ${error instanceof Error?error.message:String(error)}`,true,false,noticeReason(error));
   } finally {busy=false;updateButtons();}
-  if(!initialSnapshot||!authorized()||preview!==data||!ack.checked)return;
+  if(!initialSnapshot||!authorized()||preview!==data)return;
   const snapshot = {...initialSnapshot};
   const count=snapshot.count,sourceSnapshot=initialSnapshot;
-  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&ack.checked&&initialSnapshot===sourceSnapshot,authorized)) return;
+  if (!await approveSettings({title:'本人用バックアップを置き換えて復元',subject:`現在 ${count}件 → バックアップ ${data.records.length}件`,details:['現在の明細を削除し、バックアップの全件で完全に置き換えます。','全明細を照合します。置換対象外の暗号化PDF原本は保全し、設定から別途整理できます。','現在のデータを別途バックアップしたことを確認してください。'],tone:'danger',acceptLabel:'置き換えて復元'},()=>!busy&&preview===data&&initialSnapshot===sourceSnapshot,authorized)) return;
   selectSettingsOperation('restore-button');busy = true; updateButtons(); info('全件復元中です。操作完了を確認してください…');
   try {
     await replaceAllRecords(data.records, snapshot,data.employers,authorized);finishOperation('success');
@@ -586,11 +616,11 @@ addButton.addEventListener('click',async()=>{
  selectSettingsOperation('restore-add-button');busy=true;updateButtons();info('追加復元の対象を再検査しています…');
  try{
   const result=await restoreAdditiveRecords(data.records,plan.signature,data.employers,authorized,stage=>info(stage));
-  addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
+  addPlan=undefined;addPlanAuthorized=undefined;
   addPreview.textContent=`追加復元完了：明細 ${result.add}件・勤務先 ${result.employersAdded}件。再確認する場合は対象を検査してください。`;
   status.textContent='';finishOperation('success');
  }catch(error){
-  addPlan=undefined;addPlanAuthorized=undefined;ack.checked=false;
+  addPlan=undefined;addPlanAuthorized=undefined;
   addPreview.textContent='追加復元を中断しました。既に追加された明細がある可能性があります。最新の対象を確認してください。未参照PDFがある場合は設定から復旧してください。';
   info(`${addPreview.textContent} ${error instanceof Error?error.message:String(error)}`,true,false,noticeReason(error));finishOperation('partial');
  }finally{busy=false;updateButtons();}
@@ -788,29 +818,28 @@ window.addEventListener('beforeunload',event=>{
 });
 changeButton.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
- if(changeNew.value!==changeConfirm.value){changeStatus.textContent='新しいパスフレーズが一致しません。';return;}
- if([...changeCurrent.value].length<12||[...changeNew.value].length<12){changeStatus.textContent='現在・新しいパスフレーズを12文字以上で入力してください。';return;}
- if(changeCurrent.value===changeNew.value){changeStatus.textContent='現在と異なるパスフレーズを指定してください。';return;}
- if(!changeAck.checked){changeStatus.textContent='バックアップと他タブの終了を確認してください。';return;}
+ if(!passphraseReady())return;
  const currentPass=changeCurrent.value,newPass=changeNew.value;
- if(!await approveSettings({title:'保管庫のパスフレーズを変更',details:['OneDriveの全暗号ファイルを新しい鍵へ移行します。','完了まで画面移動はできません。バックアップと他タブの終了を確認してください。'],tone:'warning',acceptLabel:'鍵の変更を開始'},()=>!busy&&changeAck.checked&&changeCurrent.value===currentPass&&changeNew.value===newPass&&changeConfirm.value===newPass))return;
+ if(!await approveSettings({title:'保管庫のパスフレーズを変更',details:['OneDriveの全暗号ファイルを新しい鍵へ移行します。','完了まで画面移動はできません。バックアップと他タブの終了を確認してください。'],tone:'warning',acceptLabel:'鍵の変更を開始'},()=>!busy&&changeCurrent.value===currentPass&&changeNew.value===newPass&&changeConfirm.value===newPass))return;
  selectSettingsOperation('change-passphrase-button');busy=true;updateButtons();
  const started=performance.now();let stage='変更の準備中…';
- const report=()=>{changeStatus.textContent=`${stage}（経過 ${Math.round((performance.now()-started)/1000)}秒）`;};
+ changeStatus.textContent='';
+ const report=()=>appStatus.show('loading',`${stage}（経過 ${Math.round((performance.now()-started)/1000)}秒）`,false,{scope:notificationScope});
  const timer=setInterval(report,1000);
  try{
   const vault=await cloudVault();
   clearNavigationSnapshot();
-  await vault.changePassphrase(currentPass,newPass,value=>{stage=value;report();});
+  report();await vault.changePassphrase(currentPass,newPass,value=>{stage=value;report();});
   // 移行はこの時点でOneDriveに確定済み。旧タブ鍵を消し、メモリ鍵を更新する。
-  changeCurrent.value='';changeNew.value='';changeConfirm.value='';changeAck.checked=false;
+  changeCurrent.value='';changeNew.value='';changeConfirm.value='';
   let remembered:'updated'|'not-registered'|'storage-warning';
   try{remembered=await refreshSessionAfterKeyRotation();notificationScope=appStatus.begin('change-passphrase-button');}
   catch{changeStatus.textContent='OneDriveの変更は完了しました。セッションの引継ぎに失敗したため、次回は新しいパスフレーズで解除してください。';finishOperation('partial');return;}
-  changeStatus.textContent=remembered==='updated'?'パスフレーズを変更し、このブラウザの記憶鍵も更新しました。':
+  const message=remembered==='updated'?'パスフレーズを変更し、このブラウザの記憶鍵も更新しました。':
    remembered==='storage-warning'?'パスフレーズの変更は完了しましたが、ブラウザ記憶の更新・削除を確認できませんでした。設定から確認してください。':
    'パスフレーズを変更しました。次回の解除には新しいパスフレーズを使用してください。';
-  finishOperation(remembered==='storage-warning'?'partial':'success');
+  if(remembered==='storage-warning')changeStatus.textContent=message;
+  finishOperation(remembered==='storage-warning'?'partial':'success',remembered==='storage-warning'?undefined:message);
   await refreshBrowserKeyState();
  }catch(error){finishOperation('partial',undefined,noticeReason(error));changeStatus.textContent=`変更を完了できませんでした: ${error instanceof Error?error.message:String(error)}`;}
  finally{clearInterval(timer);busy=false;updateButtons();}
@@ -840,73 +869,110 @@ cloudDelete.addEventListener('click',()=>{void(async()=>{
  }catch(error){finishOperation('partial',undefined,noticeReason(error));cloudStatus.textContent=`途中で停止しました。残りの対象を再確認してください：${error instanceof Error?error.message:String(error)}`;}
  finally{busy=false;updateButtons();}
 })()});
-// 暗号化原本の管理は本人用のみ。どの操作も最新年度・索引・原本ETagを再検証する。
+// 共通の原本管理UI。本人と年末調整の参照判定はそれぞれの保存領域で行う。
 function clearDetachedReport():void{detachedReport=undefined;detachedPage=0;detachedList.replaceChildren();}
 function detachedItemLabel(item:DetachedOriginal):string{return `${item.month} / ${item.uuid.slice(0,8)}… / ${sizes(item.size)}`;}
-async function downloadDetached(item:DetachedOriginal,report:DetachedOriginalReport):Promise<void>{
-  const vault=await cloudVault();
-  const pdf=await vault.retrieveDetachedOriginal(report,item);
+async function downloadDetached(item:DetachedRow,report:DetachedDisplayReport):Promise<void>{
+  const pdf=await item.retrieve();
+  if(!report.authorized()||detachedReport!==report)throw new Error('認証状態が変更されました。');
   const link=document.createElement('a');
   const url=URL.createObjectURL(pdf);
   try{
-    link.href=url;link.download=`payroll-unreferenced-${item.month}-${item.uuid}.pdf`;
+    link.href=url;link.download=item.filename;
     document.body.append(link);link.click();link.remove();
   }finally{setTimeout(()=>URL.revokeObjectURL(url),30_000);}
 }
-function renderDetachedReport(report:DetachedOriginalReport):void{
+function viewDetached(item:DetachedRow,report:DetachedDisplayReport):void{
+ const handoffAuthorized=capturePdfHandoffAuthorization();
+ const current=()=>handoffAuthorized()&&report.authorized()&&detachedReport===report;
+ if(busy||!current())return;
+ try{
+  openYearEndPdf(crypto.randomUUID(),async()=>{
+   if(!current())throw new Error('認証状態または検査結果が変更されました。設定から開き直してください。');
+   const pdf=await asVerifiedPdfBlob(await item.retrieve());
+   if(!current())throw new Error('認証状態または検査結果が変更されました。設定から開き直してください。');
+   return {pdf,fileName:item.filename};
+  });
+ }catch{appStatus.error('PDF原本を開けませんでした。設定から開き直してください。');}
+}
+function renderDetachedReport(report:DetachedDisplayReport):void{
   detachedList.replaceChildren();
-  const pages=Math.ceil(report.originals.length/200);
+  const pages=Math.ceil(report.rows.length/200);
   detachedPage=Math.min(detachedPage,Math.max(0,pages-1));
-  for(const item of report.originals.slice(detachedPage*200,(detachedPage+1)*200)){
+  for(const item of report.rows.slice(detachedPage*200,(detachedPage+1)*200)){
     const row=document.createElement('li');row.className='detached-original-row';
-    const name=document.createElement('span');name.textContent=detachedItemLabel(item);
+    const name=document.createElement('span');name.textContent=item.label;
     const actions=document.createElement('div');actions.className='detached-original-actions';
+    const view=document.createElement('button');view.type='button';view.className='btn btn--secondary';view.textContent='原本を見る';
+    view.addEventListener('click',()=>viewDetached(item,report));
     const retrieve=document.createElement('button');retrieve.type='button';retrieve.className='btn btn--secondary';retrieve.textContent='PDFを回収';
     retrieve.addEventListener('click',()=>{void(async()=>{
-      if(busy||!detachedReport)return;
-      busy=true;updateButtons();detachedStatus.textContent='原本を復号・検証しています…';
-      try{await downloadDetached(item,report);detachedStatus.textContent='PDFをダウンロードしました。再登録する場合はアップロード画面から取り込んでください。';}
-      catch(error){clearDetachedReport();detachedStatus.textContent=`原本の回収に失敗しました。再検査してください：${error instanceof Error?error.message:String(error)}`;}
+      if(busy||detachedReport!==report||!report.authorized())return;
+      selectSettingsOperation('detached-original-download');busy=true;updateButtons();
+      try{await downloadDetached(item,report);finishOperation('success',`PDFをダウンロードしました。再登録する場合は${report.yearEnd?'年末調整':'アップロード'}画面から取り込んでください。`);}
+      catch(error){clearDetachedReport();detachedStatus.textContent='原本の回収に失敗しました。再検査してください。';finishOperation('error',undefined,noticeReason(error));}
       finally{busy=false;updateButtons();}
     })();});
     const trash=document.createElement('button');trash.type='button';trash.className='btn btn--danger-outline';trash.textContent='ごみ箱へ移動';
     trash.addEventListener('click',()=>{void(async()=>{
-      if(busy||!detachedReport)return;
-      if(!await approveSettings({title:'未参照PDF原本を整理',subject:detachedItemLabel(item),details:['現在の本人明細から参照されていないPDFをOneDriveのごみ箱へ移動します。','削除済み明細の原本だけでなく、保存中断で残ったPDFの可能性もあります。旧世代にある同じ原本の情報は暗号化索引に記録し、別途確認した旧世代整理に利用します。','バックアップを別途保存したことを確認してください。'],tone:'danger',requiredText:'原本整理',acceptLabel:'ごみ箱へ移動'},()=>!busy&&detachedReport===report))return;
-      busy=true;updateButtons();detachedStatus.textContent='参照先と原本の内容を再検証しています…';
+      if(busy||detachedReport!==report||!report.authorized())return;
+      const details=report.yearEnd?['現在の従業員の全年度明細から参照されていないPDFをOneDriveのごみ箱へ移動します。','削除済み明細だけでなく、保存中断で残ったPDFの可能性もあります。旧暗号世代の原本は別途「旧暗号データを整理」で管理してください。','バックアップを別途保存したことを確認してください。']:['現在の本人明細から参照されていないPDFをOneDriveのごみ箱へ移動します。','削除済み明細の原本だけでなく、保存中断で残ったPDFの可能性もあります。旧世代にある同じ原本の情報は暗号化索引に記録し、別途確認した旧世代整理に利用します。','バックアップを別途保存したことを確認してください。'];
+      if(!await approveSettings({title:'未参照PDF原本を整理',subject:item.label,details,tone:'danger',acceptLabel:'ごみ箱へ移動'},()=>!busy&&detachedReport===report,report.authorized))return;
+      selectSettingsOperation('detached-original-trash');busy=true;updateButtons();
       try{
-        const vault=await cloudVault();
-        await vault.trashDetachedOriginal(report,item);
-        clearDetachedReport();
-        detachedStatus.textContent='PDF原本をごみ箱へ移動しました。完全消去が必要ならOneDrive側のごみ箱も確認してください。残りの原本を見るには再検査してください。';
-      }catch(error){clearDetachedReport();detachedStatus.textContent=`原本整理を中断しました。最新の状態を再検査してください：${error instanceof Error?error.message:String(error)}`;}
+        await item.trash();
+        // A delete can change the index ETag/receipt; rebuild all row closures
+        // from fresh evidence rather than reusing the old inspection report.
+        try{
+          await refreshDetached(report.yearEnd,report.authorized);
+          finishOperation('success','PDF原本をごみ箱へ移動しました。');
+        }catch(error){
+          clearDetachedReport();detachedStatus.textContent='PDF原本はごみ箱へ移動しましたが、残りの一覧を更新できませんでした。再検査してください。';
+          finishOperation('partial',detachedStatus.textContent,noticeReason(error));
+        }
+      }catch(error){clearDetachedReport();detachedStatus.textContent='原本整理を中断しました。最新の状態を再検査し、OneDriveのごみ箱も確認してください。';finishOperation('error',undefined,noticeReason(error));}
       finally{busy=false;updateButtons();}
     })();});
-    actions.append(retrieve,trash);row.append(name,actions);detachedList.append(row);
+    actions.append(view,retrieve,trash);row.append(name,actions);detachedList.append(row);
   }
   if(pages>1){
     const pager=document.createElement('li');pager.className='detached-original-pager';
-    const prev=document.createElement('button');prev.type='button';prev.className='btn btn--secondary';prev.textContent='前の200件';prev.disabled=detachedPage===0;
-    const next=document.createElement('button');next.type='button';next.className='btn btn--secondary';next.textContent='次の200件';next.disabled=detachedPage>=pages-1;
+    const prev=document.createElement('button');prev.type='button';prev.className='btn btn--secondary';prev.textContent='前の200件';prev.dataset.pageBoundary=String(detachedPage===0);prev.disabled=detachedPage===0;
+    const next=document.createElement('button');next.type='button';next.className='btn btn--secondary';next.textContent='次の200件';next.dataset.pageBoundary=String(detachedPage>=pages-1);next.disabled=detachedPage>=pages-1;
     const current=document.createElement('span');current.textContent=`${detachedPage+1} / ${pages}ページ`;
-    prev.addEventListener('click',()=>{detachedPage--;renderDetachedReport(report);});
-    next.addEventListener('click',()=>{detachedPage++;renderDetachedReport(report);});
+    prev.addEventListener('click',()=>{if(!busy&&detachedReport===report&&report.authorized()&&detachedPage>0){detachedPage--;renderDetachedReport(report);}});
+    next.addEventListener('click',()=>{if(!busy&&detachedReport===report&&report.authorized()&&detachedPage<pages-1){detachedPage++;renderDetachedReport(report);}});
     pager.append(prev,current,next);detachedList.append(pager);
   }
 }
-detachedCheck.addEventListener('click',()=>{void(async()=>{
+async function refreshDetached(yearEnd:boolean,authorized:()=>boolean,existingVault?:Awaited<ReturnType<typeof cloudVault>>):Promise<void>{
+    if(!authorized())throw new Error('認証状態が変更されました。');
+    const vault=existingVault??await cloudVault();
+    const rows:DetachedRow[]=yearEnd?(await yearEndRepo.inspectDetachedOriginals()).flatMap(report=>report.originals.map(item=>({
+      label:`${report.label} / ${item.name.slice(0,8)}… / ${sizes(item.size)}`,size:item.size,filename:`payroll-yearend-unreferenced-${item.name.slice(0,-4)}.pdf`,
+      retrieve:()=>yearEndRepo.retrieveDetachedOriginal(report,item),trash:()=>yearEndRepo.trashDetachedOriginal(report,item),
+    }))):await (async()=>{
+      const report=await vault.inspectDetachedOriginals();
+      return report.originals.map(item=>({label:detachedItemLabel(item),size:item.size,filename:`payroll-unreferenced-${item.month}-${item.uuid}.pdf`,retrieve:()=>vault.retrieveDetachedOriginal(report,item),trash:()=>vault.trashDetachedOriginal(report,item,async()=>{if(!authorized())throw new Error('認証状態が変更されました。');})}));
+    })();
+    if(!authorized())throw new Error('認証状態が変更されました。');
+    const report={rows,yearEnd,authorized};detachedReport=report;renderDetachedReport(report);
+    const scope=yearEnd?'年末調整':'本人';
+    detachedStatus.textContent=rows.length
+      ?`${scope}：未参照の暗号化PDF原本 ${rows.length}件（${sizes(rows.reduce((sum,item)=>sum+item.size,0))}）。削除済み明細・中断した保存の区別はできません。${rows.length>200?'200件ずつ表示します。':''}`
+      :`${scope}：未参照の暗号化PDF原本はありません。`;
+}
+async function inspectDetached(yearEnd:boolean):Promise<void>{
   if(busy)return;
-  clearDetachedReport();selectSettingsOperation('detached-original-check');busy=true;updateButtons();detachedStatus.textContent='OneDriveの全年度と暗号化PDF原本を照合しています…';
+  clearDetachedReport();detachedStatus.textContent='';selectSettingsOperation(yearEnd?'detached-yearend-check':'detached-original-check');busy=true;updateButtons();
   try{
     const vault=await cloudVault();
-    const report=await vault.inspectDetachedOriginals();
-    detachedReport=report;renderDetachedReport(report);
-    detachedStatus.textContent=report.originals.length
-      ?`未参照の暗号化PDF原本 ${report.originals.length}件（${sizes(report.originals.reduce((sum,item)=>sum+item.size,0))}）。削除済み明細・中断した保存の区別はできません。${report.originals.length>200?'200件ずつ表示します。':''}`
-      :'未参照の暗号化PDF原本はありません。';finishOperation('success');
-  }catch(error){finishOperation('error',undefined,noticeReason(error));clearDetachedReport();detachedStatus.textContent=`原本を検査できませんでした：${error instanceof Error?error.message:String(error)}`;}
+    await refreshDetached(yearEnd,captureOperationAuthorization(),vault);finishOperation('success');
+  }catch(error){finishOperation('error',undefined,noticeReason(error));clearDetachedReport();detachedStatus.textContent='原本を検査できませんでした。保存状態を確認して再検査してください。';}
   finally{busy=false;updateButtons();}
-})()});
+}
+detachedCheck.addEventListener('click',()=>{void inspectDetached(false);});
+detachedYearEndCheck.addEventListener('click',()=>{void inspectDetached(true);});
 // 旧DBは任意検査可能。削除時はOneDriveの全件照合に成功した場合のみ実行する。
 localCheck.addEventListener('click',()=>{void(async()=>{
  if(busy)return;selectSettingsOperation('legacy-cleanup-check');busy=true;updateButtons();
@@ -942,7 +1008,7 @@ function invalidateYearEndPreview(message='暗号化バックアップを選択�
 }
 yearEndFile.addEventListener('change',()=>invalidateYearEndPreview());
 yearEndRestorePassword.addEventListener('input',()=>invalidateYearEndPreview('パスワードを入力し、ファイルを検証してください。'));
-function reportYearEnd(message:string){yearEndStatus.textContent=message;}
+function reportYearEnd(message:string){appStatus.show('loading',message,false,{scope:notificationScope});}
 async function diagnoseIncompleteYearEndRestore(backup:YearEndBackupData,context:'failure'|'manual'='failure'):Promise<boolean>{
  yearEndResume.hidden=true;yearEndDiagnosis.hidden=false;
  try{
@@ -967,24 +1033,25 @@ async function diagnoseIncompleteYearEndRestore(backup:YearEndBackupData,context
 
 function yearEndError(error:unknown){
  const message=error instanceof Error?error.message:'操作に失敗しました。';
- reportYearEnd(`処理を完了できませんでした：${message}`);
+ yearEndStatus.textContent=`処理を完了できませんでした：${message}`;
 }
 yearEndExport.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
- if(yearEndPassword.value!==yearEndConfirm.value){reportYearEnd('バックアップ用パスワードが一致しません。');return;}
- if([...yearEndPassword.value].length<12){reportYearEnd('パスワードは12文字以上にしてください。');return;}
- selectSettingsOperation('ye-backup-export');busy=true;updateButtons();reportYearEnd('OneDriveの従業員情報・原本PDFを検証しています…');
+ const password=yearEndPassword.value;
+ if(password!==yearEndConfirm.value){updateButtons();return;}
+ if([...password].length<12){updateButtons();return;}
+ selectSettingsOperation('ye-backup-export');busy=true;updateButtons();yearEndStatus.textContent='';reportYearEnd('OneDriveの従業員情報・原本PDFを検証しています…');
  try{
   const data=await yearEndRepo.exportBackupSnapshot(reportYearEnd);
   reportYearEnd('年末調整バックアップZIPを構築・暗号化しています…');
   const zip=await createYearEndBackup(data);
-  const encrypted=await encryptBackup(zip,yearEndPassword.value);
+  const encrypted=await encryptBackup(zip,password);
   const stamp=new Date().toISOString().replace(/[:.]/g,'').replace('T','-').slice(0,15);
   const url=URL.createObjectURL(encrypted);
   const anchor=document.createElement('a');anchor.href=url;anchor.download=`payroll-year-end-${stamp}.payroll`;
   document.body.append(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30_000);
   yearEndPassword.value='';yearEndConfirm.value='';
-  reportYearEnd(`従業員 ${data.persons.length}名、原本 ${data.persons.reduce((n,p)=>n+p.originals.length,0)}件の暗号化バックアップを生成しました（${sizes(encrypted.size)}）。ファイルが保存されたことを確認してください。`);finishOperation('success');
+  finishOperation('success',`従業員 ${data.persons.length}名、原本 ${data.persons.reduce((n,p)=>n+p.originals.length,0)}件の暗号化バックアップを生成しました（${sizes(encrypted.size)}）。ファイルが保存されたことを確認してください。`);
  }catch(error){finishOperation('error',undefined,noticeReason(error));yearEndError(error);}
  finally{busy=false;updateButtons();}
 })()});
@@ -992,7 +1059,7 @@ yearEndVerify.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
  const file=yearEndFile.files?.[0];if(!file)return;
  invalidateYearEndPreview('バックアップ内容を検証しています…');
- selectSettingsOperation('ye-restore-verify');busy=true;updateButtons();reportYearEnd('年末調整のバックアップを復号・検証しています…');
+ selectSettingsOperation('ye-restore-verify');busy=true;updateButtons();yearEndStatus.textContent='';reportYearEnd('年末調整のバックアップを復号・検証しています…');
  try{
   if(!await isEncryptedBackup(file))throw new Error('暗号化された.payrollファイルだけを受け付けます。');
   const decoded=await decryptBackup(file,yearEndRestorePassword.value);
@@ -1008,7 +1075,7 @@ yearEndVerify.addEventListener('click',()=>{void(async()=>{
    (plan.canRestore?(plan.restorable?`復元対象は${plan.restorable}名です。`:'復元対象の従業員はいません。'):'OneDriveに未完了・不整合の可能性があるため、復元を開始できません。')+
    (plan.sameNameCollisions?`同名の別データが${plan.sameNameCollisions}名追加されます。従業員別一覧を確認してください。`:'');
   if(!plan.canRestore){yearEndRecheck.hidden=false;await diagnoseIncompleteYearEndRestore(data);}
-  reportYearEnd(plan.canRestore?'バックアップの完全性検査が完了しました。':'バックアップは検証済みです。OneDriveの保存状態を確認してください。');finishOperation(plan.canRestore?'success':'partial');
+  finishOperation(plan.canRestore?'success':'partial',plan.canRestore?'バックアップの完全性検査が完了しました。':'バックアップは検証済みです。OneDriveの保存状態を確認してください。');
  }catch(error){finishOperation('error',undefined,noticeReason(error));yearEndError(error);invalidateYearEndPreview('バックアップの検証に失敗しました。OneDriveのデータは変更していません。');}
  finally{busy=false;updateButtons();}
 })()});
@@ -1017,11 +1084,11 @@ yearEndCommit.addEventListener('click',()=>{void(async()=>{
  const data=yearEndPreview;
  const plan=yearEndPlan;
  if(!await approveSettings({title:'年末調整の従業員を追加復元',subject:`復元 ${plan.restorable}名・登録済み ${plan.skipped}名は維持`,details:[...(plan.sameNameCollisions?[`注意：同名の別データが${plan.sameNameCollisions}名追加されます。`]:[]),'登録済み従業員は上書きせず、未登録・削除済みの従業員だけを追加します。','索引不整合・孤立ファイルがあれば中止します。'],tone:'warning',acceptLabel:'従業員を追加復元'},()=>!busy&&yearEndPreview===data&&yearEndPlan===plan))return;
- selectSettingsOperation('ye-restore-commit');busy=true;updateButtons();reportYearEnd('従業員データの復元を開始しています…');
+ selectSettingsOperation('ye-restore-commit');busy=true;updateButtons();yearEndStatus.textContent='';reportYearEnd('従業員データの復元を開始しています…');
  try{
   const result=await yearEndRepo.restoreBackupSnapshot(data,reportYearEnd);
   invalidateYearEndPreview('復元完了。年末調整画面から内容を確認してください。');
-  yearEndFile.value='';reportYearEnd(`従業員 ${result.restored}名を復元しました（既存の ${result.skipped}名は変更なし）。`);finishOperation('success');
+  yearEndFile.value='';finishOperation('success',`従業員 ${result.restored}名を復元しました（既存の ${result.skipped}名は変更なし）。`);
  }catch(error){finishOperation('partial',undefined,noticeReason(error));
   yearEndRecheck.hidden=false;yearEndPlan=undefined;
   yearEndPreviewLabel.textContent='復元は完了していません。下の保存状況を確認してください。';
@@ -1034,11 +1101,11 @@ yearEndResume.addEventListener('click',()=>{void(async()=>{
  if(busy||!yearEndPreview||yearEndResume.hidden)return;
  const data=yearEndPreview;
  if(!await approveSettings({title:'従業員データの復元を再開',details:['保存途中の暗号化ファイルを選択中のバックアップとすべて照合します。','一致するファイルは利用し、不足分のみ新規保存して、最後に従業員索引へ登録します。','一致しないファイル・未知の項目があれば書き込まず停止します。'],tone:'warning',acceptLabel:'復元を再開'},()=>!busy&&yearEndPreview===data&&!yearEndResume.hidden))return;
- selectSettingsOperation('ye-restore-resume');busy=true;updateButtons();reportYearEnd('復元途中のデータを照合しています…');
+ selectSettingsOperation('ye-restore-resume');busy=true;updateButtons();yearEndStatus.textContent='';reportYearEnd('復元途中のデータを照合しています…');
  try{
   const result=await yearEndRepo.restoreBackupSnapshot(data,reportYearEnd,{resumeVerifiedOrphans:true});
   invalidateYearEndPreview('復元完了。年末調整画面から内容を確認してください。');
-  yearEndFile.value='';reportYearEnd(`従業員 ${result.restored}名の復元を完了しました（既存の ${result.skipped}名は変更なし）。`);finishOperation('success');
+  yearEndFile.value='';finishOperation('success',`従業員 ${result.restored}名の復元を完了しました（既存の ${result.skipped}名は変更なし）。`);
  }catch(error){finishOperation('partial',undefined,noticeReason(error));yearEndRecheck.hidden=false;yearEndError(error);await diagnoseIncompleteYearEndRestore(data);}
  finally{busy=false;updateButtons();}
 })()});
@@ -1046,7 +1113,7 @@ yearEndResume.addEventListener('click',()=>{void(async()=>{
 // Available after backup verification, including after browser restart. Read-only: never retries the restore.
 yearEndRecheck.addEventListener('click',()=>{void(async()=>{
  if(busy||!yearEndPreview||yearEndRecheck.hidden)return;
- busy=true;yearEndResume.hidden=true;yearEndPlan=undefined;
+ selectSettingsOperation('ye-restore-recheck');busy=true;yearEndResume.hidden=true;yearEndPlan=undefined;yearEndStatus.textContent='';
  updateButtons();reportYearEnd('OneDriveの復元状態を確認しています…');
  try{
   const data=yearEndPreview;
@@ -1056,11 +1123,11 @@ yearEndRecheck.addEventListener('click',()=>{void(async()=>{
   if(!inspected){
    // A read failure cannot confirm a safe restore plan.
    yearEndPlan=undefined;
-   reportYearEnd('OneDriveの復元状態を確認できませんでした。通信状態を確認して再試行してください。');
+   finishOperation('error','OneDriveの復元状態を確認できませんでした。通信状態を確認して再試行してください。');
   }else if(plan.canRestore){
-   reportYearEnd('復元状態を確認しました。最新の復元対象を確認してから操作してください。');
-  }else reportYearEnd('安全に復元を開始できないデータがあります。診断結果を確認してください。');
- }catch(error){yearEndPlan=undefined;yearEndResume.hidden=true;yearEndError(error);}
+   finishOperation('success','復元状態を確認しました。最新の復元対象を確認してから操作してください。');
+  }else finishOperation('partial','安全に復元を開始できないデータがあります。診断結果を確認してください。');
+ }catch(error){yearEndPlan=undefined;yearEndResume.hidden=true;yearEndError(error);finishOperation('error',undefined,noticeReason(error));}
  finally{busy=false;updateButtons();}
 })()});
 

@@ -2,7 +2,7 @@
 import {cloudVault,captureOperationAuthorization} from '../cloud/auth';
 import {mutationEpoch} from '../cloud/snapshot';
 import {encryptJson,decryptJson,encryptBytes,decryptBytes} from '../cloud/crypto';
-import {isCollision,type RemoteFile,type PayrollWriteState} from '../cloud/graph';
+import {isCollision,type RemoteFile,type PayrollWriteState,type CloudFolderItem} from '../cloud/graph';
 import {beginPerfOperation} from '../cloud/perf';
 import {yearEndPdfName,yearEndUpdatedPdfName} from '../storage/fileNaming';
 import {MAX_TOTAL_PDF_BYTES} from '../storage/storageLimits';
@@ -10,7 +10,7 @@ import type {VerifiedYearEndPdf} from './pdfExport';
 import type {YearEndBackupData} from './backup';
 import {
  asPersonId,asDocumentId,randomPersonId,randomDocumentId,isUuid,validYear,validDate,monthOf,checkedMoney,documentAmountWarnings,
- emptyIndex,emptyYear,validateIndex,validateProfile,validateYear,forecastPreview,bonusEstimatePreview,validYearMemo,type PersonId,type PersonIndex,
+ emptyIndex,emptyYear,validateIndex,validateProfile,validateYear,forecastPreview,editorForecastPreview,bonusEstimatePreview,validYearMemo,type PersonId,type PersonIndex,
  type PersonProfile,type PersonIndexEntry,type YearData,type DocumentRecord,type DraftDocument,type ForecastPreview,type EstimateMethod,type Estimate,
 } from './model';
 
@@ -62,7 +62,15 @@ export interface YearEndRestorePreview {
  restorable:number;skipped:number;blocked:number;sameNameCollisions:number;canRestore:boolean;warning:string;
 }
 
+export interface YearEndDetachedReport {
+ personId:PersonId; label:string; originals:CloudFolderItem[];
+}
+interface YearEndDetachedProof {access:Access; signature:string; authorized:()=>boolean}
+const detachedVersion=(file:{id:string;etag:string;size?:number})=>[file.id,file.etag,file.size];
+const detachedItem=(file:CloudFolderItem)=>JSON.stringify([file.name,file.id,file.etag,file.size,file.folder]);
+
 export class YearEndRepository {
+ private detachedProofs=new WeakMap<YearEndDetachedReport,YearEndDetachedProof>();
  // Read-only, bounded, verified in-memory snapshots. No persistent cache.
  // Save/modify/delete paths intentionally NEVER use these snapshots.
  // In-memory only: retry the same selected File in the exact original vault/person/year.
@@ -875,7 +883,7 @@ export class YearEndRepository {
   });
  }
  /** Delete one saved record with optimistic ETag protection. Invalidate forecasts
-  * that reference it; move the encrypted PDF to OneDrive trash after the cutover. */
+  * that reference it; retain the encrypted PDF for explicit original management. */
  async deleteDocument(id:PersonId,year:number,documentId:string):Promise<{cleanupPending:boolean}>{
   return this.withMutation(async a=>{
   asDocumentId(documentId);asPersonId(id);
@@ -944,8 +952,8 @@ export class YearEndRepository {
   * Protect against changed salary references, old estimates and other-tab edits. */
  async replaceIncomeForecasts(id:PersonId,year:number,method:EstimateMethod,months:string[],overrides:Record<string,number>,
   previousEstimates:Estimate[],previousNoPaymentMonths:string[],expectedReferences:ForecastPreview['references'],
-   previousBonusEstimates:Estimate[],bonusDraft?:{month:string;amount:number}|{month:string;remove:true},
-   salaryUpdate=true):Promise<YearData>{
+   previousBonusEstimates:Estimate[],bonusDraft?:{month:string;amount:number}|{month:string;remove:true}|Array<{month:string;amount:number}|{month:string;remove:true}>,
+   salaryUpdate=true,manualMonths:readonly string[]=[],retainedMonths?:readonly string[]):Promise<YearData>{
   return this.withMutation(async a=>{
   asPersonId(id);
   const perf=yearEndPerf('yearend-forecast');let perfSuccess=false;
@@ -956,11 +964,13 @@ export class YearEndRepository {
    JSON.stringify(context.data.bonusEstimates)!==JSON.stringify(previousBonusEstimates))
    throw new Error('別の画面で見込みが変更されました。再読み込みしてから保存してください。');
   const compatible={...context.data,noPaymentMonths:[]};
-   const fresh=salaryUpdate&&months.length?forecastPreview(compatible,method,months,overrides):null;
+   const fresh=salaryUpdate&&months.length?(retainedMonths===undefined?forecastPreview(compatible,method,months,overrides):editorForecastPreview(compatible,method,months,overrides,manualMonths,retainedMonths)):null;
    if(salaryUpdate&&JSON.stringify(fresh?.references??[])!==JSON.stringify(expectedReferences))
     throw new Error('確定給与の参照先が変更されました。再読み込みしてから保存してください。');
   let bonusEstimates=context.data.bonusEstimates;
-  if(bonusDraft){
+  const bonusChanges=Array.isArray(bonusDraft)?bonusDraft:bonusDraft?[bonusDraft]:[];
+  if(bonusChanges.length>12||new Set(bonusChanges.map(e=>e.month)).size!==bonusChanges.length)throw new Error('賞与見込みの支給月が重複しています。');
+  for(const bonusDraft of bonusChanges){
    if(!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(bonusDraft.month)||!bonusDraft.month.startsWith(String(year)+'-'))
     throw new Error('賞与見込みの支給月が不正です。');
    if('remove' in bonusDraft){
@@ -979,9 +989,12 @@ export class YearEndRepository {
    }
   }
    const updatedSalaryEstimates=salaryUpdate?(fresh?.estimated??[]).map(nextEstimate=>{
+    if(retainedMonths!==undefined)return nextEstimate;
     const old=context.data.estimates.find(e=>e.month===nextEstimate.month);
     // Selecting manual in order to correct December must not silently
     // rewrite November's original estimate method, references, or timestamp.
+    if(manualMonths.includes(nextEstimate.month)||nextEstimate.amount===0)
+     return old&&old.method==='manual'&&old.amount===nextEstimate.amount&&!old.references.length?old:{...nextEstimate,method:'manual' as const,references:[]};
     return method==='manual'&&old&&old.amount===nextEstimate.amount?old:nextEstimate;
    }):context.data.estimates;
    const next:YearData={...context.data,
@@ -1164,6 +1177,84 @@ export class YearEndRepository {
   if((before.file?.etag??null)!==(after.file?.etag??null)||!profileNow||profileNow.etag!==profile.file?.etag)
    throw new Error('確認中に別タブでデータが変更されました。もう一度確認してください。');
   return {unreferenced,missing,referenced:expected.size};
+ }
+ /** Explicit original management; inspect all live annual references, including other years. */
+ private async detachedSnapshot(a:Access,id:PersonId):Promise<{report:YearEndDetachedReport;signature:string}>{
+  const {activeIndex,profile}=await this.activeProfile(a,id);
+  if(!activeIndex.file||!profile.file)throw new Error('従業員の保存状態を確認できません。');
+  const root=this.personPath(a,id),yearsPath=[...root,'years'],originalsPath=[...root,'originals'];
+  const yearEntries=Object.entries(profile.value.yearFiles).sort(([x],[y])=>x.localeCompare(y));
+  const expectedYears=new Set(yearEntries.map(([,file])=>file+'.enc'));
+  const inventory=async(path:string[])=>{
+   const files=await a.graph.listFolder(path)??[];
+   const names=new Set<string>(),ids=new Set<string>();
+   for(const file of files){
+    if(file.folder||!isUuid(file.name.slice(0,-4))||!file.name.endsWith('.enc')||!file.id||!file.etag||!Number.isSafeInteger(file.size)||file.size<1||names.has(file.name.toLowerCase())||ids.has(file.id))
+     throw new Error('原本または年度の保存領域に不明な項目があります。整理を中断しました。');
+    names.add(file.name.toLowerCase());ids.add(file.id);
+   }
+   return files.sort((x,y)=>x.name.localeCompare(y.name));
+  };
+  const years=await inventory(yearsPath);
+  if(expectedYears.size!==yearEntries.length||years.length!==expectedYears.size||years.some(file=>!expectedYears.has(file.name)))
+   throw new Error('年度索引と保存ファイルが一致しません。原本整理を中断しました。');
+  const used=new Set<string>();
+  for(const [year,fileId] of yearEntries){
+   const file=await this.readJson<YearData>(a,'year',yearsPath,fileId+'.enc',MAX_YEAR);
+   const listed=years.find(entry=>entry.name===fileId+'.enc');
+   if(!file?.file||!listed||file.file.id!==listed.id||file.file.etag!==listed.etag||file.file.size!==listed.size)
+    throw new Error('年度データが検査中に変更されました。');
+   for(const record of validateYear(file.value,id,Number(year)).documents)used.add(record.id.toLowerCase()+'.enc');
+  }
+  const originals=await inventory(originalsPath);
+  const present=new Set(originals.map(file=>file.name.toLowerCase()));
+  if([...used].some(name=>!present.has(name)))throw new Error('登録済み明細のPDF原本が見つかりません。整理を中断しました。');
+  const sameInventory=(x:CloudFolderItem[],y:CloudFolderItem[])=>JSON.stringify(x.map(detachedItem))===JSON.stringify(y.map(detachedItem));
+  if(!sameInventory(years,await inventory(yearsPath))||!sameInventory(originals,await inventory(originalsPath)))throw new Error('検査中に保存ファイルが変更されました。再検査してください。');
+  const nowIndex=await a.graph.metadata(a.path,'index.enc'),nowProfile=await a.graph.metadata(root,'profile.enc');
+  if(!nowIndex||!nowProfile||nowIndex.id!==activeIndex.file.id||nowIndex.etag!==activeIndex.file.etag||nowProfile.id!==profile.file.id||nowProfile.etag!==profile.file.etag||!this.sameAccess(a,await this.access()))
+   throw new Error('検査中に保管庫が変更されました。再検査してください。');
+  const label=profile.value.alias?`${profile.value.displayName}（${profile.value.alias}）`:profile.value.displayName;
+  return {report:{personId:id,label,originals:originals.filter(file=>!used.has(file.name.toLowerCase()))},signature:JSON.stringify([detachedVersion(activeIndex.file),detachedVersion(profile.file),years.map(detachedItem),originals.map(detachedItem)])};
+ }
+ async inspectDetachedOriginals():Promise<YearEndDetachedReport[]>{
+  const a=await this.access(),authorized=captureOperationAuthorization(),index=await this.readIndex(a),reports:YearEndDetachedReport[]=[];
+  for(const person of index.value.persons){
+   if(person.state!=='active')continue;
+   const {report,signature}=await this.detachedSnapshot(a,person.id);
+   if(!authorized())throw new Error('認証状態が変更されました。');
+   this.detachedProofs.set(report,{access:a,signature,authorized});reports.push(report);
+  }
+  const after=await this.readIndex(a);
+  if(!authorized()||!this.sameAccess(a,await this.access())||JSON.stringify(index.file?detachedVersion(index.file):null)!==JSON.stringify(after.file?detachedVersion(after.file):null))throw new Error('検査中に保管庫が変更されました。再検査してください。');
+  return reports;
+ }
+ private async checkDetached(a:Access,report:YearEndDetachedReport,item:CloudFolderItem):Promise<CloudFolderItem>{
+  const proof=this.detachedProofs.get(report);
+  if(!proof||!proof.authorized()||!this.sameAccess(a,proof.access))throw new Error('原本を再検査してください。');
+  const fresh=await this.detachedSnapshot(a,report.personId);
+  const target=fresh.report.originals.find(file=>detachedItem(file)===detachedItem(item));
+  if(!proof.authorized()||fresh.signature!==proof.signature||!target)throw new Error('原本の参照または保存状態が変更されました。再検査してください。');
+  return target;
+ }
+ private async readDetached(a:Access,report:YearEndDetachedReport,item:CloudFolderItem):Promise<Blob>{
+  const target=await this.checkDetached(a,report,item),path=[...this.personPath(a,report.personId),'originals'];
+  const file=await a.graph.read(path,target.name,MAX_PDF);
+  if(!file||file.id!==target.id||file.etag!==target.etag||file.size!==target.size)throw new Error('PDF原本が変更されました。再検査してください。');
+  const bytes=await decryptBytes(kinds.original,file.text,a.key);
+  if(bytes.length<5||new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw new Error('PDF原本の形式が不正です。');
+  await this.checkDetached(a,report,item);
+  return new Blob([new Uint8Array(bytes)],{type:'application/pdf'});
+ }
+ async retrieveDetachedOriginal(report:YearEndDetachedReport,item:CloudFolderItem):Promise<Blob>{
+  return this.readDetached(await this.access(),report,item);
+ }
+ async trashDetachedOriginal(report:YearEndDetachedReport,item:CloudFolderItem):Promise<void>{
+  await this.withMutation(async a=>{
+   await this.readDetached(a,report,item);
+   const target=await this.checkDetached(a,report,item);
+   await a.graph.trashFile([...this.personPath(a,report.personId),'originals'],target,async()=>{await this.checkDetached(a,report,item);});
+  });
  }
  /** Inspect orphan folders without writing or deleting files. The backup is optional and stays in memory. */
  async inspectRestoreOrphans(backup?:YearEndBackupData):Promise<YearEndRestoreInspection>{

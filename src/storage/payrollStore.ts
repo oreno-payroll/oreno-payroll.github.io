@@ -1,4 +1,4 @@
-/** Payroll v2: 保存の正本はOneDriveの暗号化保管庫だけ。旧IndexedDBはmigration専用。 */
+/** Payroll v2: 保存の正本はOneDriveの暗号化保管庫だけ。 */
 import {payrollPeriodKey,payrollPeriodRelation,PayrollEmployerConfirmationError,validatePayrollForm} from './payrollValidation';
 import {isValidPayrollSemantics,type PayrollStatementSemantics} from './payrollSemantics';
 import {isValidPayrollZeroResolution,type PayrollZeroResolutionV1} from './payrollZeroResolution';
@@ -596,116 +596,7 @@ export async function replaceAllRecords(records:SavedPayrollRecord[],baseline:Re
   await checkState();
  }
  const latest=await checkState();
- if(JSON.stringify(payrollSnapshot(latest))!==JSON.stringify(payrollSnapshot(records.map(toSummary))))throw new Error('復元後の照合に失敗しました。旧IndexedDBやバックアップは削除していません。');
+ if(JSON.stringify(payrollSnapshot(latest))!==JSON.stringify(payrollSnapshot(records.map(toSummary))))throw new Error('復元後の照合に失敗しました。バックアップは削除していません。');
  await checkState();
  // Keep excluded encrypted originals; explicit Settings cleanup is separate.
-}
-/** 移行用：一度も旧DBへ書かない。読取前に全件を原本ごと検証する。 */
-export async function migrateFromLegacyIndexedDb(progress:(message:string)=>void):Promise<{found:number;migrated:number}> {
- if(!('indexedDB' in window))return {found:0,migrated:0};
- if('databases' in indexedDB){const list=await indexedDB.databases();if(!list.some(x=>x.name==='payroll-local-v1'))return {found:0,migrated:0};}
- const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-  const req=indexedDB.open('payroll-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
- });
- let legacy:SavedPayrollRecord[];
- try{
-  if(!db.objectStoreNames.contains('payroll-records'))return {found:0,migrated:0};
-  legacy=await new Promise((resolve,reject)=>{
-   const request=db.transaction('payroll-records','readonly').objectStore('payroll-records').getAll();
-   request.onsuccess=()=>resolve(request.result as SavedPayrollRecord[]);request.onerror=()=>reject(request.error);
-  });
- }finally{db.close();}
- const vault=await cloudVault();let migrated=0;
- for(const source of legacy){
-  assertValid(source,true);
-  const hash=await pdfSha256(source.pdf);
-  if(source.fileHash&&source.fileHash!==hash)throw new Error('旧DBのPDFハッシュが一致しません。');
-  const record={...source,fileHash:hash};
-  const current=await vault.refresh();
-  const sameId=current.find(x=>x.id===record.id);
-  if(sameId){
-   if(sameId.fileHash!==record.fileHash||recordSignature(sameId)!==recordSignature(record))throw new Error(`旧明細ID ${record.id} とクラウドの内容が異なります。手動調査が必要です。`);
-   continue;
-  }
-  if(current.some(x=>(x.fileHash&&x.fileHash===record.fileHash)||payrollPeriodRelation(x,record)!=='different'))throw new Error(`旧明細ID ${record.id} はクラウドに同じ期間の明細があります。自動統合を中断しました。`);
-  progress(`旧IndexedDBから暗号化移行中 ${migrated+1}/${legacy.length}件`);
-  await vault.save(record);
-  const after=await vault.refresh();const saved=after.find(x=>x.id===record.id);
-  if(!saved||recordSignature(saved)!==recordSignature(record))throw new Error(`明細ID ${record.id} の移行後データが一致しません。`);
-  const pdf=await vault.original(saved);
-  const a=new Uint8Array(await record.pdf.arrayBuffer()),b=new Uint8Array(await pdf.arrayBuffer());
-  if(a.length!==b.length||a.some((v,i)=>v!==b[i]))throw new Error(`明細ID ${record.id} の原本照合に失敗しました。`);
-  migrated++;
- }
- progress(`旧IndexedDB ${legacy.length}件を照合。新規移行 ${migrated}件。旧データは残しています。`);
- return {found:legacy.length,migrated};
-}
-
-/** Read-only pre-deletion check: every old PDF and metadata must already exist in
- * OneDrive's encrypted vault. Never migrate or delete during this check. */
-export async function verifyLegacyIndexedDbCloudBeforeDelete(expectedCount:number,progress?:(text:string)=>void):Promise<number>{
- if(!Number.isSafeInteger(expectedCount)||expectedCount<0)throw new Error('旧DBの確認件数が不正です。');
- const info=await inspectLegacyIndexedDb();
- if(!info.exists||info.count!==expectedCount)throw new Error('旧DBの件数が変更されました。削除を中断します。');
- const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-  const req=indexedDB.open('payroll-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
- });
- let local:SavedPayrollRecord[];
- try{
-  if(!db.objectStoreNames.contains('payroll-records'))throw new Error('旧DBの形式が想定と異なります。');
-  local=await new Promise((resolve,reject)=>{
-   const req=db.transaction('payroll-records','readonly').objectStore('payroll-records').getAll();
-   req.onsuccess=()=>resolve(req.result as SavedPayrollRecord[]);req.onerror=()=>reject(req.error);
-  });
- }finally{db.close();}
- if(local.length!==expectedCount)throw new Error('旧DBの件数が検査中に変わりました。削除を中断します。');
- progress?.('OneDriveの明細とPDF原本を照合しています…');
- const vault=await cloudVault(),remote=await vault.refresh({forceFresh:true}),snapshot=payrollSnapshot(remote);
- for(let i=0;i<local.length;i++){
-  const record=local[i];assertValid(record,true);
-  const saved=remote.find(r=>r.id===record.id);
-  if(!saved||recordSignature(saved)!==recordSignature(record))
-   throw new Error('旧DBにOneDriveと一致しない明細があります。削除を中断し、先に移行してください。');
-  const original=await vault.original(saved);
-  const [localHash,remoteHash]=await Promise.all([pdfSha256(record.pdf),pdfSha256(original)]);
-  if(localHash!==remoteHash||(record.fileHash&&record.fileHash!==localHash))
-   throw new Error('旧DBのPDF原本がOneDriveと一致しません。削除を中断します。');
-  progress?.(`PDF原本を照合中 ${i+1}/${local.length}件`);
- }
- if(JSON.stringify(payrollSnapshot(await vault.refresh({forceFresh:true})))!==JSON.stringify(snapshot))
-  throw new Error('照合中にOneDriveのデータが更新されました。削除を中断します。');
- return local.length;
-}
-/** 削除前に既知の旧DBだけを照合する。現行のMSAL/セッション領域は調べず、触れない。 */
-export async function inspectLegacyIndexedDb():Promise<{exists:boolean;count:number}> {
- if(!('indexedDB' in window)||typeof indexedDB.databases!=='function')throw new Error('このブラウザでは旧DBの安全な列挙に対応していません。');
- const list=await indexedDB.databases();
- if(!list.some(item=>item.name==='payroll-local-v1'))return {exists:false,count:0};
- const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-  const req=indexedDB.open('payroll-local-v1');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
- });
- try{
-  if(!db.objectStoreNames.contains('payroll-records'))throw new Error('旧DBの保存形式が想定と異なります。削除しません。');
-  const count=await new Promise<number>((resolve,reject)=>{
-   const req=db.transaction('payroll-records','readonly').objectStore('payroll-records').count();
-   req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
-  });
-  return {exists:true,count};
- }finally{db.close();}
-}
-/** 現行OneDriveとは独立して、既知の旧IndexedDBだけを削除する。明細の移行・照合は行わない。 */
-export async function deleteLegacyIndexedDb(expectedCount:number,progress?:(text:string)=>void):Promise<number>{
- if(!Number.isSafeInteger(expectedCount)||expectedCount<0)throw new Error('旧DBの削除対象件数が不正です。');
- const info=await inspectLegacyIndexedDb();
- if(!info.exists)return 0;
- if(info.count!==expectedCount)throw new Error('確認後に旧DBの件数が変わりました。削除を中断します。');
- progress?.('この端末の旧IndexedDBだけを削除しています…');
- await new Promise<void>((resolve,reject)=>{
-  // Microsoft/MSAL・OneDrive・その他のIndexedDBには一切触れない。
-  const req=indexedDB.deleteDatabase('payroll-local-v1');
-  req.onsuccess=()=>resolve();
-  req.onerror=()=>reject(req.error??new Error('旧DBの削除に失敗しました。'));
-  req.onblocked=()=>progress?.('ほかのタブが旧DBを使用中です。旧画面を閉じると削除が進みます。');
- });
- return expectedCount;
 }

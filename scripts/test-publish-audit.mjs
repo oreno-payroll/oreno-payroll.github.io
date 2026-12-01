@@ -69,6 +69,31 @@ const firstEntry=6;
 const icoLength=favicon.readUInt32LE(firstEntry+8),icoOffset=favicon.readUInt32LE(firstEntry+12);
 assert.equal(pngFirstAlpha(favicon.subarray(icoOffset,icoOffset+icoLength)),0,'ICO has a transparent corner');
 
+// PWA metadata must be the same from all application pages, without an auth
+// redirect manifest or an offline caching worker. Icons are real PNG assets.
+const manifest=JSON.parse(fs.readFileSync(path.join(root,'public/manifest.webmanifest'),'utf8'));
+assert.deepEqual([manifest.id,manifest.start_url,manifest.scope,manifest.display,manifest.name,manifest.short_name,manifest.lang],['./','./','./','standalone','Payroll','Payroll','ja']);
+assert.equal(manifest.theme_color,'#f5f7fb');
+assert.deepEqual(manifest.icons.map(x=>[x.src,x.sizes,x.type,x.purpose]),[192,512].map(n=>[`./icon-${n}.png`,`${n}x${n}`,'image/png','any']));
+for(const base of ['https://example.invalid/','https://example.invalid/payroll/']){
+ const url=new URL('manifest.webmanifest',base);
+ for(const key of ['id','start_url','scope'])assert.equal(new URL(manifest[key],url).href,base);
+ for(const file of ['index.html','upload/index.html','edit/index.html','backup/index.html','view/index.html','year-end-assist/index.html']){
+  const html=fs.readFileSync(path.join(root,'public',file),'utf8');
+  const links=[...html.matchAll(/<link rel="manifest" href="([^"]+)"/g)];
+  assert.equal(links.length,1,file);
+  assert.equal(new URL(links[0][1],new URL(file,base)).href,url.href,file);
+ }
+}
+assert.doesNotMatch(fs.readFileSync(path.join(root,'public/auth/redirect.html'),'utf8'),/rel="manifest"/);
+for(const n of [192,512]){
+ const png=fs.readFileSync(path.join(root,`public/icon-${n}.png`));
+ assert.equal(png.readUInt32BE(16),n);assert.equal(png.readUInt32BE(20),n);
+ assert.equal(pngFirstAlpha(png),0);
+}
+const workers=fs.readdirSync(path.join(root,'public'),{recursive:true}).filter(x=>/(?:^|\/)(?:[^/]*-)?sw\.js$|service-worker\.js$/.test(x));
+assert.deepEqual(workers,['view/pdf-sw.js']);
+
 // Simulate complete minimal tracked checkout and modified staged content.
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'payroll-audit-test-'));
 try {
@@ -80,6 +105,7 @@ try {
   'public/auth/redirect.html','public/frame-guard.js',
   'public/view/index.html','public/view/pdf-sw.js','src/view.ts','src/export/sidePdfs.ts',
   'public/payroll-cloud-session.js','public/favicon.ico','public/apple-touch-icon.png',
+  'public/manifest.webmanifest','public/icon-192.png','public/icon-512.png',
  ];
  for(const relative of required){
   fs.mkdirSync(path.dirname(path.join(temp,relative)),{recursive:true});
@@ -89,6 +115,20 @@ try {
  git('init','-q');git('add','--','scripts','public','src','.githooks');
  const audit=(...args)=>spawnSync(process.execPath,['scripts/audit-publish.mjs',...args],{cwd:temp,encoding:'utf8'});
  assert.equal(audit('--staged').status,0,'all required files must be tracked');
+ const icon=path.join(temp,'public/icon-512.png');
+ const original=fs.readFileSync(icon);
+ fs.appendFileSync(icon,'altered');assert.notEqual(audit().status,0,'modified icon is blocked');
+ fs.writeFileSync(icon,original);
+ const arbitrary=path.join(temp,'public/arbitrary.png');
+ fs.writeFileSync(arbitrary,original);git('add','public/arbitrary.png');
+ assert.notEqual(audit('--staged').status,0,'arbitrary PNG must not become approved');
+ fs.unlinkSync(arbitrary);git('add','-u');
+ const manifestPath=path.join(temp,'public/manifest.webmanifest');
+ const originalManifest=fs.readFileSync(manifestPath);
+ fs.writeFileSync(manifestPath,JSON.stringify({description:email}));
+ assert.notEqual(audit().status,0,'manifest text is scanned');
+ fs.writeFileSync(manifestPath,originalManifest);
+
  fs.unlinkSync(path.join(temp,'public/frame-guard.js'));
  git('add','-u');
  assert.notEqual(audit('--staged').status,0,'missing frame guard blocked');

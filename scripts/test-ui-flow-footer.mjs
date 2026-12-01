@@ -39,6 +39,6 @@ console.log('PASS: refresh and lock together in footer on desktop and mobile');
 assert.doesNotMatch(settings,/settings-finance-income|payroll-income-(?:publish|cutover)/);
 assert.match(settings,/id="orphan-year-check"/);
 assert.match(settingsCss,/\.settings-page \.settings-details-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,1fr\)/);
-assert.match(settingsCss,/\.settings-page \.settings-details-column \.settings-action-row,/);
+assert.match(settingsCss,/\.settings-page \.settings-details-column \.settings-action-row\s*\{/);
 assert.match(settingsCss,/\.settings-page \.settings-action-row \{[^}]*justify-content: flex-end/);
 console.log('PASS: Maintenance action remains in shared settings panel below its description');

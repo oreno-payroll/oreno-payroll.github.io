@@ -103,7 +103,9 @@ const put=async(graph,path,text)=>{const bytes=encoder.encode(text).byteLength;g
 }
 {
  const store=readFileSync(new URL('../src/storage/payrollStore.ts',import.meta.url),'utf8');
- const start=store.indexOf('export async function inspectReplacementRestoreBaseline('),end=store.indexOf('/** 移行用：',start);
+ // These two restore functions end the module; do not depend on a retired migration comment.
+ const start=store.indexOf('export async function inspectReplacementRestoreBaseline('),end=store.length;
+ assert.ok(store.indexOf('export async function replaceAllRecords(',start)>start,'restore implementation must be included');
  const recovery=readFileSync(new URL('../src/storage/uploadRecovery.ts',import.meta.url),'utf8');
  const hashCode=recovery.slice(recovery.indexOf('export async function pdfSha256('),recovery.indexOf('export async function resolveLegacyOriginalHashes(')).replace('export async','async');
  assert.ok(start>0&&end>start);

@@ -29,6 +29,34 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test('PWA manifest and app icons resolve on all application pages',async({page})=>{
+ // Check the actual built assets, not a mocked manifest or an OS install prompt.
+ const origin='http://127.0.0.1:4177';
+ for(const pathname of ['/index.html','/upload/index.html','/edit/index.html','/backup/index.html','/year-end-assist/index.html','/view/index.html']){
+  // Read HTML through the request fixture: view/edit require a valid handoff,
+  // and must not be opened with fake authorization just to inspect the head.
+  const response=await page.request.get(pathname);
+  expect(response.ok()).toBe(true);
+  const html=await response.text();
+  const links=[...html.matchAll(/<link rel="manifest" href="([^"]+)"/g)];
+  expect(links).toHaveLength(1);
+  expect(new URL(links[0][1],origin+pathname).href).toBe(origin+'/manifest.webmanifest');
+ }
+ await page.goto('/index.html');
+ const result=await page.evaluate(async()=>{
+  const url=document.querySelector('link[rel="manifest"]').href;
+  const response=await fetch(url);if(!response.ok)throw Error('Manifest request failed');
+  const manifest=await response.json();
+  const images=await Promise.all(manifest.icons.map(async icon=>{
+   const image=new Image();image.src=new URL(icon.src,url).href;await image.decode();
+   return {width:image.naturalWidth,height:image.naturalHeight};
+  }));
+  return {name:manifest.name,display:manifest.display,start:new URL(manifest.start_url,url).href,scope:new URL(manifest.scope,url).href,id:new URL(manifest.id,url).href,images};
+ });
+ expect(result).toEqual({name:'Payroll',display:'standalone',start:origin+'/',scope:origin+'/',id:origin+'/',images:[{width:192,height:192},{width:512,height:512}]});
+ await expect(page.locator('#payroll-cloud-gate').getByRole('dialog',{name:'給与データを開く'})).toBeVisible();
+});
+
 test('dashboard requires a vault unlock before salary data becomes available', async ({ page }) => {
   await page.goto('/index.html');
   await expect(page.getByRole('heading', { name: '収入ダッシュボード', exact: true })).toBeVisible();
@@ -634,39 +662,20 @@ test('PDF diagnostic uses one dialog and copies only the selected disclosure mod
  }
 });
 
-// No account or real data. The actual settings migration action is cancelled before any read/write.
-test('settings migration confirmation cancels without opening the vault',async({page})=>{
+// Retired local data operations are absent; current OneDrive cleanup stays visible.
+test('settings expose Microsoft details and OneDrive cleanup without opening the vault',async({page})=>{
  await page.goto('/backup/index.html');
  await page.getByRole('button',{name:/^Microsoft接続・認証/}).click();
  await expect(page.locator('#backup-cloud-status')).toContainText('Client ID未設定');
+ await expect(page.locator('#backup-cloud-client-id')).toBeVisible();
+ await expect(page.locator('#backup-cloud-redirect-uri')).toBeVisible();
+ await expect(page.locator('#backup-cloud-advanced summary')).toHaveCount(0);
+ await expect(page.getByText('Microsoft接続の詳細設定',{exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:/^メンテナンス/}).click();
- const migrate=page.locator('#migrate-legacy-cloud');
- const legacy=page.locator('.settings-legacy > details.settings-recovery-details');
- const summary=legacy.locator('summary');
- const dialog=page.getByRole('dialog',{name:'旧ブラウザ保存データを移行',exact:true});
- await expect(summary).toBeVisible();
- await expect(legacy).not.toHaveAttribute('open','');
- await expect(migrate).toBeHidden();
- await summary.click();
- await expect(legacy).toHaveAttribute('open','');
- await expect(migrate).toBeVisible();
+ await expect(page.locator('#cloud-cleanup-check')).toBeVisible();
+ await expect(page.locator('#cloud-cleanup-delete')).toBeHidden();
+ await expect(page.locator('.settings-legacy details,#migrate-legacy-cloud,#legacy-cleanup-check,#legacy-cleanup-delete')).toHaveCount(0);
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
- await migrate.click();
- await expect(dialog).toBeVisible();
- await expect(dialog.getByRole('button',{name:'キャンセル',exact:true})).toBeFocused();
- await dialog.getByRole('button',{name:'キャンセル',exact:true}).click();
- await expect(dialog).toHaveCount(0);
- await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
- await expect(page.locator('#migrate-legacy-cloud-status')).toHaveText('');
- await migrate.click();
- await expect(dialog).toBeVisible();
- await page.keyboard.press('Escape');
- await expect(dialog).toHaveCount(0);
- await expect(migrate).toBeEnabled();
- await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
- await expect(page.locator('#migrate-legacy-cloud-status')).toHaveText('');
- await summary.click();
- await expect(migrate).toBeHidden();
 });
 
 // Real category navigation, no account or backup operations are invoked.
@@ -714,6 +723,8 @@ test('settings overview separates categories and retains only in-page drafts',as
  await expect(menu).toBeVisible();
  await expect(page.locator('.settings-group:visible')).toHaveCount(1);
  await personal.click();
+ await expect(page.locator('#restore-preview')).toHaveText('バックアップファイルを選択してください。');
+ await expect(page.locator('#ye-restore-preview')).toHaveText('バックアップファイルを選択してください。');
  await expect(page.locator('#settings-personal-panel')).toBeVisible();
  await expect(page.locator('.settings-group:visible')).toHaveCount(1);
  await expect(page.locator('#settings-page-title')).toHaveText('設定');
@@ -777,24 +788,25 @@ test('settings overview separates categories and retains only in-page drafts',as
  await expect(page.locator('#detached-yearend-check')).toBeVisible();
  await expect(page.locator('#detached-yearend-check')).toHaveText('年末調整のPDFを確認');
  await expect(page.locator('#detached-original-list > li')).toHaveCount(0);
- await expect(page.locator('#legacy-cleanup-delete')).toBeHidden();
- await page.locator('.settings-legacy > details > summary').click();
- await expect(page.locator('#legacy-cleanup-delete')).toBeVisible();
+ await expect(page.locator('#legacy-cleanup-delete')).toHaveCount(0);
+ await expect(page.locator('#cloud-cleanup-check')).toBeVisible();
  await expect(page.locator('#payroll-income-publish,#payroll-income-cutover')).toHaveCount(0);
  await expect(page.locator('#settings-auth-panel')).toBeHidden();
- await page.locator('#migrate-legacy-cloud').click();
+ await auth.click();
+ await expect(page.locator('#settings-auth-panel')).toBeVisible();
+ await page.locator('#change-current').fill('synthetic-current-passphrase');
+ await page.locator('#change-new').fill('synthetic-new-passphrase');
+ await page.locator('#change-confirm').fill('synthetic-new-passphrase');
+ await page.locator('#change-passphrase-button').click();
  const confirm=page.locator('dialog.operation-dialog[open]');
  await expect(confirm).toBeVisible();
- await expect(confirm).toBeVisible();
- // Real modal blocks background pointer interaction; the controller also rejects
- // programmatic category clicks while a destructive confirmation is open.
- await page.evaluate(()=>document.querySelector('[data-settings-open="auth"]').click());
- await expect(page.locator('#legacy-cleanup-delete')).toBeVisible();
+ // The actual confirmation must block category changes and cancel before any vault operation.
+ await page.evaluate(()=>document.querySelector('[data-settings-open="maintenance"]').click());
+ await expect(page.locator('#settings-auth-panel')).toBeVisible();
  await expect(menu).toBeVisible();
  await page.keyboard.press('Escape');
  await expect(confirm).toHaveCount(0);
- await auth.click();
- await expect(page.locator('#settings-auth-panel')).toBeVisible();
+ await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  await expect(page.locator('.settings-group:visible')).toHaveCount(1);
  await expect(version).toBeVisible();
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
@@ -830,6 +842,30 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    await page.addStyleTag({content:readFileSync(source,'utf8')});
   }
   await expect(page.locator('meta[http-equiv="Content-Security-Policy"]').first()).toHaveAttribute('content',fixtureCsp);
+  for(const theme of ['light','dark']){
+   await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+   const selects=await page.locator('select').evaluateAll(nodes=>nodes.map(node=>{const c=getComputedStyle(node);return [c.appearance,c.backgroundImage,c.backgroundRepeat,parseFloat(c.paddingRight)];}));
+   for(const [appearance,image,repeat,padding] of selects){expect(appearance).toBe('none');expect(image).toContain('data:image/svg+xml');expect(repeat).toBe('no-repeat');expect(padding).toBeGreaterThanOrEqual(27);}
+   const radii=await page.locator('.card').evaluateAll(nodes=>nodes.map(node=>[Boolean(node.closest('.settings-page')),getComputedStyle(node).borderRadius]));
+   for(const [settings,radius] of radii)expect(radius).toBe(settings?'9px':'14px');
+   const dropZoneId=name==='upload/index.html'?'#drop-zone':name==='year-end-assist/index.html'?'#yea-pdf-dropzone':null;
+   if(dropZoneId){
+    const dropZone=page.locator(dropZoneId);
+    await expect(dropZone).toHaveCount(1);
+    const appearance=await dropZone.evaluate(node=>{
+     const inner=getComputedStyle(node),outer=getComputedStyle(node.closest('.upload-zone-card'));
+     return [inner.borderRadius,inner.borderTopStyle,inner.borderTopWidth,outer.borderRadius];
+    });
+    expect(appearance).toEqual(['9px','dashed','2px','14px']);
+   }
+   const smallRadii=await page.locator('.selected-file,.file-list__item,.yea-month,.yea-person-option,.registration-month,.yea-memo-textarea').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).borderRadius));
+   for(const radius of smallRadii)expect(radius).toBe('9px');
+   const dynamicRadii=await page.evaluate(()=>{
+    const cases=[['.yea-page','yea-month', '9px'],['.yea-page','yea-person-option','9px'],['.registration-grid','registration-month','9px'],['.file-list','file-list__item','9px'],['body','payroll-cloud-dialog','14px']];
+    return cases.flatMap(([parent,klass,expected])=>{const host=document.querySelector(parent);if(!host)return [];const node=document.createElement('div');node.className=klass;host.append(node);const radius=getComputedStyle(node).borderRadius;node.remove();return [[radius,expected]];});
+   });
+   for(const [radius,expected] of dynamicRadii)expect(radius).toBe(expected);
+  }
   await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  };
  for (const theme of ['light','dark']) {
@@ -879,6 +915,11 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    },theme);
    expect(Math.abs(controls.right)).toBeLessThan(1);expect(Math.abs(controls.center)).toBeLessThan(1);
    expect(controls.gap).toBeGreaterThanOrEqual(0);expect(controls.height).toBe(32);expect(controls.padding).toBeGreaterThanOrEqual(7);expect(controls.overflow).toBe(0);
+   const footer=await page.evaluate(()=>{
+    const card=document.querySelector('.statements-card'),footer=document.querySelector('.site-footer'),style=getComputedStyle(footer);
+    return {gap:footer.getBoundingClientRect().top-card.getBoundingClientRect().bottom,border:style.borderTopWidth,padding:style.paddingTop};
+   });
+   expect(footer).toEqual({gap:width<=640?12:0,border:'1px',padding:'12px'});
    await expect(page.getByRole('link',{name:'PDFを追加',exact:true})).toHaveCount(1);
    // The source starts disabled until a dashboard view has been loaded.
    for(const radio of await page.locator('input[name="statement-kind"]').all())await expect(radio).toBeDisabled();
@@ -976,6 +1017,56 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
   },theme);
   expect(modal.add).toEqual(modal.reference);expect(modal.overflow).toBe(0);
 
+  // Mobile employee rows and the year context stay compact without changing desktop.
+  await fixture('year-end-assist/index.html');
+  const employeeViewport=page.viewportSize();
+  for(const width of [320,390,640,680,681,1280]){
+   await page.setViewportSize({width,height:900});
+   const sizes=await page.evaluate(theme=>{
+    document.documentElement.dataset.theme=theme;
+    const directory=document.getElementById('yea-directory'),detail=document.getElementById('yea-content'),list=document.getElementById('yea-person-list');
+    directory.hidden=false;detail.hidden=true;
+    // Match renderPeople's markup; exercise ordinary and long display names.
+    list.replaceChildren();
+    for(const name of ['合成従業員','長い表示名'.repeat(12)]){
+     const row=document.createElement('div');row.className='yea-person-row';
+     const button=document.createElement('button');button.className='yea-person-option';
+     const label=document.createElement('span');label.textContent=name;
+     const arrow=document.createElement('span');arrow.className='yea-person-chevron';arrow.textContent='›';button.append(label,arrow);
+     for(const text of ['編集','削除']){const action=document.createElement('button');action.className='btn btn--ghost btn--small';action.textContent=text;if(text==='削除')action.classList.add('yea-person-delete');row.append(action);}
+     row.prepend(button);list.append(row);
+    }
+    const r=e=>e.getBoundingClientRect(),c=e=>getComputedStyle(e);
+    const button=list.querySelector('.yea-person-option'),arrow=button.lastElementChild;
+    const rows=[...list.children].map(row=>{const b=r(row.firstElementChild),a=r(row.firstElementChild.lastElementChild),name=r(row.firstElementChild.firstElementChild);return {center:Math.abs((a.top+a.bottom-b.top-b.bottom)/2),fits:name.right<=a.left+1&&r(row.lastElementChild).right<=r(row).right+1};});
+    const chevron=getComputedStyle(arrow,'::before');
+    // Check the drawn pseudo-element, not only its centered wrapper. A hidden text
+    // grid item previously displaced the arrow despite the wrapper being centered.
+    const arrowCenterOffset=chevron.position==='absolute'&&chevron.transform!=='none'
+     ?parseFloat(chevron.top)+parseFloat(chevron.height)/2+new DOMMatrixReadOnly(chevron.transform).m42-r(arrow).height/2:null;
+    const listSizes={height:r(button).height,padding:c(button).padding,arrow:c(arrow).fontSize,arrowBox:r(arrow).height,arrowBorder:chevron.borderTopWidth,arrowCenterOffset,rows,overflow:document.documentElement.scrollWidth-innerWidth};
+    directory.hidden=true;detail.hidden=false;document.getElementById('yea-back-directory').hidden=false;
+    const name=document.getElementById('yea-current-name'),year=document.getElementById('yea-calendar-year'),context=name.closest('.yea-context');
+    name.textContent='長い表示名'.repeat(12);year.replaceChildren(new Option('2026年','2026'));
+    const title=name.parentElement,ctx=r(context),next=r(document.querySelector('.yea-stats'));
+    const contextSizes={font:c(title).fontSize,yearFont:c(year).fontSize,yearHeight:r(year).height,yearWidth:r(year).width,padding:c(context).padding,gap:next.top-ctx.bottom,fit:(r(title).right<=r(year).left+1||(innerWidth>680&&r(title).bottom<=r(year).top))&&r(year).right<=ctx.right+1,overflow:document.documentElement.scrollWidth-innerWidth};
+    directory.hidden=false;detail.hidden=true;
+    return {listSizes,contextSizes};
+   },theme);
+   const mobile=width<=680,{listSizes,contextSizes}=sizes;
+   expect(listSizes.height).toBe(mobile?44:56);expect(listSizes.padding).toBe(mobile?'8px 12px':'15px 17px');
+   expect(listSizes.arrow).toBe(mobile?'0px':'24px');expect(listSizes.arrowBox).toBe(mobile?16:24);
+   if(mobile){expect(parseFloat(listSizes.arrowBorder)).toBeGreaterThan(0);expect(listSizes.arrowCenterOffset).not.toBeNull();expect(Math.abs(listSizes.arrowCenterOffset)).toBeLessThan(0.1);}else expect(listSizes.arrowCenterOffset).toBeNull();
+   for(const row of listSizes.rows){expect(row.center).toBeLessThan(1);expect(row.fits).toBe(true);}
+   expect(listSizes.overflow).toBe(0);expect(contextSizes.overflow).toBe(0);expect(contextSizes.fit).toBe(true);
+   expect(contextSizes.font).toBe(mobile?'13px':'16px');expect(contextSizes.yearFont).toBe(mobile?'12px':'13px');
+   expect(contextSizes.yearHeight).toBe(mobile?36:44);expect(contextSizes.padding).toBe(mobile?'0px 2px':'5px 2px');
+   if(mobile)expect(contextSizes.yearWidth).toBe(92);
+   expect(contextSizes.gap).toBe(15);
+  }
+  await page.setViewportSize(employeeViewport);
+  const yearRadii=await page.locator('.yea-page .card').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).borderRadius));
+  expect(yearRadii.length).toBeGreaterThan(0);expect(yearRadii.every(radius=>radius==='14px')).toBe(true);
   await fixture('backup/index.html');
   const settings=await page.evaluate(theme=>{
    document.documentElement.dataset.theme=theme;
@@ -2510,7 +2601,7 @@ test('settings original management switches scope and requires explicit per-PDF 
  function updateButtons(){
  `+section('  detachedCheck.disabled=busy;','  exportButton.disabled = !passwordPairReady').replace("  $<HTMLButtonElement>('write-lock-check').disabled=busy;",'')+`
  }
- `+section('async function approveSettings(','let encryptedFile = false;')+section('// 共通の原本管理UI。','// 旧DBは任意検査可能。')+`
+ `+section('async function approveSettings(','let encryptedFile = false;')+section('// 共通の原本管理UI。','// Year-end records belong')+`
  document.getElementById('settings-details-panel').hidden=false;
  updateButtons();window.detachedFixture={get deleted(){return deleted;},get personalDeleted(){return personalDeleted;},get scans(){return scans;},get reads(){return reads;},get lastResult(){return lastResult;},set failDelete(v){failDelete=v;},set failScan(v){failScan=v;},set authorized(v){authorized=v;}};
  `,{mode:'strip'});

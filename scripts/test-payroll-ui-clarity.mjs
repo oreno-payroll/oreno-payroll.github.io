@@ -61,10 +61,10 @@ assert.match(yearUI,/month:d\.targetMonth,date:d\.paymentDate/);
 assert.match(yearUI,/month:item\.draft\?\.targetMonth/);
 assert.doesNotMatch(yearCSS,/\.yea-file-month-heading/);
 assert.match(main,/periodMode==='calendar' \? record\.form\.paymentDate\.slice\(0,7\) : record\.form\.targetMonth/);
-// Exactly one advanced settings panel contains the five independent operations.
+// Exactly one advanced settings panel contains the remaining independent operations.
 assert.match(settingsHTML,/<h2 id="settings-details-title">メンテナンス<\/h2>/);
 assert.equal((settingsHTML.match(/class="settings-details-column/g)??[]).length,4);
-for (const id of ['orphan-year-check','orphan-year-recover','legacy-cleanup-delete','legacy-cleanup-check','migrate-legacy-cloud']) {
+for (const id of ['orphan-year-check','orphan-year-recover','cloud-cleanup-check','cloud-cleanup-delete','detached-original-check','detached-yearend-check']) {
  assert.equal((settingsHTML.match(new RegExp(`id="${id}"`,'g'))??[]).length,1,id);
 }
 assert.match(vaultCSS,/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
@@ -123,7 +123,7 @@ assert.doesNotMatch(vaultCSS,/\.settings-page \{ max-width: 1050px/);
 assert.doesNotMatch(settingsHTML,/settings-detail-head/);
 assert.match(settingsHTML,/<h3 id="settings-orphan-title">[^<]+<\/h3>\s*<p class="settings-note">[\s\S]*?<div class="settings-action-row">\s*<button[^>]+id="orphan-year-check"/);
 assert.match(settingsHTML,/id="orphan-year-recover"[^>]*hidden disabled/);
-assert.match(vaultCSS,/\.settings-page \.settings-details-column \.settings-action-row,/);
+assert.match(vaultCSS,/\.settings-page \.settings-details-column \.settings-action-row\s*\{/);
 assert.doesNotMatch(vaultCSS,/\.settings-details-column \.settings-action-row[^\n]*margin-top:auto/);
 // Notification width & height are capped; errors can be scrolled, other notices stay non-blocking.
 // Notification bounds and scrolling are verified in the browser E2E.

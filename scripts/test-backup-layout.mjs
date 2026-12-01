@@ -6,7 +6,7 @@ const css=readFileSync(new URL('../public/styles/vault.css',import.meta.url),'ut
 const script=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
 const ids=['export-password','export-confirm','export-button','restore-file',
  'restore-password-row','restore-password','verify-button','restore-preview',
- 'restore-button','backup-status','migrate-legacy-cloud','migrate-legacy-cloud-status',
+ 'restore-button','backup-status','cloud-cleanup-check','cloud-cleanup-status',
  'orphan-year-check','orphan-year-recover','orphan-year-status'];
 for(const id of ids){
  assert.equal((html.match(new RegExp('id="'+id+'"','g'))??[]).length,1,'duplicate/missing control id: '+id);
@@ -44,14 +44,18 @@ assert.doesNotMatch(personalSaveCard,/id="(?:export-summary|backup-cloud-load)"/
 assert.match(css,/\.settings-page \.backup-save-button\s*\{\s*width:\s*100%;\s*white-space:\s*normal;/,'both save buttons must share full-width styling');
 assert.match(html,/<section class="card settings-panel backup-cloud-settings"/);
 assert.match(html,/<section class="card settings-panel backup-key-change"/);
-const withoutRestorePreview=html.replace(/<details class="settings-recovery-details"[\s\S]*?<\/details>/g,'').replace(/<details id="ye-restore-people"[\s\S]*?<\/details>/,'').replace(/<details class="backup-cloud-settings__form"[\s\S]*?<\/details>/,'');
-assert.match(html,/<details class="backup-cloud-settings__form" id="backup-cloud-advanced" open>/);
+const withoutRestorePreview=html.replace(/<details class="settings-recovery-details"[\s\S]*?<\/details>/g,'').replace(/<details id="ye-restore-people"[\s\S]*?<\/details>/,'');
+assert.match(html,/<div class="backup-cloud-settings__form" id="backup-cloud-advanced">/);
+assert.doesNotMatch(html,/Microsoft接続の詳細設定/);
+assert.doesNotMatch(css,/\.backup-cloud-settings__form\s+h4/);
+for(const id of ['restore-preview','ye-restore-preview'])assert.match(html,new RegExp(`id="${id}"[^>]*>バックアップファイルを選択してください。<`));
+assert.doesNotMatch(script,/backup-cloud-advanced[^\n]*\.open/);
 assert.doesNotMatch(withoutRestorePreview,/<details\b|<summary\b/,'normal settings remain exposed; exceptional recovery details and restore preview may collapse');
 assert.match(html,/id="ye-restore-people"/,'large restore preview can collapse');
 for(const [id,title] of [['settings-backup-title','本人のバックアップ'],['settings-yearend-backup-title','年末調整のバックアップ'],['settings-auth-title','Microsoft接続・認証'],['settings-details-title','メンテナンス']]){
  assert.ok(html.includes(`<h2 id="${id}">${title}</h2>`));
 }
-for(const [id,title] of [['settings-orphan-title','年度データの復旧'],['settings-legacy-title','旧データの整理・移行']]){
+for(const [id,title] of [['settings-orphan-title','年度データの復旧'],['settings-cloud-legacy-title','OneDriveの旧暗号データ']]){
  assert.ok(html.includes(`<h3 id="${id}">${title}</h3>`));
 }
 assert.equal((html.match(/class="settings-group(?: [^"]+)?"/g)??[]).length,5,'employer management, shared backup, auth, maintenance and notifications groups');
@@ -64,14 +68,14 @@ assert.ok(authSection.indexOf('id="backup-cloud-title"')<authSection.indexOf('id
 assert.doesNotMatch(authSection,/write-lock-recovery-title/);
 assert.match(maintenance,/<section class="settings-details-column settings-write-lock-recovery" aria-labelledby="write-lock-recovery-title">/);
 assert.equal((html.match(/id="write-lock-recovery-title"/g)??[]).length,1);
-assert.equal((maintenance.match(/<details class="settings-recovery-details">/g)??[]).length,2);
+assert.equal((maintenance.match(/<details class="settings-recovery-details">/g)??[]).length,1);
 assert.match(maintenance,/確認済みの場合のみ[\s\S]*?索引・年度・PDF原本は削除しないでください。/);
 assert.match(css,/\.settings-page \.settings-details-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,1fr\)/);
 assert.match(css,/\.settings-page \.settings-details-column \+ \.settings-details-column\s*\{\s*border-top:/);
 assert.ok(html.indexOf('id="settings-backup-title"')<html.indexOf('id="settings-auth-title"'));
 assert.ok(html.indexOf('id="settings-auth-title"')<html.indexOf('id="settings-details-title"'));
 assert.doesNotMatch(html,/settings-finance-income-title/);
-assert.ok(html.indexOf('id="settings-orphan-title"')<html.indexOf('id="settings-legacy-title"'));
+assert.ok(html.indexOf('id="settings-orphan-title"')<html.indexOf('id="settings-cloud-legacy-title"'));
 assert.match(css,/\.settings-page \.settings-auth-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0, 1fr\)\)/);
 assert.match(css,/\.settings-page \.backup-key-change__fields\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 assert.doesNotMatch(css,/backup-key-change__fields\s*\{[^}]*repeat\(3,/);
@@ -84,7 +88,7 @@ assert.match(script,/await approveSettings\(\{title:'本人用バックアップ
 assert.doesNotMatch(html,/style="/,'no inline CSS');
 assert.doesNotMatch(html,/id="payroll-income-(?:publish|cutover)"/);
 assert.match(html,/id="orphan-year-check"/);
-assert.match(html,/id="legacy-cleanup-delete"/);
+assert.match(html,/id="cloud-cleanup-delete"/);
 assert.doesNotMatch(html,/payroll\/income\//);
 // Both restore forms must use the same explicit interaction sequence.
 const personal=html.match(/<section class="card vault-section" aria-labelledby="backup-restore-title">([\s\S]*?)<\/section>/)?.[1];
@@ -115,7 +119,7 @@ assert.match(script,/await verifyRestore\(file, encryptedFile \? restorePassword
 assert.doesNotMatch(script,/if \(!encryptedFile\) await verifyRestore\(file\)/,'legacy ZIP must await explicit verification');
 assert.doesNotMatch(css,/\.settings-page \.backup-card__footer\s*\{[^}]*margin-top:\s*auto/,'restore buttons may not be bottom-pinned');
 assert.match(html,/<div class="card settings-details-grid">[\s\S]*?settings-detached-originals[\s\S]*?<\/div>\s*<\/section>\s*<div class="build-info">[^\n]*<\/div>\s*<\/main>/,'fourth cell belongs inside shared card');
-assert.ok(html.indexOf('id="settings-cloud-legacy-title"')>html.indexOf('id="settings-legacy-title"'),'cloud cleanup belongs to legacy settings');
+assert.match(maintenance,/<section class="settings-details-column settings-legacy" aria-labelledby="settings-cloud-legacy-title">/);
 const account=html.match(/<section class="card settings-panel backup-cloud-settings"([\s\S]*?)<\/section>/)?.[1];
 const passphrase=html.match(/<section class="card settings-panel backup-key-change"([\s\S]*?)<\/section>/)?.[1];
 assert.ok(account?.includes('id="remember-browser-register"'));

@@ -16,6 +16,9 @@ const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root })
 const required = [
   'public/favicon.ico',
   'public/apple-touch-icon.png',
+  'public/icon-192.png',
+  'public/icon-512.png',
+  'public/manifest.webmanifest',
   'public/view/index.html',
   'public/view/pdf-sw.js',
   'public/payroll-cloud-session.js',
@@ -45,6 +48,9 @@ const allowed = (file) => [
   || file === 'public/release-notes.json'
   || file === 'public/favicon.ico'
   || file === 'public/apple-touch-icon.png'
+  || file === 'public/icon-192.png'
+  || file === 'public/icon-512.png'
+  || file === 'public/manifest.webmanifest'
   || file === 'public/view/pdf-sw.js'
   || file === 'public/payroll-cloud-session.js'
   || file === 'public/frame-guard.js'
@@ -88,23 +94,27 @@ for (const file of required) {
   }
   untrackedVendor.push(file);
 }
+const reviewedIcons = new Map([
+  ['public/favicon.ico', 'b06ca0c9bedb2193a918a61d39ddc6ce1e21f7c570742b67041ba57c360555fa'],
+  ['public/apple-touch-icon.png', 'd53c3d124cc364447214027bf6dcc8090cedf74a083f0ea8390d2bf368535fa6'],
+  ['public/icon-192.png', '08a5e90d2d018f49618cd6192241e19bad32939dc30acf29d42081ff3ee211ba'],
+  ['public/icon-512.png', '369721eaf5b46e23e28393cccd8014154d690dd0002c9385095bd44a43ba6127'],
+]);
 for (const file of [...tracked, ...untrackedVendor]) {
   if (!allowed(file)) {
     problems.push(`Git公開対象に想定外のファイルがあります: ${file}`);
     continue;
   }
   // Review approved icon binaries by their exact SHA-256. No generic PNG/ICO allowlist.
-  if (file === 'public/favicon.ico' || file === 'public/apple-touch-icon.png') {
-    const expected = file === 'public/favicon.ico'
-      ? 'b06ca0c9bedb2193a918a61d39ddc6ce1e21f7c570742b67041ba57c360555fa'
-      : 'd53c3d124cc364447214027bf6dcc8090cedf74a083f0ea8390d2bf368535fa6';
+  if (reviewedIcons.has(file)) {
+    const expected = reviewedIcons.get(file);
     try {
       const bytes = staged
         ? execFileSync('git', ['show', `:${file}`], { cwd: root, maxBuffer: 32 * 1024 * 1024 })
         : readFileSync(path.join(root, file));
       if (createHash('sha256').update(bytes).digest('hex') !== expected)
-        problems.push(`ファビコンが監査済みの内容と一致しません: ${file}`);
-    } catch { problems.push(`ファビコンを読み取れません: ${file}`); }
+        problems.push(`アプリアイコンが監査済みの内容と一致しません: ${file}`);
+    } catch { problems.push(`アプリアイコンを読み取れません: ${file}`); }
     continue;
   }
   // 通常は作業ディレクトリを検査。--stagedならコミット予定のGit indexを検査。

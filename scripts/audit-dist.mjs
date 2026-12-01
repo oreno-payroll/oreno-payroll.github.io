@@ -10,7 +10,7 @@ import {findSensitiveContent} from './audit-rules.mjs';
 const project=fileURLToPath(new URL('../',import.meta.url));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const utf8=bytes=>bytes.toString('utf8');
-const textExt=/\.(?:html|css|js|mjs|json|svg|txt|map)$/i;
+const textExt=/\.(?:html|css|js|mjs|json|webmanifest|svg|txt|map)$/i;
 function walk(dir,prefix=''){
   if(!existsSync(dir))throw new Error(`必要な配信ディレクトリがありません: ${prefix||'dist'}`);
   const files=[];
@@ -50,7 +50,7 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
   const tracked=verifyBundles?new Set(execFileSync('git',['ls-files','-z','--','public'],{cwd:root})
     .toString('utf8').split('\0').filter(Boolean)):new Set(requiredPublic.map(rel=>'public/'+rel));
   const approvedPublic=rel=>/^(?:[^/]+\/)*[^/]+\.(?:html|css)$/.test(rel)||
-    ['release-notes.json','favicon.ico','apple-touch-icon.png','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
+    ['release-notes.json','favicon.ico','apple-touch-icon.png','icon-192.png','icon-512.png','manifest.webmanifest','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
   for(const rel of requiredPublic){
     if(!tracked.has('public/'+rel)||!approvedPublic(rel)){
       throw new Error(`未追跡または不許可の公開元ファイル: public/${rel}`);

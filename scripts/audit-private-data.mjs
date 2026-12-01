@@ -40,7 +40,7 @@ let scanned=0;
 for(const f of files){
  const privatePath=privateTerms.some(term=>f.toLocaleLowerCase('ja').includes(term.toLocaleLowerCase('ja')));
  if(privatePath)problems.push('公開予定パスに個別禁止語句が存在（値・パス非表示）');
- if((!/\.(?:ts|tsx|mjs|cjs|js|json|md|html|css|yml|yaml|xml|txt|sh|py)$/i.test(f)&&!['.gitignore','.gitleaksignore','.githooks/pre-commit','.githooks/pre-push'].includes(f))||f.startsWith('public/vendor/'))continue;
+ if((!/\.(?:ts|tsx|mjs|cjs|js|json|webmanifest|md|html|css|yml|yaml|xml|txt|sh|py)$/i.test(f)&&!['.gitignore','.gitleaksignore','.githooks/pre-commit','.githooks/pre-push'].includes(f))||f.startsWith('public/vendor/'))continue;
  let body;try{body=staged?git(['show',`:${f}`]):readFileSync(path.join(root,f),'utf8');}catch{problems.push('ファイルの取得不可（パス非表示）');continue;}
  scanned++;
  for(const [label,re] of patterns)if(re.test(body))problems.push(`${label}（値・パス非表示）`);

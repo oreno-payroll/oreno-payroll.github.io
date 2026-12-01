@@ -7,7 +7,7 @@ import {microsoftDiagnostic} from './cloud/msalPolicy';
 import {operationFeedback,type OperationResult} from './ui/operationOutcome';
 /** 暗号化完全バックアップの書出・PDF.jsでの復元前検査・全件置換。 */
 import type {OrphanAnnualYear,DetachedOriginal} from './cloud/vault';
-import {migrateFromLegacyIndexedDb, inspectLegacyIndexedDb, verifyLegacyIndexedDbCloudBeforeDelete, deleteLegacyIndexedDb, loadRecords, inspectReplacementRestoreBaseline, type ReplacementRestoreBaseline, replaceAllRecords,inspectAdditiveRestore,restoreAdditiveRecords,type AdditiveRestorePreview, inspectEmployerAssignment, assignEmployers, recordSignature, type SavedPayrollSummary } from './storage/payrollStore';
+import {loadRecords, inspectReplacementRestoreBaseline, type ReplacementRestoreBaseline, replaceAllRecords,inspectAdditiveRestore,restoreAdditiveRecords,type AdditiveRestorePreview, inspectEmployerAssignment, assignEmployers, recordSignature, type SavedPayrollSummary } from './storage/payrollStore';
 import {employerDirectorySignature,upsertEmployer,type EmployerEntry} from './storage/employerDirectory';
 import {defaultEmployerForecast,validateEmployerForecast,SALARY_FORECAST_LABELS,type EmployerForecastPreferences} from './storage/employerForecast';
 import {PayrollPartialSuccessError} from './storage/operationError';
@@ -59,9 +59,6 @@ let oldCloudPlan:OldCloudPlan|undefined;
 const cloudCheck=$<HTMLButtonElement>('cloud-cleanup-check');
 const cloudDelete=$<HTMLButtonElement>('cloud-cleanup-delete');
 const cloudStatus=$<HTMLElement>('cloud-cleanup-status');
-const localCheck=$<HTMLButtonElement>('legacy-cleanup-check');
-const localDelete=$<HTMLButtonElement>('legacy-cleanup-delete');
-const localStatus=$<HTMLElement>('legacy-cleanup-status');
 let orphanYears:OrphanAnnualYear[]|undefined;
 const orphanCheck=$<HTMLButtonElement>('orphan-year-check');
 const orphanRecover=$<HTMLButtonElement>('orphan-year-recover');
@@ -298,9 +295,6 @@ const operations: Record<string,Operation>={
  'detached-yearend-check':{label:'年末調整の未参照PDFを検査',result:'detached-original-status'},
  'detached-original-trash':{label:'未参照PDF原本を整理',result:'detached-original-status'},
  'detached-original-download':{label:'PDF原本を回収',result:'detached-original-status'},
- 'migrate-legacy-cloud':{label:'旧データを移行',result:'migrate-legacy-cloud-status'},
- 'legacy-cleanup-check':{label:'旧データを検査',result:'legacy-cleanup-status'},
- 'legacy-cleanup-delete':{label:'旧データを削除',result:'legacy-cleanup-status'},
  'ye-backup-export':{label:'従業員バックアップを保存',result:'ye-backup-status'},
  'ye-restore-verify':{label:'従業員バックアップを検証',result:'ye-backup-status'},
  'ye-restore-commit':{label:'従業員データを復元',result:'ye-backup-status'},
@@ -323,7 +317,7 @@ function settingsRetryTarget(code:string):object|string|undefined {
   case 'ye-restore-verify':return yearEndFile.files?.[0];
   case 'employer-directory-load':case 'employer-inventory-load':case 'export-button':
   case 'cloud-cleanup-check':case 'orphan-year-check':case 'detached-original-check':case 'detached-yearend-check':
-  case 'write-lock-check':case 'legacy-cleanup-check':case 'ye-backup-export':return 'whole-dataset';
+  case 'write-lock-check':case 'ye-backup-export':return 'whole-dataset';
   // Destructive or partially completed operations need proof of the same target;
   // without it, keep the old important notice rather than clearing it incorrectly.
   default:return undefined;
@@ -442,10 +436,9 @@ function updateButtons(): void {
   browserKeyForget.disabled=busy||browserKeyStateValue!=='saved';
   const logoutControl=document.getElementById('backup-cloud-logout') as HTMLButtonElement|null;
   if(logoutControl)logoutControl.disabled=busy||Boolean(logoutControl.hidden);
-  cloudCheck.disabled=busy;cloudDelete.disabled=busy||!oldCloudPlan;localCheck.disabled=busy;localDelete.disabled=busy;
+  cloudCheck.disabled=busy;cloudDelete.disabled=busy||!oldCloudPlan;
   for(const item of [changeCurrent,changeNew,changeConfirm])item.disabled=busy;
   filePicker.disabled = busy;
-  document.querySelector<HTMLButtonElement>('#migrate-legacy-cloud')?.toggleAttribute('disabled',busy);
   restorePassword.disabled = busy || !encryptedFile;
   verifyButton.disabled = busy || !filePicker.files?.length || (encryptedFile && !restorePassword.value);
   document.querySelectorAll<HTMLElement>('[data-personal-restore-stage]').forEach(panel=>panel.hidden=!preview);
@@ -654,7 +647,6 @@ async function refreshCloudSettings():Promise<boolean>{
  const originalInput=cloudId.value;
  const state=await cloudConnectionState();
  if(cloudId.value===originalInput)cloudId.value=state.clientId;
- $<HTMLDetailsElement>('backup-cloud-advanced').open=!state.clientId;
  cloudState.textContent=state.status==='connected'?`Microsoft認証済み · ${state.user??'Microsoftアカウント'}`:
   state.status==='reauth'?`${state.error??'Microsoftアカウントの再認証が必要です。'} · ${state.user??''}`:
   state.status==='temporary'?(state.error??'Microsoft認証を確認できませんでした。再接続してください。'):
@@ -797,20 +789,6 @@ for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('[d
     button.setAttribute('aria-label', visible ? 'パスワードを隠す' : 'パスワードを表示');
   });
 }
-
-const migrateButton=document.querySelector<HTMLButtonElement>('#migrate-legacy-cloud');
-const migrateStatus=document.querySelector<HTMLElement>('#migrate-legacy-cloud-status');
-migrateButton?.addEventListener('click',()=>{void(async()=>{
- if(!migrateStatus||busy)return;
- if(!await approveSettings({title:'旧ブラウザ保存データを移行',details:['旧ブラウザ保存データをOneDriveへ移行します。','移行前のバックアップを保管したことを確認してください。'],tone:'warning',acceptLabel:'移行を開始'}))return;
- selectSettingsOperation('migrate-legacy-cloud');busy=true;updateButtons();
- try{
-  const result=await migrateFromLegacyIndexedDb(message=>{migrateStatus.textContent=message;});
-  migrateStatus.textContent=`旧データ ${result.found}件中、新規に${result.migrated}件を移行しました。旧ブラウザ保存データは保持しています。`;
-  finishOperation('success');
- }catch(error){finishOperation('partial',undefined,noticeReason(error));migrateStatus.textContent=`移行を中断しました：${error instanceof Error?error.message:String(error)}`;}
- finally{busy=false;updateButtons();}
- })();});
 
 // データ書換中はタブを閉じる前に確認。ページ遷移ではロックと転送状況を守る。
 window.addEventListener('beforeunload',event=>{
@@ -973,34 +951,9 @@ async function inspectDetached(yearEnd:boolean):Promise<void>{
 }
 detachedCheck.addEventListener('click',()=>{void inspectDetached(false);});
 detachedYearEndCheck.addEventListener('click',()=>{void inspectDetached(true);});
-// 旧DBは任意検査可能。削除時はOneDriveの全件照合に成功した場合のみ実行する。
-localCheck.addEventListener('click',()=>{void(async()=>{
- if(busy)return;selectSettingsOperation('legacy-cleanup-check');busy=true;updateButtons();
- localStatus.textContent='旧ブラウザ保存データを確認しています…';
- try{
-  const result=await inspectLegacyIndexedDb();
-  finishOperation('success');localStatus.textContent=result.exists?`旧ブラウザ保存データ：${result.count}件。削除前にOneDriveの全明細・PDF原本を照合します。`:'旧ブラウザ保存データはありません。';
- }catch(error){finishOperation('error',undefined,noticeReason(error));localStatus.textContent=`旧データを確認できませんでした：${error instanceof Error?error.message:String(error)}`;}
- finally{busy=false;updateButtons();}
-})()});
-localDelete.addEventListener('click',()=>{void(async()=>{
- if(busy)return;const authorized=captureOperationAuthorization();selectSettingsOperation('legacy-cleanup-delete');busy=true;updateButtons();
- try{
-  // 誤って空の新規DBを作らず、既存の旧DBだけを列挙する。
-  const result=await inspectLegacyIndexedDb();
-  if(!result.exists){localStatus.textContent='旧ブラウザ保存データはありません。';finishOperation('success');return;}
-  if(!await approveSettings({title:'旧ブラウザ保存データを削除',subject:`旧明細 ${result.count}件`,details:['削除前にOneDriveへの移行済みデータとPDF原本をすべて照合します。一致しない場合は削除しません。','バックアップを確認してください。'],tone:'danger',acceptLabel:'旧データを削除'},()=>busy,authorized)){cancelOperation();return;}
-  await verifyLegacyIndexedDbCloudBeforeDelete(result.count,text=>{localStatus.textContent=text;});
-  if(!authorized()){cancelOperation();return;}
-  const deleted=await deleteLegacyIndexedDb(result.count,text=>{localStatus.textContent=text;});
-  localStatus.textContent=`旧ブラウザ保存データを削除しました（${deleted}件）。OneDriveやMicrosoftの接続情報は変更していません。`;finishOperation('success');
- }catch(error){finishOperation('partial',undefined,noticeReason(error));localStatus.textContent=`旧データは削除できませんでした：${error instanceof Error?error.message:String(error)}`;}
- finally{busy=false;updateButtons();}
-})()});
-
 // Year-end records belong to a separate, encrypted OneDrive namespace. Never mix
 // their restore action with personal payroll's destructive replaceAllRecords().
-function invalidateYearEndPreview(message='暗号化バックアップを選択してください。'){
+function invalidateYearEndPreview(message='バックアップファイルを選択してください。'){
  yearEndResume.hidden=true;yearEndRecheck.hidden=true;yearEndDiagnosis.hidden=true;yearEndDiagnosis.textContent='';
  yearEndPreview=undefined;yearEndPlan=undefined;yearEndPreviewLabel.textContent=message;
  yearEndPeople.hidden=true;yearEndPeopleList.replaceChildren();

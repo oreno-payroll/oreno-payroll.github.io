@@ -163,15 +163,13 @@
   line-height: 1.5;
 }
 .settings-page .settings-details-column h4 { margin: 0; font-size: 12px; font-weight: 750; }
-.settings-page .settings-details-column .settings-note,
-.settings-page .settings-details-column .settings-legacy-caption {
+.settings-page .settings-details-column .settings-note {
   margin: 0;
   color: var(--color-muted);
   font-size: 12px;
   line-height: 1.7;
 }
-.settings-page .settings-details-column .settings-action-row,
-.settings-page .settings-details-column .settings-legacy-actions {
+.settings-page .settings-details-column .settings-action-row {
   display: flex;
   justify-content: flex-start;
   flex-wrap: wrap;
@@ -180,8 +178,7 @@
   width: 100%;
   margin: 0;
 }
-.settings-page .settings-details-column .settings-action-row > .btn,
-.settings-page .settings-details-column .settings-legacy-actions > .btn {
+.settings-page .settings-details-column .settings-action-row > .btn {
   min-width: 0;
   min-height: 40px;
   padding: 9px 12px;
@@ -189,30 +186,19 @@
   text-align: center;
   line-height: 1.45;
 }
-.settings-page .settings-details-column .settings-legacy-subsection {
-  display: grid;
-  justify-items: start;
-  gap: 10px;
-  min-width: 0;
-}
-.settings-page .settings-details-column .settings-legacy-subsection + .settings-legacy-subsection {
-  padding-top: 14px;
-  border-top: 1px solid var(--color-border);
-}
 .settings-page .settings-details-column .vault-status { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 850px) {
   .settings-page .settings-details-column { padding: 20px; }
 }
 @media (max-width: 480px) {
   .settings-page .settings-details-column .settings-action-row > .btn,
-  .settings-page .settings-details-column .settings-legacy-actions > .btn,
   .settings-page .settings-details-column .settings-action-row > a.btn { width: 100%; }
 }
 
 .ye-restore-diagnosis { white-space: pre-line; overflow-wrap: anywhere; }
 
 /* Employee-by-employee restore preview; readable in both themes. */
-.ye-restore-people{margin-top:10px;padding:10px 12px;border:1px solid var(--color-border);border-radius:var(--radius-md,10px)}
+.ye-restore-people{margin-top:10px;padding:10px 12px;border:1px solid var(--color-border);border-radius:var(--radius-sm)}
 .ye-restore-people summary{cursor:pointer;font-size:13px;font-weight:600}
 .ye-restore-people ul{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px;max-height:260px;overflow:auto}
 .ye-restore-people li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;border-top:1px solid var(--color-border);padding:6px 0 0;font-size:13px;overflow-wrap:anywhere}
@@ -233,7 +219,7 @@
 /* Shared orphan PDF archive: bounded list, readable on small screens. */
 .settings-page .settings-detached-originals .settings-action-row a.btn{display:flex;align-items:center;justify-content:center;min-height:40px;text-decoration:none;text-align:center;font-size:12px}
 .settings-page .detached-original-list{list-style:none;padding:0;margin:0;display:grid;gap:8px;max-height:360px;overflow-y:auto}
-.settings-page .detached-original-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid var(--color-border);border-radius:10px;font-size:12px;overflow-wrap:anywhere}
+.settings-page .detached-original-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid var(--color-border);border-radius:var(--radius-sm);font-size:12px;overflow-wrap:anywhere}
 .settings-page .detached-original-actions{display:flex;flex-wrap:wrap;gap:6px}
 .settings-page .detached-original-actions .btn{font-size:11px;min-height:36px;padding:7px 9px}
 .settings-page .detached-original-pager{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;font-size:12px}.settings-page .detached-original-pager .btn{font-size:11px;min-height:36px;padding:7px 9px}
@@ -336,8 +322,6 @@
 /* Diagnostic: one dialog, one contextual action; close stays above the data. */
 .record-diagnostic { width:min(680px,calc(100% - 32px)); }
 .record-diagnostic__note { font-size:13px; line-height:1.6; color:var(--color-muted); margin:0; overflow-wrap:anywhere; }
-
-.backup-cloud-settings__form summary{cursor:pointer;font-weight:700;margin-bottom:10px}
 
 /* Settings categories are persistent side navigation, not separate pages. */
 .settings-page{display:grid;grid-template-columns:minmax(190px,240px) minmax(0,1fr);grid-template-rows:auto min-content 1fr;gap:0 24px;align-items:start}

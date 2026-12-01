@@ -79,6 +79,20 @@ try{
  writeFileSync(path.join(target,'pdf.worker.min.mjs'),'/* benign worker */');
  process.env.PAYROLL_PRIVATE_TERMS_B64=Buffer.from('do-not-publish-test-name').toString('base64');
  assert.equal((await auditDist({root:temp,requirePrivateTerms:true,verifyBundles:false})).problems.length,0);
+ // Manifest is copied byte-for-byte and scanned as text by the artifact audit.
+ for(const filename of ['manifest.webmanifest','icon-192.png','icon-512.png']){
+  cpSync(path.join(root,'public',filename),path.join(temp,'public',filename));
+  cpSync(path.join(temp,'public',filename),path.join(target,filename));
+ }
+ assert.deepEqual((await auditDist({root:temp,verifyBundles:false,requirePrivateTerms:true})).problems,[]);
+ writeFileSync(path.join(target,'manifest.webmanifest'),'{"name":"do-not-publish-test-name"}');
+ const manifestProblems=(await auditDist({root:temp,verifyBundles:false})).problems;
+ assert.ok(manifestProblems.some(s=>s.includes('個別禁止語句')));
+ assert.ok(manifestProblems.some(s=>s.includes('ソースと異なる')));
+ for(const filename of ['manifest.webmanifest','icon-192.png','icon-512.png']){
+  rmSync(path.join(temp,'public',filename));rmSync(path.join(target,filename));
+ }
+
  writeFileSync(path.join(target,'unaudited.pdf'),'private example');
  assert.ok((await auditDist({root:temp,verifyBundles:false})).problems.some(s=>s.includes('未知の配信')));
  rmSync(path.join(target,'unaudited.pdf'));

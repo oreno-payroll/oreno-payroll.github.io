@@ -18,6 +18,15 @@ try{
  const commit=message=>{git('add','-A');git('-c','user.name=Fixture','-c','user.email='+['fixture','example.invalid'].join(String.fromCharCode(64)),'commit','-qm',message);};
  writeFileSync(path.join(repo,'ordinary.txt'),'ordinary');commit('ordinary commit');
  assert.deepEqual(scanGitHistoryTerms(repo,[marker]).findings,[]);
+ mkdirSync(path.join(repo,'public'));
+ for(const file of ['icon-192.png','icon-512.png'])writeFileSync(path.join(repo,'public',file),readFileSync(path.join(root,'public',file)));
+ writeFileSync(path.join(repo,'public/manifest.webmanifest'),'{"name":"Payroll"}');commit('reviewed PWA assets');
+ assert.deepEqual(scanGitHistoryTerms(repo,[marker]).findings,[],'approved icon blobs and text manifest');
+ writeFileSync(path.join(repo,'public/manifest.webmanifest'),JSON.stringify({name:marker}));commit('manifest text');
+ assert.ok(scanGitHistoryTerms(repo,[marker]).findings.some(s=>s.includes('過去ファイル')));
+ writeFileSync(path.join(repo,'public/icon-512.png'),'altered icon');commit('altered icon');
+ assert.ok(scanGitHistoryTerms(repo,[]).findings.some(s=>s.includes('不許可の形式')));
+
  renameSync(path.join(repo,'ordinary.txt'),path.join(repo,marker+'.txt'));commit('renamed same content');
  renameSync(path.join(repo,marker+'.txt'),path.join(repo,'ordinary.txt'));commit(marker);
  writeFileSync(path.join(repo,'removed.pdf'),'%PDF-1.7\nsynthetic');
@@ -68,7 +77,11 @@ try{
  const corrupt=path.join(tmp,'corrupt.cms'),bytes=readFileSync(sealed);bytes[bytes.length-30]^=1;writeFileSync(corrupt,bytes);expectReject(corrupt,digest(corrupt));
  writeFileSync(path.join(good,'index.html'),marker);
  const bad=path.join(tmp,'bad.cms');assert.equal(run(['seal',good,bad]).status,0);expectReject(bad,digest(bad));
- writeFileSync(path.join(good,'index.html'),'ordinary');writeFileSync(path.join(good,marker+'.txt'),'ordinary');
+ writeFileSync(path.join(good,'index.html'),'ordinary');
+ writeFileSync(path.join(good,'manifest.webmanifest'),JSON.stringify({name:marker}));
+ const badManifest=path.join(tmp,'bad-manifest.cms');assert.equal(run(['seal',good,badManifest]).status,0);expectReject(badManifest,digest(badManifest));
+ rmSync(path.join(good,'manifest.webmanifest'));
+ writeFileSync(path.join(good,marker+'.txt'),'ordinary');
  const badName=path.join(tmp,'bad-name.cms');assert.equal(run(['seal',good,badName]).status,0);expectReject(badName,digest(badName));
  rmSync(path.join(good,marker+'.txt'));symlinkSync('index.html',path.join(good,'bad-link'));
  assert.equal(run(['seal',good,path.join(tmp,'link.cms')]).status,1);

@@ -1,12 +1,14 @@
 /** Read every reachable commit tree, every distinct pathname and text blob, and
  * commit subjects/bodies. Never print untrusted paths or matched dictionary terms. */
 import {execFileSync} from 'node:child_process';
-const textFile=/\.(?:ts|tsx|mjs|cjs|js|json|md|html|css|yml|yaml|xml|txt|sh|py)$/i;
+const textFile=/\.(?:ts|tsx|mjs|cjs|js|json|webmanifest|md|html|css|yml|yaml|xml|txt|sh|py)$/i;
 const textSpecial=new Set(['.gitignore','.gitleaksignore','.githooks/pre-commit','.githooks/pre-push']);
 // Reviewed binary assets only; a historical filename alone is not authorization.
 const approvedIcons=new Map([
  ['public/favicon.ico','84117581fc615f7e9b2906a9e7da76faa9653cd4'],
  ['public/apple-touch-icon.png','6c6b6ba16012e26aed9cee88e2c5bb131824d2dc'],
+ ['public/icon-192.png','aad7298c0be11eb176e33aabdbea84c1935a3687'],
+ ['public/icon-512.png','378493a170c1798ff334bb81c6a195df29ab0aeb'],
 ]);
 const decoder=new TextDecoder('utf-8',{fatal:true});
 export function scanGitHistoryTerms(root,dictionary){

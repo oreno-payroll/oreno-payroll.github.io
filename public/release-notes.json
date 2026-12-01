@@ -1,6 +1,22 @@
 [
   {
+    "version": "1.3.14",
+    "title": "Microsoft認証の自動復元",
+    "summary": "通常のブラウザとホーム画面からの起動時に、以前接続したMicrosoftアカウントの認証を自動復元できるよう改善しました。",
+    "sections": {
+      "fixes": [
+        "認証キャッシュから以前のアカウントを復元できない場合はMicrosoftの既存セッションを利用し、失敗した場合のみ従来の接続画面に戻ります。"
+      ],
+      "security": [
+        "異なるアカウントへの自動切替を防ぎ、ブラウザの復号鍵記憶と手動ロックの仕様を維持します。"
+      ]
+    }
+  },
+  {
     "version": "1.3.13",
+    "date": "2026-12-01",
+    "dateKind": "merged",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/38",
     "title": "画面のUI統一と旧ブラウザ保存機能の撤去",
     "summary": "設定画面を簡素化し、選択欄・バックアップの案内・全画面のカードの見た目を統一しました。",
     "sections": {

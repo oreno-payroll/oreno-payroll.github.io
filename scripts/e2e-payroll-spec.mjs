@@ -92,6 +92,49 @@ test('dashboard requires a vault unlock before salary data becomes available', a
   await expect(gate.locator('#payroll-cloud-unlock-form')).toBeHidden();
 });
 
+// Exercise the actual built startup/gate with a synthetic MSAL vendor module.
+// The existing remembered-key E2E below covers the real encrypted vault resume path.
+for(const scenario of ['cache','same','different','failure','signed-out']){
+ test(`Microsoft startup restoration: ${scenario}`,async({page})=>{
+  await page.addInitScript(mode=>{
+   const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+   localStorage.setItem('finance-onedrive-public-client-id-v1',id);
+   if(mode!=='signed-out')localStorage.setItem('payroll-msal-last-account-v1:'+id,'synthetic-account-a');
+   window.syntheticMsalMode=mode;window.syntheticMsalCalls=[];
+  },scenario);
+  await page.route('**/vendor/msal/msal-browser.bundle.js',route=>route.fulfill({
+   contentType:'application/javascript',body:`
+   const mode=window.syntheticMsalMode,calls=window.syntheticMsalCalls;
+   const a={homeAccountId:'synthetic-account-a'},b={homeAccountId:'synthetic-account-b'};
+   let accounts=mode==='cache'?[a]:[],active=null;
+   export class PublicClientApplication {
+    async initialize(){calls.push('initialize');}
+    async handleRedirectPromise(){return null;}
+    getAllAccounts(){return accounts;}
+    getActiveAccount(){return active;}
+    setActiveAccount(user){active=user;calls.push('active:'+user.homeAccountId);}
+    async ssoSilent(){calls.push('sso');if(mode==='failure')throw Error('synthetic SSO failure');
+     const user=mode==='different'?b:a;accounts=[user];return {account:user,accessToken:'synthetic-token'};}
+    async acquireTokenSilent({account}){calls.push('token:'+account.homeAccountId);return {account,accessToken:'synthetic-token',expiresOn:new Date(Date.now()+120000)};}
+    async loginRedirect(){calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+    async acquireTokenRedirect(){calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+   }` }));
+  // Root path is the manifest start_url, /index.html is the normal browser URL.
+  await page.goto(scenario==='same'?'/':'/index.html');
+  const gate=page.locator('#payroll-cloud-gate');
+  const connected=scenario==='cache'||scenario==='same';
+  await expect(gate.locator(connected?'#payroll-cloud-unlock-form':'#payroll-cloud-login-form')).toBeVisible();
+  await expect(gate.locator(connected?'#payroll-cloud-login-form':'#payroll-cloud-unlock-form')).toBeHidden();
+  const state=await page.evaluate(()=>({calls:window.syntheticMsalCalls,pin:localStorage.getItem('payroll-msal-last-account-v1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')}));
+  expect(state.calls.filter(c=>c==='initialize')).toHaveLength(1);
+  expect(state.calls.filter(c=>c==='sso')).toHaveLength(['same','different','failure'].includes(scenario)?1:0);
+  expect(state.calls).not.toContain('unexpected-redirect');
+  expect(state.calls).not.toContain('active:synthetic-account-b');
+  expect(state.calls.some(c=>c.startsWith('token:'))).toBe(connected);
+  expect(state.pin).toBe(scenario==='signed-out'?null:'synthetic-account-a');
+ });
+}
+
 test('home display options survive edit navigation without exposing private data',async({page})=>{
  await page.goto('/index.html#mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus');
  await expect(page.locator('#include-bonus')).not.toBeChecked();

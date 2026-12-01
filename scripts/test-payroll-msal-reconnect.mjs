@@ -133,3 +133,62 @@ for(const failure of [new MicrosoftTemporaryError('failed fetch','network'),new 
   'failed interactive initiation must remove one-shot intent');
 }
 console.log('PASS: real reconnect entrypoint, user click only, old account preserved, timeout fallback, offline safety, abort and recovery');
+
+// Execute the real MSAL initializer with only the vendor import substituted.
+// No real Microsoft session, tokens or network are used.
+const initStart=source.indexOf('async function getMsal(');
+const initEnd=source.indexOf('\nfunction invalidateTokenCache()',initStart);
+assert.ok(initStart>=0&&initEnd>initStart);
+const initJs=stripTypeScriptTypes(source.slice(initStart,initEnd)
+ .replaceAll('import.meta.url',JSON.stringify('https://example.test/main.js'))
+ .replace('await import(/* @vite-ignore */url)','await loadSyntheticMsal(url)'),{mode:'strip'});
+async function initialize({cached=[],pinned=a.homeAccountId,restored=a,mode='success',intent=null,redirect=null,allow=true,offline=false}={}){
+ const calls=[];let accounts=[...cached],pin=pinned,epoch=1,lock=1,late;
+ const app={
+  async initialize(){calls.push('initialize');},async handleRedirectPromise(){return redirect?{account:redirect}:null;},
+  getAllAccounts:()=>accounts,getActiveAccount:()=>null,
+  setActiveAccount(user){calls.push(['active',user.homeAccountId]);},
+  async ssoSilent(options){
+   calls.push(['sso',structuredClone(options)]);
+   if(mode==='failure')throw new Error('synthetic login_required');
+   if(mode==='timeout')return new Promise(resolve=>{late=()=>{accounts=[restored];resolve({account:restored,accessToken:'synthetic-token'});};});
+   if(mode==='lock')lock++;
+   if(mode==='epoch')epoch++;
+   if(mode==='pin')pin='different-pin';
+   accounts=[restored];return {account:restored,accessToken:'synthetic-token'};
+  },
+ };
+ const ctx={URL,Promise,MicrosoftSignInRequiredError,selectPayrollAccountAfterRedirect,
+  msal:undefined,msalClientId:undefined,pending:undefined,SCOPES:['Files.ReadWrite.AppFolder'],
+  clientId:()=> 'fixture',validId:()=>true,authEpoch:()=>epoch,redirectUri:()=> 'https://example.test/auth/redirect.html',
+  previousAccountId:()=>pin,pinAccount:(_id,user)=>{pin=user.homeAccountId;calls.push(['pin',pin]);},
+  resetNotificationHistory:()=>calls.push('reset-history'),consumeRedirectIntent:()=>intent,offline:()=>offline,
+  tabLocks:{check:()=>true,epoch:()=>lock},requireCurrentLockEpoch:start=>{if(start!==lock)throw Error('synthetic lock changed');},
+  loadSyntheticMsal:async()=>({PublicClientApplication:class{constructor(){return app;}}}),
+  setTimeout:(fn,ms)=>{assert.equal(ms,8000);return setTimeout(fn,10);},clearTimeout,
+ };
+ vm.runInNewContext(`${initJs}\nglobalThis.init=getMsal;`,ctx);
+ const results=await Promise.allSettled([ctx.init(allow),ctx.init(allow)]);
+ if(results[0].status==='fulfilled')assert.equal(await ctx.init(allow),app,'initialized app reused');
+ if(late){late();await new Promise(setImmediate);}
+ return {calls,results,pin};
+}
+const count=(v,kind)=>v.calls.filter(c=>Array.isArray(c)&&c[0]===kind).length;
+for(const options of [{cached:[a]},{pinned:''},{offline:true},{allow:false},{intent:{mode:'reconnect',expectedAccountId:a.homeAccountId}},{redirect:a,cached:[a]}]){
+ const v=await initialize(options);assert.equal(count(v,'sso'),0,'cache, initial sign-in, offline, sign-out and redirect never attempt SSO');
+ assert.ok(v.results.every(r=>r.status==='fulfilled'));
+}
+{
+ const v=await initialize();assert.equal(count(v,'sso'),1,'parallel callers share exactly one silent restoration');
+ assert.deepEqual(v.calls.filter(c=>Array.isArray(c)),[['sso',{scopes:['Files.ReadWrite.AppFolder']}],['active',a.homeAccountId],['pin',a.homeAccountId]]);
+ assert.ok(v.results.every(r=>r.status==='fulfilled'));
+}
+for(const options of [{restored:b},{mode:'failure'},{mode:'timeout'}]){
+ const v=await initialize(options);assert.equal(count(v,'sso'),1);assert.equal(count(v,'pin'),0);assert.equal(count(v,'active'),0);
+ assert.equal(v.pin,a.homeAccountId,'do not change the pin on failure or mismatch');assert.ok(v.results.every(r=>r.status==='fulfilled'));
+}
+for(const mode of ['lock','epoch','pin']){
+ const v=await initialize({mode});assert.ok(v.results.every(r=>r.status==='rejected'),'stale auth must not commit');
+ assert.equal(count(v,'active'),0);assert.equal(count(v,'pin'),0);
+}
+console.log('PASS: real MSAL initializer prioritizes cache, shares one bounded SSO attempt, rejects mismatch and stale/late results, preserves explicit sign-out');

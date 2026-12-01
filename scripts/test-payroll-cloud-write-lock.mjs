@@ -573,6 +573,28 @@ for(const mode of ['lost','lost-different','lost-missing']){
   assert.equal(state.lock,'released');assert.equal(f.state.lock,null);assert.equal(f.state.writes,2);
  }finally{localStorage.setItem=original;}
 }
+for(const mode of ['readback','lost','lost-different','no-checkpoint','intervening']){
+ receipts.clear();checkpoints.clear();held.clear();const f=fixture(),a=f.graph();
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ f.state.content={text:'old ciphertext',etag:'before'};
+ await assert.rejects(a.withWriteLock(async()=>{
+  await f.write(a);
+  if(mode!=='no-checkpoint')await a.markUploadCheckpoint();
+  if(mode==='intervening')await f.write(a);
+  if(mode.startsWith('lost')){f.state.contentMode=mode;f.state.contentReadBlocked=true;}
+  await a.write([],'data.enc','new ciphertext',{id:'data',etag:'before'},1000,undefined,true,'after-checkpoint');
+  throw Error('readback unavailable');
+ },state));
+ if(mode==='readback')assert.equal(f.state.lock,null,'settled final write releases after a verified earlier checkpoint');
+ else if(mode==='lost'){
+  assert.equal(state.uncertain,true);assert.ok(f.state.lock);
+  f.state.contentReadBlocked=false;await a.reconcileUploadLock(state);
+  assert.equal(state.lock,'released');assert.equal(state.uncertain,false);assert.equal(f.state.lock,null);
+ }else{
+  assert.ok(f.state.lock,'unverified or mismatched write cannot be released');
+  f.state.contentReadBlocked=false;await assert.rejects(a.reconcileUploadLock(state));
+ }
+}
 console.log('PASS PR01/03: settled single update, exact delayed proof, unrelated owner/missing/mismatch refusal, multi-file guard, acquisition/release recovery');
 
 // P03: receipt is available only for a complete 201 creation response, for both

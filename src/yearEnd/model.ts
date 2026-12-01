@@ -31,7 +31,12 @@ export function randomDocumentId():DocumentId{return crypto.randomUUID() as Docu
 export function validYear(y:number):boolean{return Number.isSafeInteger(y)&&y>=YEAR_MIN&&y<=YEAR_MAX;}
 export function money(n:unknown):n is number{return typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=999_999_999;}
 export function checkedMoney(n:unknown):number{if(!money(n))throw new Error('課税支給額は0円以上の整数で入力してください。');return n;}
-export function parseYen(value:string):number|null{const s=value.trim().replace(/[,，￥¥円\s]/g,'');if(!/^\d{1,9}$/.test(s))return null;const n=Number(s);return money(n)?n:null;}
+export function documentMoney(field:string,n:unknown):n is number{
+ const signed=['healthInsurance','pension','employmentInsurance','incomeTax','residentTax'].includes(field);
+ return typeof n==='number'&&Number.isSafeInteger(n)&&Math.abs(n)<=999_999_999&&(signed||n>=0);
+}
+export function checkedDocumentMoney(field:string,n:unknown):number{if(!documentMoney(field,n))throw new Error('明細金額が不正です。');return n;}
+export function parseYen(value:string,field='taxable'):number|null{const s=value.trim().replace(/[,，￥¥円\s]/g,'');if(!/^-?\d{1,9}$/.test(s))return null;const n=Number(s);return documentMoney(field,n)?n:null;}
 /** A warning, not a read-time schema failure: older accepted annual files must remain readable.
  * The explicit save path requires user acknowledgement when a warning is present. */
 export function documentAmountWarnings(v:Pick<DraftDocument,'taxable'|'gross'|'nonTaxable'|'transportation'>):string[]{
@@ -75,7 +80,7 @@ export function validateYear(raw:unknown,id:PersonId,year:number):YearData{
  const d=raw as YearData;if(d?.format!=='payroll-year-end-year-v1'||d.personId!==id||d.calendarYear!==year||!Array.isArray(d.documents)||!Array.isArray(d.estimates)||!Array.isArray(d.bonusEstimates)||!Array.isArray(d.noPaymentMonths)||!Array.isArray(d.history)||d.documents.length>300||d.estimates.length>24||d.bonusEstimates.length>24||d.history.length>1000||!validYearMemo(d.memo))throw new Error('年度データが不正です。');
  const docs=new Set<string>();const salaries=new Set<string>();const hashes=new Set<string>();for(const r of d.documents){
   if(!isUuid(r.id)||r.personId!==id||docs.has(r.id)||!['salary','bonus'].includes(r.kind)||!validDate(r.paymentDate)||Number(r.paymentDate.slice(0,4))!==year||!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(r.targetMonth)||!money(r.taxable)||!['manual-confirmed','pdf-reviewed'].includes(r.source)||!Number.isSafeInteger(r.revision)||r.revision<1||typeof r.fileName!=='string'||r.fileName.length>250||!Number.isSafeInteger(r.pdfSize)||r.pdfSize<1||r.pdfSize>50_000_000||!/^[a-f0-9]{64}$/.test(r.fileHash))throw new Error('明細データが不正です。');
-  for(const k of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)if(r[k]!==null&&!money(r[k]))throw new Error('明細金額が不正です。');
+  for(const k of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)if(r[k]!==null&&!documentMoney(k,r[k]))throw new Error('明細金額が不正です。');
   if(r.detectedName!==undefined&&r.detectedName!==null&&(typeof r.detectedName!=='string'||[...r.detectedName].length>80||/[\u0000-\u001f]/.test(r.detectedName)))throw new Error('PDF読み取り氏名の形式が不正です。');
   const month=monthOf(r.paymentDate);if(r.kind==='salary'){if(salaries.has(month))throw new Error('同じ支給月の給与明細が重複しています。');salaries.add(month);}if(hashes.has(r.fileHash))throw new Error('同一PDF原本が二重登録されています。');hashes.add(r.fileHash);docs.add(r.id);
  }
@@ -93,10 +98,52 @@ export function calculateYear(data:YearData){validateYear(data,data.personId,dat
 /** Legacy auto estimates did not distinguish overrides. Preserve amounts that
  * cannot be proven to match their recorded reference salaries. */
 export function isManualSalaryEstimate(data:YearData,estimate:Estimate):boolean {
- if(estimate.method==='manual'||estimate.amount===0||!estimate.references.length)return true;
+ if(estimate.method==='manual'||!estimate.references.length)return true;
  const refs=estimate.references.map(id=>data.documents.find(d=>d.id===id&&d.kind==='salary'));
  if(refs.some(d=>!d))return true;
  return Math.round(refs.reduce((sum,d)=>sum+d!.taxable,0)/refs.length)!==estimate.amount;
+}
+export function sameForecastContext(left:YearData,right:YearData):boolean{
+ const basis=(d:YearData)=>[d.personId,d.calendarYear,d.estimates,d.bonusEstimates,d.noPaymentMonths,d.documents.map(r=>[r.id,r.kind,r.paymentDate,r.taxable])];
+ return JSON.stringify(basis(left))===JSON.stringify(basis(right));
+}
+/** Update only estimates affected by a corrected source record. A legacy manual
+ * override is never silently recalculated; a missing automatic basis becomes a
+ * manual estimate rather than silently reducing the annual total. */
+export function estimatesAfterDocumentCorrection(data:YearData,prior:DocumentRecord,record:DocumentRecord,now:string):Estimate[]{
+ const documents=data.documents.map(d=>d.id===prior.id?record:d);
+ const basisChanged=prior.kind!==record.kind||monthOf(prior.paymentDate)!==monthOf(record.paymentDate)||prior.taxable!==record.taxable;
+ return data.estimates.filter(e=>record.kind!=='salary'||e.month!==monthOf(record.paymentDate)).map(e=>{
+  const directlyAffected=e.references.includes(prior.id);
+  const timingChanged=prior.kind!==record.kind||monthOf(prior.paymentDate)!==monthOf(record.paymentDate);
+  if(!directlyAffected){
+   if(!timingChanged||isManualSalaryEstimate(data,e))return e;
+   // A moved/reclassified record can enter the reference set even when it
+   // was not a former reference. Re-evaluate only a reproducible old basis.
+   const basisFor=(rows:DocumentRecord[])=>{
+    const salaries=rows.filter(d=>d.kind==='salary').sort((a,b)=>b.paymentDate.localeCompare(a.paymentDate));
+    const past=salaries.filter(d=>d.paymentDate.slice(0,7)<e.month);
+    return (past.length?past:salaries).slice(0,e.method==='average3'?3:1);
+   };
+   const oldBasis=basisFor(data.documents),nextBasis=basisFor(documents);
+   if(JSON.stringify(oldBasis.map(d=>d.id))!==JSON.stringify(e.references)||!nextBasis.length||
+      JSON.stringify(nextBasis.map(d=>d.id))===JSON.stringify(e.references))return e;
+   return {...e,amount:Math.round(nextBasis.reduce((sum,d)=>sum+d.taxable,0)/nextBasis.length),references:nextBasis.map(d=>d.id),updatedAt:now};
+  }
+  if(!basisChanged&&prior.id===record.id)return e;
+  const references=e.references.map(id=>id===prior.id?record.id:id);
+  if(!basisChanged)return {...e,references};
+  if(isManualSalaryEstimate(data,e))return {...e,method:'manual',references:[]};
+  const available=references.map(id=>documents.find(d=>d.id===id&&d.kind==='salary'));
+  if(prior.kind===record.kind&&monthOf(prior.paymentDate)===monthOf(record.paymentDate)&&available.every(d=>d!==undefined)){
+   return {...e,references,amount:Math.round(available.reduce((sum,d)=>sum+d!.taxable,0)/available.length),updatedAt:now};
+  }
+  const salaries=documents.filter(d=>d.kind==='salary').sort((a,b)=>b.paymentDate.localeCompare(a.paymentDate));
+  if(!salaries.length)return {...e,method:'manual',references:[]};
+  const past=salaries.filter(d=>d.paymentDate.slice(0,7)<e.month);
+  const basis=(past.length?past:salaries).slice(0,e.method==='average3'?3:1);
+  return {...e,amount:Math.round(basis.reduce((sum,d)=>sum+d.taxable,0)/basis.length),references:basis.map(d=>d.id),updatedAt:now};
+ });
 }
 export function forecastPreview(data:YearData,method:EstimateMethod,months:string[],manual:Record<string,number>={}):ForecastPreview{
  validateYear(data,data.personId,data.calendarYear);if(!months.length||months.length>12||new Set(months).size!==months.length)throw new Error('対象月を選択してください。');

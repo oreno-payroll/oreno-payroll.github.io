@@ -67,6 +67,8 @@ interface Entry {
 
 const MAX_FILES = 30;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// Input-byte budget, not a claim about total PDF.js heap consumption.
+const PARALLEL_PARSE_BYTES = 12 * 1024 * 1024;
 // 圧縮率の高い大量ページPDFで、ブラウザが無制限に解析を続けないようにする。
 const MAX_PARSE_PAGES = 100;
 const MAX_TEXT_ITEMS = 100_000;
@@ -113,7 +115,12 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
   const before=entries.map(entry=>entry.employerId??null);
   employerDirectory=fresh;employerLoadFailed=false;employerRefreshRequested=false;
   for(const entry of entries){
-   if(entry.employerId&&!fresh.some(x=>x.id===entry.employerId&&x.role===entry.form.job)){entry.employerId=undefined;entry.employerChosen=preserveSelection;setReviewed(entry,false);}
+   // An explicit choice that is no longer valid requires a new selection,
+   // never substitute another employer or silently convert it to unassigned.
+   if(entry.employerId&&!fresh.some(x=>x.id===entry.employerId&&x.role===entry.form.job)){
+    if(entry.employerChosen||preserveSelection){entry.employerChosen=true;setReviewed(entry,false);continue;}
+    entry.employerId=undefined;setReviewed(entry,false);
+   }
    if(preserveSelection)entry.employerChosen=true;else defaultEmployer(entry);
   }
   const unchanged=entries.length===before.length&&entries.every((entry,i)=>(entry.employerId??null)===before[i]);
@@ -159,9 +166,9 @@ window.addEventListener('pageshow',()=>{
   zeroCheckbox.checked=false;zeroConsentFingerprint=null;updateSaveState();
   if(wasChecked)renderFileList();
 });
-function zeroCandidatesFingerprint(items: readonly Entry[]): string {
+function zeroCandidatesFingerprint(items: readonly Entry[],ignoreEmployer=false): string {
   return JSON.stringify(items.map(entry=>[entry.id,entry.hash??'',entry.status,
-    FIELDS.map(field=>entry.form[field]),entry.employerId??null,entry.parsed?.missingFields??[]]));
+    FIELDS.map(field=>entry.form[field]),ignoreEmployer?null:entry.employerId??null,entry.parsed?.missingFields??[]]));
 }
 zeroCheckbox.addEventListener('change',()=>{
   resetRetryFeedback();
@@ -349,7 +356,7 @@ function statusLabel(entry: Entry, zeroConflict=false): { label: string; variant
     case "error": return { label: "読み取り失敗", variant: "error" };
   }
 }
-function renderFileList(): void {
+function renderReadProgress(): void {
   const hasFiles = entries.length > 0;
   listEmpty.hidden = hasFiles;
   fileList.hidden = !hasFiles;
@@ -361,58 +368,59 @@ function renderFileList(): void {
   $("file-summary").textContent = "未保存";
   $("file-summary").parentElement!.hidden = !hasFiles || active;
   progressWrap.hidden = !active;
-  const parsing = entries.find(entry => entry.status === "reading");
+  const parsingEntries=entries.filter(entry=>entry.status==="reading");
+  const parsing=parsingEntries.find(entry=>entry.id===selectedId)??parsingEntries[0];
   progressText.textContent = parsing
     ? `${completed} / ${entries.length} · ${shortFileName(parsing.file.name, 26)}${parsing.pages ? `（${parsing.currentPage ?? 0}/${parsing.pages}ページ）` : ""}`
     : `${completed} / ${entries.length}`;
+  if(parsingEntries.length>1)progressText.textContent+=` · ${parsingEntries.length}件を解析中`;
   progressFill.style.width = `${hasFiles ? completed * 100 / entries.length : 0}%`;
-  fileList.replaceChildren();
+}
+function renderFileList(): void {
+  renderReadProgress();
   const previewZeros=zeroCheckbox.checked&&zeroConsentFingerprint===zeroCandidatesFingerprint(candidates());
-
+  const existing=new Map(Array.from(fileList.children).map(row=>[Number((row as HTMLElement).dataset.entryId),row as HTMLLIElement]));
+  const activeIds=new Set(entries.map(entry=>entry.id));
+  for(const [id,row] of existing)if(!activeIds.has(id))row.remove();
   for (const entry of entries) {
-    const item = document.createElement("li");
-    item.className = `file-list__item${entry.id === selectedId ? " is-selected" : ""}`;
-    // 明細カード全体をボタンにする。削除ボタンのみ独立した操作として残す。
-    // ボタンの入れ子を避けるため、選択操作と削除操作は兄弟要素にする。
-    const select = document.createElement("button");
-    select.type = "button";
-    select.className = "file-list__select";
-    select.setAttribute("aria-label", `${entry.file.name} の内容を確認`);
-    select.setAttribute("aria-pressed", String(entry.id === selectedId));
-    select.addEventListener("click", () => selectFile(entry.id));
-
-    const iconBox = document.createElement("span");
-    iconBox.className = "file-list__icon";
-    iconBox.append(icon("file"));
-    const label = document.createElement("span");
-    label.className = "file-list__text";
-    const name = document.createElement("span");
-    name.className = "file-name";
-    name.textContent = entry.file.name;
-    name.title = entry.file.name;
-    const size = document.createElement("span");
-    size.className = "file-caption";
+    let item=existing.get(entry.id);
+    if(!item){
+      item=document.createElement("li");
+      item.dataset.entryId=String(entry.id);
+      const select=document.createElement("button");
+      select.type="button";select.className="file-list__select";
+      select.setAttribute("aria-label",`${entry.file.name} の内容を確認`);
+      select.addEventListener("click",()=>selectFile(entry.id));
+      const iconBox=document.createElement("span");iconBox.className="file-list__icon";iconBox.append(icon("file"));
+      const label=document.createElement("span");label.className="file-list__text";
+      const name=document.createElement("span");name.className="file-name";name.textContent=entry.file.name;name.title=entry.file.name;
+      const size=document.createElement("span");size.className="file-caption";
+      const status=document.createElement("span");status.className="file-status";
+      label.append(name,size,status);select.append(iconBox,label);
+      const remove=document.createElement("button");remove.type="button";remove.className="file-list__remove";
+      remove.setAttribute("aria-label",`${entry.file.name} を一覧から削除`);remove.title="一覧から削除";
+      remove.append(icon("close"));remove.addEventListener("click",()=>removeFile(entry.id));
+      item.append(select,remove);fileList.append(item);
+    }
+    // Existing rows never move: entries only append/remove. Preserve focused
+    // buttons and scroll while another PDF changes status or completes.
+    const selected=entry.id===selectedId;
+    const itemClass=`file-list__item${selected?" is-selected":""}`;
+    if(item.className!==itemClass)item.className=itemClass;
+    const select=item.querySelector<HTMLButtonElement>(".file-list__select")!;
+    if(select.getAttribute("aria-pressed")!==String(selected))select.setAttribute("aria-pressed", String(entry.id === selectedId));
+    const size=item.querySelector<HTMLElement>(".file-caption")!;
     const employer=employerDirectory?.find(x=>x.id===entry.employerId);
-    size.textContent = `${formatBytes(entry.file.size)}${entry.pages ? ` · ${entry.pages}ページ` : ""}${employer?` · ${employerDisplayName(employerDirectory??[],employer.id)}`:""}`;
-    const status = document.createElement("span");
-    const state = statusLabel(entry,previewZeros&&zeroIntroducedWarnings(entry).length>0);
-    status.className = `file-status file-status--${state.variant}`;
-    status.textContent = state.label;
-    label.append(name, size, status);
-    select.append(iconBox, label);
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "file-list__remove";
-    remove.setAttribute("aria-label", `${entry.file.name} を一覧から削除`);
-    remove.title = "一覧から削除";
-    remove.append(icon("close"));
-    remove.addEventListener("click", () => removeFile(entry.id));
-
-    item.append(select, remove);
-    fileList.append(item);
+    const caption=`${formatBytes(entry.file.size)}${entry.pages?` · ${entry.pages}ページ`:""}${employer?` · ${employerDisplayName(employerDirectory??[],employer.id)}`:""}`;
+    if(size.textContent!==caption)size.textContent=caption;
+    const status=item.querySelector<HTMLElement>(".file-status")!;
+    const state=statusLabel(entry,previewZeros&&zeroIntroducedWarnings(entry).length>0);
+    const statusClass=`file-status file-status--${state.variant}`;
+    if(status.className!==statusClass)status.className=statusClass;
+    if(status.textContent!==state.label)status.textContent=state.label;
   }
 }
+
 /** 複数PDFを操作するため、リストと確認フォームの選択を必ず同期する。 */
 function selectFile(id: number): void {
   if (saving) return;
@@ -605,30 +613,33 @@ function addFiles(files: File[]): void {
 function toHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, "0")).join("");
 }
-async function inspect(entry: Entry): Promise<void> {
+/** Read/hash the actual File before PDF.js can transfer its ArrayBuffer.
+ * No byte copy for SHA-256 and no reuse of this UI digest as storage proof. */
+async function preparePdf(entry:Entry,authorized:()=>boolean):Promise<{bytes:ArrayBuffer;hash?:string}>{
   stillActive(entry);
-  entry.status = "reading";
-  renderFileList();
-  if (selectedId === entry.id) renderReview();
+  if(!authorized())throw new Error('接続状態が変更されました。');
+  const bytes=await entry.file.arrayBuffer();
+  stillActive(entry);
+  if(!authorized())throw new Error('接続状態が変更されました。');
+  verifyPdfBytes(new Uint8Array(bytes));
+  let hash:string|undefined;
+  if(typeof crypto!=="undefined"&&crypto.subtle){
+    try{hash=toHex(await crypto.subtle.digest("SHA-256",bytes));}
+    catch{/* Retain the existing manual review path when hashing is unavailable. */}
+  }
+  stillActive(entry);
+  if(!authorized())throw new Error('接続状態が変更されました。');
+  return {bytes,hash};
+}
+async function inspect(entry: Entry, prepared:PromiseSettledResult<{bytes:ArrayBuffer;hash?:string}>,authorized:()=>boolean): Promise<void> {
+  const checkActive=()=>{stillActive(entry);if(!authorized())throw new Error('接続状態が変更されました。');};
   try {
-    const bytes = await entry.file.arrayBuffer();
-    stillActive(entry);
-    verifyPdfBytes(new Uint8Array(bytes));
-    // HTTPSまたはlocalhostならWeb Cryptoで完全一致の重複を検知できる。
-    if (typeof crypto !== "undefined" && crypto.subtle) {
-      try {
-        const digest = await crypto.subtle.digest("SHA-256", bytes.slice(0));
-        stillActive(entry);
-        entry.hash = toHex(digest);
-        // 一覧内の同一PDFは先に追加したものを優先し、保存対象から外す。
-        if (duplicated().has(entry.id)) {
-          entry.status = "duplicate";
-          return;
-        }
-      } catch {
-        // ハッシュが使えなくてもPDFの文字抽出は継続する。
-      }
-    }
+    checkActive();
+    if(prepared.status==='rejected')throw prepared.reason;
+    // All hashes in this bounded group have settled, and were published in
+    // addition order, before any member may become editable or a duplicate.
+    if(duplicated().has(entry.id)){entry.status="duplicate";return;}
+    const bytes=prepared.value.bytes;
     const task = getDocument({
       data: new Uint8Array(bytes),
         cMapUrl: new URL("./cmaps/", import.meta.url).href,
@@ -638,25 +649,25 @@ async function inspect(entry: Entry): Promise<void> {
       iccUrl: new URL("./iccs/", import.meta.url).href,
     });
     entry.task = task;
+    let count=0;
+    const coordinateItems: PdfTextCell[] = [];
     try {
       const pdf = await task.promise;
-      stillActive(entry);
+      checkActive();
       entry.pages = pdf.numPages;
       renderFileList();
       if (!Number.isSafeInteger(pdf.numPages) || pdf.numPages < 1 || pdf.numPages > MAX_PARSE_PAGES) {
         throw new Error(`PDFのページ数が上限（${MAX_PARSE_PAGES}ページ）を超えています。`);
       }
-      let count = 0;
-      const coordinateItems: PdfTextCell[] = [];
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-        stillActive(entry);
+        checkActive();
         entry.currentPage = pageNumber;
-        renderFileList();
-        if (selectedId === entry.id) renderReview();
+        renderReadProgress();
+        if(selectedId===entry.id)readResult.textContent=`PDFを読み取っています。 ${pageNumber}/${pdf.numPages}ページ`;
         const page = await pdf.getPage(pageNumber);
-        stillActive(entry);
+        checkActive();
         const content = await page.getTextContent();
-        stillActive(entry);
+        checkActive();
         for (const item of content.items) {
           if (!( "str" in item) || !item.str.trim()) continue;
           count++;
@@ -674,33 +685,32 @@ async function inspect(entry: Entry): Promise<void> {
           }
         }
       }
-      entry.textCount = count;
-      if (count) {
-        entry.parsed = parsePayroll(coordinateItems);
-        entry.autoFields = new Set();
-        // 自動検出できた項目だけ反映し、不明な項目は空欄のまま残す。
-        for (const [key, value] of Object.entries(entry.parsed.layout?.status === "suspect" ? {} : entry.parsed.fields)) {
-          if (value !== undefined && FIELDS.includes(key as FieldKey)) {
-            entry.form[key as FieldKey] = key === "workDays" ? ceilWorkDays(value) : value;
-            entry.autoFields.add(key as FieldKey);
-          }
-        }
-      }
-      entry.status = count ? "ready" : "no-text";
-      defaultEmployer(entry);
     } finally {
       entry.task = undefined;
       await task.destroy();
     }
+    checkActive();
+    entry.textCount = count;
+    if (count) {
+      entry.parsed = parsePayroll(coordinateItems);
+      entry.autoFields = new Set();
+      // 自動検出できた項目だけ反映し、不明な項目は空欄のまま残す。
+      for (const [key, value] of Object.entries(entry.parsed.layout?.status === "suspect" ? {} : entry.parsed.fields)) {
+        if (value !== undefined && FIELDS.includes(key as FieldKey)) {
+          entry.form[key as FieldKey] = key === "workDays" ? ceilWorkDays(value) : value;
+          entry.autoFields.add(key as FieldKey);
+        }
+      }
+    }
+    entry.status = count ? "ready" : "no-text";
+    defaultEmployer(entry);
   } catch (error) {
     if (!entry.cancelled) {
       entry.status = "error";
       entry.error = pdfFailureMessage(error);
     }
   } finally {
-    // 読み取り結果が確定した時点でだけ、このPDFの確認状態を初期化する。
     setReviewed(entry, false);
-    // 途中で一覧から削除されても、非同期完了で再追加しない。
     if (entries.includes(entry)) {
       renderFileList();
       if (selectedId === entry.id) renderReview();
@@ -711,11 +721,30 @@ async function inspect(entry: Entry): Promise<void> {
 async function drainQueue(): Promise<void> {
   if (reading) return;
   reading = true;
+  const authorized=captureOperationAuthorization();
   try {
     while (true) {
-      const next = entries.find(entry => entry.status === "queued");
-      if (!next) break;
-      await inspect(next);
+      const queued=entries.filter(entry=>entry.status==="queued");
+      const first=queued[0];
+      if(!first)break;
+      const second=queued[1];
+      const group=second&&first.file.size+second.file.size<=PARALLEL_PARSE_BYTES?[first,second]:[first];
+      for(const entry of group)entry.status="reading";
+      renderFileList();
+      if(group.some(entry=>entry.id===selectedId))renderReview();
+      updateSaveState();
+      // At most two input buffers, bounded by the group budget (one large
+      // file is allowed). No later group can bypass earlier hash ownership.
+      const results=await Promise.allSettled(group.map(entry=>preparePdf(entry,authorized)));
+      for(const [i,entry] of group.entries()){
+        const result=results[i];
+        if(result.status==='fulfilled'&&!entry.cancelled&&entries.includes(entry)&&authorized())entry.hash=result.value.hash;
+      }
+      const parsing=group.map((entry,i)=>inspect(entry,results[i],authorized));
+      // Each decoder owns only its own input; the scheduler no longer needs
+      // references to the prepared buffers (including skipped duplicates).
+      results.length=0;
+      await Promise.all(parsing);
     }
   } finally {
     reading = false;
@@ -881,6 +910,7 @@ function hasReviewIssue(entry: Entry): boolean {
     || validatePayrollForm(entry.form).warnings.length > 0;
 }
 function formError(entry: Entry): string | null {
+  if(entry.employerId&&employerDirectory&&!employerDirectory.some(e=>e.id===entry.employerId&&e.role===entry.form.job))return '勤務区分に対応する勤務先を選び直してください。';
   // An invalid draft remains a blocking error even when another PDF is selected.
   const invalid=Array.from(entry.invalidNumberFields??[]).find(key=>applicablePayrollForm({kind:entry.form.kind,[key]:'invalid'})[key]==='invalid');
   if(invalid)return invalidPayrollValue(invalid);
@@ -1020,6 +1050,12 @@ saveButton.addEventListener("click", async () => {
   const before=zeroCandidatesFingerprint(candidates());
   const operationEpoch=authEpoch();
   const approveZero=zeroCheckbox.checked&&zeroConsentFingerprint===before;
+  // Only the first-ever directory resolution can safely populate previously
+  // unset, unchosen defaults during this save. Existing selections and explicit
+  // zero consent must still use the exact original fingerprint.
+  const initialChoices=employerDirectory===undefined&&!employerLoadFailed&&!employerRefreshRequested&&!approveZero
+   ?candidates().map(entry=>({entry,id:entry.employerId,chosen:entry.employerChosen})):null;
+  const initialForm=initialChoices?zeroCandidatesFingerprint(candidates(),true):null;
   const writeState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
   let attempt:UploadRecoveryAttempt[]=[];
   saving = true;
@@ -1031,10 +1067,22 @@ saveButton.addEventListener("click", async () => {
   try {
     await yieldSavePaint();
     showSaveProgress({phase:0,title:'OneDriveへの接続を確認中…',count:'',percent:null});
-    // Ordinary single registration already validates the selected employer inside the locked preflight.
-    const reuseEmployerChoice=!recoverAcrossMonths&&!uploadLockState&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&employerObservedEpoch===sharedNavigationEpoch()&&candidates().length===1;
+    // A settled directory can be reused for every selected entry, not just
+    // one. The exact locked index still validates all choices before writing.
+    const selected=candidates();
+    const reuseEmployerChoice=!recoverAcrossMonths&&!uploadLockState&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&employerObservedEpoch===sharedNavigationEpoch()&&
+     (selected.length===1||selected.length>1&&selected.every(entry=>
+      (!entry.employerId||employerDirectory!.some(e=>e.id===entry.employerId&&e.role===entry.form.job))&&
+      (entry.employerChosen||currentEmployer(employerDirectory!,entry.form.job)===entry.employerId)));
     const unchanged=reuseEmployerChoice||await refreshEmployerChoices();
-    if(!unchanged||!authorized()||before!==zeroCandidatesFingerprint(candidates()))
+    const after=candidates();
+    const initialDefaultOnly=Boolean(initialChoices&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&
+     initialForm===zeroCandidatesFingerprint(after,true)&&after.length===initialChoices.length&&after.every((entry,i)=>{
+      const prior=initialChoices[i];
+      return entry===prior.entry&&entry.employerChosen===prior.chosen&&(entry.employerId===prior.id||
+       (!prior.chosen&&prior.id===undefined&&entry.employerId===currentEmployer(employerDirectory!,entry.form.job)));
+     }));
+    if(!authorized()||(!(unchanged&&before===zeroCandidatesFingerprint(after))&&!initialDefaultOnly))
       throw new Error('勤務先または接続状態を確認してから再試行してください。');
     if(uploadLockState){
       showSaveProgress({phase:0,title:'保存ロックを確認中…',count:'',percent:null});
@@ -1086,7 +1134,7 @@ saveButton.addEventListener("click", async () => {
       };
     });
     // Revalidate the selected employer against the exact locked index. The
-    // initial UI check is only needed outside the ordinary single-record path.
+    // initial UI check is only needed when directory choices are unsettled.
     const result = await saveRecordsSkippingDuplicates(records,showSaveProgress,writeState,authorized,recoverAcrossMonths,directory=>{
       if(!authorized()||uploadable.some(entry=>
         entry.employerId&&!directory.some(e=>e.id===entry.employerId&&e.role===entry.form.job)||

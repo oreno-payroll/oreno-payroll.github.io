@@ -52,7 +52,7 @@ const registrationGrid = required<HTMLElement>('#registration-grid');
 const registrationPeriod = required<HTMLElement>('#registration-period');
 const yen = (amount: number): string => `${amount.toLocaleString('ja-JP')}円`;
 // 編集ページと相互に引き継ぐ。旧リンク ?fy=2025 にも後方互換性を残す。
-const periodKeys=['mode','year','fy'] as const;
+const periodKeys=['mode','year','fy','bonus','forecast','kind'] as const;
 const searchParams = readNavigationParams(window.location,periodKeys);
 migrateLegacyNavigation(searchParams,periodKeys);
 let periodMode: PeriodMode = searchParams.get('mode') === 'calendar' ? 'calendar' : 'fiscal';
@@ -63,6 +63,8 @@ function selectedYearFromUrl(): number | null {
   return year >= 1900 && year <= 2200 ? year : null;
 }
 const initialYear = selectedYearFromUrl();
+bonusToggle.checked=searchParams.get('bonus')!=='0';
+forecastToggle.checked=searchParams.get('forecast')==='1';
 function currentFiscalYear(): number {
   const today = new Date();
   return today.getMonth() >= 3 ? today.getFullYear() : today.getFullYear() - 1;
@@ -71,10 +73,10 @@ function currentPeriodYear(): number {
   return periodMode === 'fiscal' ? currentFiscalYear() : new Date().getFullYear();
 }
 function persistPeriodSelection(): void {
-  replaceNavigationParams(new URLSearchParams({mode:periodMode,year:yearSelect.value}),periodKeys);
+  replaceNavigationParams(new URLSearchParams(editPeriodQuery()),periodKeys);
 }
 function editPeriodQuery(): string {
-  return `mode=${encodeURIComponent(periodMode)}&year=${encodeURIComponent(yearSelect.value)}`;
+  return new URLSearchParams({mode:periodMode,year:yearSelect.value,bonus:bonusToggle.checked?'1':'0',forecast:forecastToggle.checked?'1':'0',kind:statementKind}).toString();
 }
 let saved: SavedPayrollSummary[] = [];
 let employerDirectory:EmployerEntry[]=[];
@@ -132,7 +134,9 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
 }
 const sideZipButton = required<HTMLButtonElement>('#download-side-zip');
 let exportingSideZip = false;
-let statementKind: StatementKindFilter = 'all';
+const initialKind=searchParams.get('kind');
+let statementKind: StatementKindFilter = initialKind==='salary'||initialKind==='bonus'?initialKind:'all';
+for(const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]')))input.checked=input.value===statementKind;
 function selectedPeriodRecords(): SavedPayrollSummary[] {
   return selectDashboardPeriod(saved, Number(yearSelect.value), periodMode);
 }
@@ -565,16 +569,16 @@ function changeMode(mode: PeriodMode): void {
 fiscalModeButton.addEventListener('click', () => changeMode('fiscal'));
 calendarModeButton.addEventListener('click', () => changeMode('calendar'));
 yearSelect.addEventListener('change', () => { if(!dashboardHasView)return; visibleCounts.main = 50; visibleCounts.side = 50; persistPeriodSelection(); render(); });
-bonusToggle.addEventListener('change', () => {if(dashboardHasView)render();});
+bonusToggle.addEventListener('change', () => {if(dashboardHasView){persistPeriodSelection();render();}});
 for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))) {
   input.addEventListener('change', () => {
     if (!input.checked || !['all','salary','bonus'].includes(input.value)) return;
     statementKind = input.value as StatementKindFilter;
     visibleCounts.main = 50; visibleCounts.side = 50;
-    if (dashboardHasView) render();
+    if (dashboardHasView) {persistPeriodSelection();render();}
   });
 }
-forecastToggle.addEventListener('change', () => { forecastPanel.open=false; if(dashboardHasView)render(); });
+forecastToggle.addEventListener('change', () => { forecastPanel.open=false; if(dashboardHasView){persistPeriodSelection();render();} });
 let dashboardValidUntil=0;
 let dashboardMutationEpoch='';
 let dashboardLoading=false;

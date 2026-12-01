@@ -28,7 +28,7 @@ assert.match(standard,/\.segmented-choice--three\s*\{\s*grid-template-columns:\s
 assert.equal((html.match(/type="radio" name="yea-method"/g)||[]).length,3);
 assert.doesNotMatch(html,/id="yea-preview"|id="yea-preview-result"|id="yea-bonus-preview"|id="yea-no-pay"/);
 assert.doesNotMatch(ui,/noPayCheck|repo\.setNoPay\(/);
-assert.match(ui,/input\.addEventListener\('input',\(\)=>\{input\.dataset\.userEdited='true';markForecastDirty\(\);\}\)/);
+// Manual input and auto-reset behavior are exercised by the forecast-method E2E.
 assert.match(ui,/methodChoices\.addEventListener\('change'/);
 const start=ui.indexOf('function markForecastDirty('),end=ui.indexOf('function resetBonusForm(',start);
 assert.ok(start>=0&&end>start,'forecast and bonus input handlers exist');

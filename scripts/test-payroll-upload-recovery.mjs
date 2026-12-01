@@ -153,3 +153,32 @@ console.log('PASS: fail-closed Payroll upload recovery, no writes, real original
  assert.equal(scans,1);
  console.log('PASS R14: ordinary locked strict inventory reuse; candidate read retains later boundary');
 }
+
+// Exact authenticated edit result classification after the shared lock recovery.
+{
+ const {stripTypeScriptTypes}=await import('node:module');
+ const source=read('src/cloud/vault.ts');
+ const part=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)+1));
+ const create=Function('return '+stripTypeScriptTypes('(function(){'+part('function canonicalJson(','function annualReadbackSignature(')+'\nreturn class {\n'+part(' async recoverEdit(',' async remove(')+'\n};})',{mode:'strip'})+'()');
+ const Vault=create(),prior={id:10,fileHash:a,originalId:'original',originalMonth:'2026-11',savedAt:'2026-11-01',revision:1,form:form('2026-11')};
+ const expected={...prior,revision:2,form:{...prior.form,gross:'120000'}};
+ const removed={...prior,id:11};
+ const plan={previous:prior,expected,deletions:[removed],generation:'generation'};
+ const run=async(rows,state={lock:'released',uncertain:false},generation='generation')=>{
+  const vault=new Vault();vault.unlocked=()=>a;vault.salt=b;vault.index={generation};
+  vault.shards=new Map(rows.map((records,i)=>[String(i),{records}]));
+  vault.reconcileUploadLock=async()=>{};
+  vault.refresh=async options=>{assert.equal(options.requireComplete,true);options.onEmployerDirectory([]);return rows.flat().filter(r=>r.id===prior.id).slice(0,1);};
+  return vault.recoverEdit(state,plan);
+ };
+ assert.equal((await run([[expected]])).status,'saved');
+ assert.equal((await run([[prior,removed]])).status,'retry');
+ assert.equal((await run([[{...prior,revision:3,form:{...prior.form,gross:'130000'}},removed]])).status,'conflict');
+ assert.equal((await run([[expected,removed]])).status,'unknown');
+ assert.equal((await run([[prior],[expected]])).status,'unknown');
+ assert.equal((await run([[{...prior,originalId:'other'},removed]])).status,'unknown');
+ assert.equal((await run([[prior]])).status,'unknown');
+ await assert.rejects(run([[expected]],{lock:'held',uncertain:true}),/まだ不明/);
+ await assert.rejects(run([[expected]],undefined,'other'),/保管庫/);
+ console.log('PASS: edit recovery classifies exact saved, retry, conflict and incomplete move/cleanup without business writes');
+}

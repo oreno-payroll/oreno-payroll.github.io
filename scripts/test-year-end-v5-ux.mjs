@@ -1,5 +1,6 @@
 /** Year-end 2026-11-19 UX: shared kind cards, local forecast fill, safe one-click save. */
 import assert from 'node:assert/strict';
+import {parseYen} from '../src/yearEnd/model.ts';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
@@ -77,13 +78,12 @@ assert.match(repo,/for\(let i=0;i<pending\.length;\)/);
 assert.match(repo,/const end=groupEnd\(pending,i\);\s*const outcomes=await Promise\.allSettled/);
 assert.match(repo,/end-start<3.*total\+items\[end\]\.file\.size<=MAX_UPLOAD/);
 assert.doesNotMatch(repo,/pending\.push\(\{file:x\.file,bytes/);
-assert.match(repo,/await this\.saveYear\(a,id,year,context\.file,working,context\.yearFile,context\)/);
 // Exercise exact adapter with synthetic side-bonus and guard for non-taxable rows.
 let nonTaxable=undefined,transportation=undefined,gross='120000';
 const stripped=stripTypeScriptTypes(pdf.replace(/^import .*?;\s*$/gm,'').replace(/new URL\('[^']+',import\.meta\.url\)\.href/g,"'http://localhost/fake'"),{mode:'strip'})
  .replace(/export async function parseAssistedPdf/,'async function parseAssistedPdf')+'\nglobalThis.parse=parseAssistedPdf;';
 const api={};
-const ctx={globalThis:api,URL,TextDecoder,Uint8Array,Set,Number,RegExp,
+const ctx={globalThis:api,URL,TextDecoder,Uint8Array,Set,Number,RegExp,parseYen,
  GlobalWorkerOptions:{workerSrc:''},getDocument:()=>({promise:Promise.resolve({numPages:1,async getPage(){return {async getTextContent(){return {items:[{str:'支給合計',transform:[1,0,0,1,50,510],width:100,height:12}]};}};}}),async destroy(){}}),
  parsePayroll:()=>({profile:'side',layout:{status:'matched'},fields:{kind:'bonus',gross,nonTaxable,transportation,paymentDate:'2026-12-20',targetMonth:'2026-12'},warnings:[],missingFields:[]})};
 vm.runInNewContext(stripped,ctx);

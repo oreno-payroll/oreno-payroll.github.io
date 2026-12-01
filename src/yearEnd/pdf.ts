@@ -5,7 +5,7 @@
  */
 import {getDocument,GlobalWorkerOptions} from 'pdfjs-dist';
 import {parsePayroll,type PdfTextCell} from '../pdf/payrollParser';
-import type {DraftDocument} from './model';
+import {parseYen,type DraftDocument} from './model';
 
 const MAX_BYTES=25*1024*1024;
 const MAX_PAGES=100;
@@ -68,9 +68,9 @@ export async function parseAssistedPdf(file:File,existingBytes?:ArrayBuffer):Pro
  return {
   kind:fields.kind,paymentDate:fields.paymentDate??'',targetMonth:fields.targetMonth??'',
   taxable:positiveInteger(fields.taxable)??(bonusTaxable?gross:null),gross,transportation:positiveInteger(fields.transportation),
-  nonTaxable:positiveInteger(fields.nonTaxable),healthInsurance:positiveInteger(fields.healthInsurance),
-  pension:positiveInteger(fields.pension),employmentInsurance:positiveInteger(fields.employmentInsurance),
-  incomeTax:positiveInteger(fields.incomeTax),residentTax:positiveInteger(fields.residentTax),
+  nonTaxable:positiveInteger(fields.nonTaxable),healthInsurance:parseYen(fields.healthInsurance??'','healthInsurance'),
+  pension:parseYen(fields.pension??'','pension'),employmentInsurance:parseYen(fields.employmentInsurance??'','employmentInsurance'),
+  incomeTax:parseYen(fields.incomeTax??'','incomeTax'),residentTax:parseYen(fields.residentTax??'','residentTax'),
   detectedName:documentName(cells),warnings,
  };
 }

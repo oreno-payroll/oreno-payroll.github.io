@@ -6,13 +6,13 @@ import type {PayrollWriteState} from './cloud/graph';
 import {NAVIGATION_MUTATION_KEY,sharedNavigationEpoch} from './cloud/snapshot';
 import { createAppStatus, type AppStatusKind } from './ui/appStatus';
 /** UI entry for isolated year-end support. No imports from the personal payrollStore. */
-import {YearEndRepository,YearMemoConflictError,type DirectoryPerson} from './yearEnd/repository';
+import {YearEndRepository,YearMemoConflictError,YearForecastConflictError,type DirectoryPerson} from './yearEnd/repository';
 import {parseAssistedPdf} from './yearEnd/pdf';
 import {openYearEndPdf} from './pdf/yearEndHandoff';
 import {asVerifiedPdfBlob} from './pdf/safePdf';
 import {yearEndPdfName,yearEndVisiblePdfName,yearEndUpdatedPdfName} from './storage/fileNaming';
 import {createYearEndPdfZip} from './yearEnd/pdfExport';
-import {calculateYear,monthOf,parseYen,yearMonth,validYear,validDate,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,bonusEstimatePreview,documentAmountWarnings,inconsistentDetectedNames,normalizeDetectedName,
+import {calculateYear,monthOf,parseYen,yearMonth,validYear,validDate,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,sameForecastContext,bonusEstimatePreview,documentAmountWarnings,inconsistentDetectedNames,normalizeDetectedName,
  type PersonId,type PersonProfile,type YearData,type DocumentRecord,type DraftDocument,type EstimateMethod} from './yearEnd/model';
 const repo=new YearEndRepository();
 const $=<T extends HTMLElement>(id:string):T=>{const e=document.getElementById(id);if(!e)throw new Error('画面構成が不正です。');return e as T;};
@@ -50,7 +50,7 @@ let forecastBaseline:YearData|null=null;
 let busy=false;
 /** OneDriveへの明細保存操作だけを表す。PDF解析や読み込みには使わない。 */
 let savingDocuments=false;
-type QueueItem={id:number;file:File;draft:DraftDocument|null;personId:PersonId;year:number;hash:string;status:'reading'|'ready'|'duplicate'|'error';error:string;fieldErrors:Set<string>};
+type QueueItem={id:number;file:File;draft:DraftDocument|null;personId:PersonId;year:number;hash:string;status:'reading'|'ready'|'duplicate'|'error';error:string;fieldErrors:Set<string>;nameCheckPending?:boolean};
 let fileQueue:QueueItem[]=[];
 let activeDraft:number|null=null;
 let activeSavedId:string|null=null;
@@ -204,12 +204,15 @@ function validateForecastEditor():boolean{
  return !salaryInvalid&&!bonusMessage;
 }
 function updateForecastSaveState(){
+ if(forecastConflict&&!forecastConflict.authorized())clearForecastConflict();
  const valid=validateForecastEditor();
- commit.disabled=busy||Boolean(saveRecoveryRequired)||!selected||!data||!(salaryUpdateRequested()||bonusDirty)||!valid;
- forecastState.textContent=forecastDirty||bonusDirty?'未保存の変更があります。':'';
+ commit.disabled=Boolean(forecastConflict)||busy||Boolean(saveRecoveryRequired)||!selected||!data||!(salaryUpdateRequested()||bonusDirty)||!valid;
+ forecastState.textContent=forecastConflict?'最新の見込みを確認してください。':forecastDirty||bonusDirty?'未保存の変更があります。':'';
+ $<HTMLButtonElement>('yea-forecast-review').disabled=busy||Boolean(saveRecoveryRequired)||!forecastConflict;
  updateUnsavedForecastPreview();
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   input.disabled=busy||!data;
+  updateAutomaticReset(input);
  }
  for(const field of Array.from(bonusList.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLButtonElement>('input,select,button')))field.disabled=busy||!data;
  bonusAdd.disabled=busy||!data||bonusList.childElementCount>=12;
@@ -297,16 +300,68 @@ function requestedBonusChanges():BonusForecastChange[]{
  return [...(forecastBaseline?.bonusEstimates??[]).filter(e=>!months.has(e.month)).map(e=>({month:e.month,remove:true as const})),
   ...rows.map(row=>({month:row.month,amount:parseYen(row.amount)!}))];
 }
+let forecastConflict:{latest:YearData;authorized:()=>boolean}|null=null;
+function clearForecastConflict(){
+ forecastConflict=null;$('yea-forecast-conflict').hidden=true;$<HTMLTextAreaElement>('yea-forecast-latest').value='';
+}
+function showForecastConflict(latest:YearData,authorized:()=>boolean){
+ if(!authorized()||selected!==latest.personId||activeYear!==latest.calendarYear)return;
+ forecastConflict={latest,authorized};
+ const lines:string[]=[];
+ for(let m=1;m<=12;m++){
+  const month=yearMonth(activeYear,m);
+  const values=(kind:'salary'|'bonus')=>{
+   const actual=latest.documents.filter(d=>d.kind===kind&&monthOf(d.paymentDate)===month);
+   const estimate=(kind==='salary'?latest.estimates:latest.bonusEstimates).find(e=>e.month===month);
+   return actual.length?`${yen(actual.reduce((sum,d)=>sum+d.taxable,0))}（実績）`:estimate?yen(estimate.amount):kind==='salary'&&latest.noPaymentMonths.includes(month)?'0円':'未登録';
+  };
+  lines.push(`${m}月　給与：${values('salary')}　賞与：${values('bonus')}`);
+ }
+ $('yea-forecast-conflict').hidden=false;$<HTMLTextAreaElement>('yea-forecast-latest').value=lines.join('\n');updateForecastSaveState();
+}
+/** Preserve only intentional changes while taking the reviewed latest values for untouched rows. */
+function rebaseBonusDraft(baseline:YearData,latest:YearData,rows:BonusInputSnapshot):BonusInputSnapshot{
+ const result:BonusInputSnapshot=[],seen=new Set(rows.map(r=>r.month));
+ const actual=new Set(latest.documents.filter(d=>d.kind==='bonus').map(d=>monthOf(d.paymentDate)));
+ for(const row of rows){
+  if(actual.has(row.month))continue;
+  const old=baseline.bonusEstimates.find(e=>e.month===row.month),fresh=latest.bonusEstimates.find(e=>e.month===row.month);
+  if(old&&!row.invalid&&parseYen(row.amount)===old.amount&&rows.filter(r=>r.month===row.month).length===1){
+   if(fresh)result.push({month:fresh.month,amount:String(fresh.amount),invalid:false});
+  }else result.push(row);
+ }
+ for(const fresh of latest.bonusEstimates)if(!seen.has(fresh.month)&&!baseline.bonusEstimates.some(e=>e.month===fresh.month))result.push({month:fresh.month,amount:String(fresh.amount),invalid:false});
+ return result;
+}
+function reviewForecastConflict(){
+ if(busy||saveRecoveryRequired||!selected||!data||!forecastBaseline||!forecastConflict||!forecastConflict.authorized())return;
+ const id=selected,year=activeYear,conflict=forecastConflict,baseline=forecastBaseline;
+ const salary=salaryUpdateRequested()?captureForecastInput():null,bonus=bonusDirty?captureBonusInput():null;
+ void action('最新の見込みを確認',async()=>{
+  const latest=await repo.year(id,year);
+  if(!conflict.authorized()||selected!==id||activeYear!==year||forecastConflict!==conflict)throw new Error('接続状態または表示年度が変更されました。');
+  if(!sameForecastContext(conflict.latest,latest)){showForecastConflict(latest,conflict.authorized);return;}
+  clearForecastConflict();forecastDirty=false;bonusDirty=false;data=latest;renderYear();
+  if(salary){
+   // Unedited fields come from the reviewed latest year. Explicit edits and
+   // manual-reset intent survive; actual months are no longer editable.
+   for(const [month,field] of Object.entries(salary.months))if(!field.edited&&!field.autoReset)delete salary.months[month];
+   restoreForecastInput(salary);syncForecastAmounts(true);
+  }
+  if(bonus)restoreBonusInput(rebaseBonusDraft(baseline,latest,bonus));
+  updateForecastSaveState();
+ },false);
+}
 function resetForecastForm(){
- forecastDirty=false;forecastBaseline=null;setLocalError(forecastError);
+ clearForecastConflict();forecastDirty=false;forecastBaseline=null;setLocalError(forecastError);
  const first=methodChoices.querySelector<HTMLInputElement>('input[type=radio]');if(first)first.checked=true;
  updateForecastSaveState();
 }
-type ForecastInputSnapshot={method:EstimateMethod;months:Record<string,{value:string;edited:boolean}>};
+type ForecastInputSnapshot={method:EstimateMethod;months:Record<string,{value:string;edited:boolean;autoReset:boolean}>};
 function captureForecastInput():ForecastInputSnapshot{
  const months:ForecastInputSnapshot['months']={};
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
-  months[input.dataset.override!]={value:input.value,edited:input.dataset.userEdited==='true'};
+  months[input.dataset.override!]={value:input.value,edited:input.dataset.userEdited==='true',autoReset:input.dataset.autoReset==='true'};
  }
  return {method:selectedMethod(),months};
 }
@@ -314,7 +369,7 @@ function restoreForecastInput(snapshot:ForecastInputSnapshot){
  const radio=methodChoices.querySelector<HTMLInputElement>(`input[value="${snapshot.method}"]`);if(radio)radio.checked=true;
  for(const input of Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'))){
   const saved=snapshot.months[input.dataset.override!];if(!saved)continue;
-  input.value=saved.value;input.dataset.userEdited=String(saved.edited);
+  input.value=saved.value;input.dataset.userEdited=String(saved.edited);input.dataset.autoReset=String(saved.autoReset);
  }
  forecastDirty=true;updateForecastSaveState();
 }
@@ -476,7 +531,7 @@ async function loadPeople(forceFresh=false){
  }finally{receiving=false;}
 }
 function showYearPlaceholders(){
- yearContent.hidden=false;yearContent.dataset.loading='true';yearError.hidden=true;yearRetry.hidden=true;
+ yearContent.hidden=false;yearContent.dataset.loading='true';yearError.hidden=true;yearRetry.hidden=true;yearError.textContent='暦年データを取得できませんでした。';
  for(const id of ['yea-salary','yea-bonus','yea-forecast','yea-total'])$(id).textContent='—';
  $('yea-total-missing').hidden=true;
  $('yea-total-missing-note').hidden=true;
@@ -519,8 +574,8 @@ async function loadYear(){
   renderYear();
   // The verified reader is lazy: browsing and estimate/memo edits never read other years.
   loadOtherYearNames=view.otherYearNames;
-  if(fileQueue.some(q=>q.status==='ready')&&loadOtherYearNames){
-   otherYearNames=await loadOtherYearNames();
+  if(fileQueue.some(q=>q.status==='ready')){
+   await compareQueuedNames();
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。読み直してください。');
    updateDrafts();
   }
@@ -610,7 +665,7 @@ function syncForecastAmounts(methodChanged=false){
  const fields=Array.from(estimateMonths.querySelectorAll<HTMLInputElement>('input[data-override]'));
  const months=fields.filter(input=>{
   const month=input.dataset.override!,existing=data!.estimates.find(e=>e.month===month);
-  return isAutomaticSalaryMonth(month)&&input.dataset.userEdited!=='true'&&!data!.noPaymentMonths.includes(month)&&!(existing&&isManualSalaryEstimate(data!,existing));
+  return isAutomaticSalaryMonth(month)&&input.dataset.userEdited!=='true'&&(input.dataset.autoReset==='true'||(!data!.noPaymentMonths.includes(month)&&!(existing&&isManualSalaryEstimate(data!,existing))));
  }).map(x=>x.dataset.override!);
  let calculated=new Map<string,number>();
  if(method!=='manual'&&months.length){
@@ -629,13 +684,23 @@ function syncForecastAmounts(methodChanged=false){
   const oldZero=data.noPaymentMonths.includes(month);
   // Keep saved values on initial render; only an explicit switch recalculates
   // automatic estimates. Manual overrides and confirmed zero are independent.
-  if(oldZero)input.value='0';
+  if(input.dataset.autoReset==='true'&&method!=='manual'&&isAutomaticSalaryMonth(month))input.value=calculated.has(month)?String(calculated.get(month)!):'';
+  else if(input.dataset.autoReset==='true'&&method==='manual'){/* Keep the visible amount until the user edits or chooses automatic again. */}
+  else if(oldZero)input.value='0';
   else if(existing&&(!isAutomaticSalaryMonth(month)||!methodChanged||method==='manual'||isManualSalaryEstimate(data,existing)))input.value=String(existing.amount);
   else if(method==='manual'||!isAutomaticSalaryMonth(month))input.value=methodChanged?'':input.value;
   else input.value=calculated.has(month)?String(calculated.get(month)!):'';
   input.placeholder=method==='manual'||!isAutomaticSalaryMonth(month)?'金額を入力':'推定できません';
  }
  updateForecastSaveState();
+ for(const input of fields)updateAutomaticReset(input);
+}
+function updateAutomaticReset(input:HTMLInputElement){
+ const button=input.closest?.('.yea-month')?.querySelector<HTMLButtonElement>('[data-auto-reset]');
+ if(!button||!data)return;
+ const month=input.dataset.override!,existing=data.estimates.find(e=>e.month===month);
+ button.hidden=selectedMethod()==='manual'||!isAutomaticSalaryMonth(month)||input.dataset.autoReset==='true'||!(input.dataset.userEdited==='true'||data.noPaymentMonths.includes(month)||Boolean(existing&&isManualSalaryEstimate(data,existing)));
+ button.disabled=input.disabled;
 }
 function renderEstimateMonths(){
  if(!data)return;
@@ -646,7 +711,7 @@ function renderEstimateMonths(){
   const oldNoPay=data.noPaymentMonths.includes(month);
   const existing=data.estimates.find(e=>e.month===month);
   const card=el('div','yea-month');
-  card.append(el('strong','yea-month__head',`${m}月`));
+  const heading=el('strong','yea-month__head',`${m}月`);card.append(heading);
   if(salary){
    card.dataset.state='actual';
    const amount=el('b','yea-month__amount',yen(salary.taxable));
@@ -660,8 +725,14 @@ function renderEstimateMonths(){
    input.setAttribute('aria-label',`${m}月の給与見込み額`);
     const monthError=el('span','yea-month__error');monthError.dataset.monthError='';monthError.hidden=true;
     monthError.id=`yea-month-error-${m}`;input.setAttribute('aria-describedby',monthError.id);
-    input.addEventListener('input',()=>{input.dataset.userEdited='true';markForecastDirty();});
-    card.append(input,monthError);
+    input.addEventListener('input',()=>{input.dataset.userEdited='true';input.dataset.autoReset='false';markForecastDirty();updateAutomaticReset(input);});
+    const reset=el('button','btn btn--ghost btn--small yea-auto-reset','自動に戻す');reset.type='button';reset.dataset.autoReset='';reset.hidden=true;reset.setAttribute('aria-label',`${m}月の給与見込みを自動に戻す`);
+    reset.addEventListener('click',()=>{
+     if(input.disabled||reset.hidden||!data)return;
+     if(!data.documents.some(d=>d.kind==='salary')){setLocalError(forecastError,'確定給与がないため自動計算できません。');return;}
+     input.dataset.userEdited='false';input.dataset.autoReset='true';markForecastDirty();syncForecastAmounts(true);
+    });
+    heading.append(reset);card.append(input,monthError);
   }
   estimateMonths.append(card);
  }
@@ -676,8 +747,9 @@ function forecastSelection():{months:string[];overrides:Record<string,number>;ma
   const month=input.dataset.override!;months.push(month);overrides[month]=amount;
   const existing=data?.estimates.find(e=>e.month===month);
   const edited=input.dataset.userEdited==='true';
-  if(existing&&!edited&&existing.amount===amount&&(!isAutomaticSalaryMonth(month)||selectedMethod()==='manual'||(data&&isManualSalaryEstimate(data,existing))))retainedMonths.push(month);
-  if(edited||amount===0||!isAutomaticSalaryMonth(month)||(existing&&data&&isManualSalaryEstimate(data,existing)))manualMonths.push(month);
+  const reset=input.dataset.autoReset==='true'&&isAutomaticSalaryMonth(month)&&selectedMethod()!=='manual';
+  if(existing&&!edited&&!reset&&existing.amount===amount&&(!isAutomaticSalaryMonth(month)||selectedMethod()==='manual'||(data&&isManualSalaryEstimate(data,existing))))retainedMonths.push(month);
+  if(edited||(!reset&&(data?.noPaymentMonths.includes(month)||(existing&&data&&isManualSalaryEstimate(data,existing))))||!isAutomaticSalaryMonth(month))manualMonths.push(month);
  }
  return {months,overrides,manualMonths,retainedMonths};
 }
@@ -698,10 +770,12 @@ function saveForecast(){
   const oldEstimates=forecastBaseline.estimates,oldNoPay=forecastBaseline.noPaymentMonths,oldBonus=forecastBaseline.bonusEstimates;
   const previousInput=captureForecastInput();
   void action('給与・賞与の見込みを保存中',async()=>{
-    const saved=await repo.replaceIncomeForecasts(id,year,method,months,overrides,oldEstimates,oldNoPay,snapshot?.references??[],oldBonus,
-     bonusChange,salaryUpdate,manualMonths,retainedMonths);
+   let saved:YearData;
+   try{saved=await repo.replaceIncomeForecasts(id,year,method,months,overrides,oldEstimates,oldNoPay,snapshot?.references??[],oldBonus,
+     bonusChange,salaryUpdate,manualMonths,retainedMonths);}
+   catch(error){if(error instanceof YearForecastConflictError)showForecastConflict(error.latest,authorized);throw error;}
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('認証状態または表示年度が変更されました。');
-   forecastDirty=false;bonusDirty=false;
+   clearForecastConflict();forecastDirty=false;bonusDirty=false;
    data=saved;renderYear();
    // Retain the explicit editor method and zero amounts after the save.
    if(previousInput.method!==selectedMethod()){
@@ -750,6 +824,26 @@ function validateSavedEdit(record:DocumentRecord,edit:SavedEdit):string|null{
   return '新規PDFと同じ支給月です。';
  return null;
 }
+/** Each import starts one live comparison, concurrently with local parsing.
+ * A failed comparison leaves the verified annual view and drafts intact;
+ * the existing retry control repeats only this read, not the whole year. */
+async function compareQueuedNames():Promise<void>{
+ const reader=loadOtherYearNames,id=selected,year=activeYear,authorized=captureOperationAuthorization();
+ if(!reader)return;
+ const current=()=>authorized()&&selected===id&&activeYear===year&&reader===loadOtherYearNames;
+ for(const item of fileQueue)item.nameCheckPending=true;
+ try{
+  const names=await reader();
+  if(!current())return;
+  otherYearNames=names;
+  for(const item of fileQueue)item.nameCheckPending=false;
+  yearError.hidden=true;yearRetry.hidden=true;
+ }catch{
+  if(!current())return;
+  yearError.textContent='他年度のPDF氏名照合が完了していません。入力内容は保持しています。再読み込みしてください。';
+  yearError.hidden=false;yearRetry.hidden=false;
+ }
+}
 /** Display names may be pseudonyms. Only compare names extracted from PDFs. */
 function namesInWorkspace():Array<string|null|undefined>{
  return [...otherYearNames,...(data?.documents.filter(d=>!pendingDeletions.has(d.id)).map(d=>d.detectedName)??[]),
@@ -769,6 +863,7 @@ function updateNameWarning(){
 function validateQueueItem(item:QueueItem):string|null{
  const d=item.draft;
  if(item.status!=='ready'||!d)return 'PDFを正常に読み取れていません。';
+ if(item.nameCheckPending)return '他年度のPDF氏名照合を完了してください。';
  if(item.fieldErrors.size)return '金額は円単位の整数で入力してください。';
  if(!['salary','bonus'].includes(d.kind))return '給与・賞与の区分を確認してください。';
  if(!validDate(d.paymentDate))return '支給日を確認してください。';
@@ -826,6 +921,7 @@ function updateSaveState(){
 /** When the primary queued copy is removed, the next identical file is no longer a duplicate.
  * Reparse it instead of leaving every remaining copy permanently excluded. */
 function promoteRemainingDuplicate(removed:QueueItem){
+ if(removed.nameCheckPending&&!fileQueue.some(item=>item.nameCheckPending)){yearError.hidden=true;yearRetry.hidden=true;}
  const hash=removed.hash;
  if(!hash||data?.documents.some(record=>!pendingDeletions.has(record.id)&&record.fileHash===hash)){updateDrafts();return;}
  const next=fileQueue.filter(item=>item.hash===hash&&item.status==='duplicate')
@@ -844,8 +940,8 @@ function promoteRemainingDuplicate(removed:QueueItem){
    next.status='error';next.error=error instanceof Error?error.message:'PDFの読み取りに失敗しました。';
   }finally{updateDrafts();}
   if(next.status==='ready'&&loadOtherYearNames&&authorized()&&selected===id&&activeYear===year){
-   const reader=loadOtherYearNames;const names=await reader();
-   if(authorized()&&selected===id&&activeYear===year&&reader===loadOtherYearNames){otherYearNames=names;updateDrafts();}
+   await compareQueuedNames();
+   if(authorized()&&selected===id&&activeYear===year)updateDrafts();
   }
  },false);
 }
@@ -1082,6 +1178,17 @@ async function saveAllDocuments(){
   if(selected!==id||activeYear!==year||!authorized())throw new Error('保存中に従業員または年が変更されました。');
   const forecastSnapshot=forecastDirty?captureForecastInput():null;
   const bonusSnapshot=bonusDirty?captureBonusInput():null;
+  // Only the repository's exact locked pre-save context can prove that this
+  // change was ours. Do not absorb an intervening external forecast update.
+  const ownForecastChange=Boolean((forecastSnapshot||bonusSnapshot)&&forecastBaseline&&result.forecastBefore&&sameForecastContext(forecastBaseline,result.forecastBefore));
+  if(ownForecastChange){
+   forecastBaseline=result.data;
+   if(forecastSnapshot){
+    // Re-render unedited fields from the new actuals and estimates. Keep the
+    // explicit method and edited amounts, including zero, for remaining months.
+    for(const [month,field] of Object.entries(forecastSnapshot.months))if(!field.edited&&!field.autoReset)delete forecastSnapshot.months[month];
+   }
+  }
   data=result.data;
   const profile=people.find(p=>p.id===id);
   if(profile)profile.yearFiles=result.yearFiles;
@@ -1089,8 +1196,8 @@ async function saveAllDocuments(){
   uiPdf.value='';
   renderYear();
   showSkippedResult(additions.length,updates.length,excluded);
-  if(forecastSnapshot)restoreForecastInput(forecastSnapshot);
-  if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
+  if(forecastSnapshot){restoreForecastInput(forecastSnapshot);if(ownForecastChange)syncForecastAmounts(true);}
+  if(bonusSnapshot)restoreBonusInput(ownForecastChange?bonusSnapshot.filter(row=>!result.data.documents.some(d=>d.kind==='bonus'&&monthOf(d.paymentDate)===row.month)):bonusSnapshot);
   appStatus.show('success',result.cleanupPending?`明細を保存しました。暗号化PDF原本${result.cleanupPending}件は保全しています。`:excluded.length?`明細を保存しました。重複${excluded.length}件は除外しました。`:'明細を保存しました',false,{scope:noticeScope});
   recoveryNoticeTarget=undefined;
   resetSaveRecoveryStateAfterSuccess();
@@ -1118,11 +1225,13 @@ async function recoverDocuments(){
   const result=await repo.recoverDocumentsBatch(id,year,state,fileQueue.filter(q=>q.status==='ready').map(q=>q.file));
   if(!authorized()||selected!==id||activeYear!==year||data!==before)throw new Error('確認中に接続先または表示対象が変更されました。');
   const plan=planDocumentRecovery(before,result.data,result.confirmed,fileQueue,savedEdits,pendingDeletions);
-  // Other unsaved editors must not silently adopt a changed remote baseline.
-  if((memoDirty&&before.memo!==result.data.memo)||
-     ((forecastDirty||bonusDirty)&&JSON.stringify([before.estimates,before.bonusEstimates,before.noPaymentMonths])!==JSON.stringify([result.data.estimates,result.data.bonusEstimates,result.data.noPaymentMonths])))
-   throw new Error('保存済みの見込みまたはメモが変わりました。未保存の入力は保持しています。');
   const forecastSnapshot=forecastDirty?captureForecastInput():null,bonusSnapshot=bonusDirty?captureBonusInput():null;
+  const ownForecastChange=Boolean((forecastSnapshot||bonusSnapshot)&&forecastBaseline&&
+   (sameForecastContext(forecastBaseline,result.data)||result.forecastBefore&&sameForecastContext(forecastBaseline,result.forecastBefore)));
+  if(ownForecastChange){
+   forecastBaseline=result.data;
+   if(forecastSnapshot)for(const [month,field] of Object.entries(forecastSnapshot.months))if(!field.edited&&!field.autoReset)delete forecastSnapshot.months[month];
+  }
   fileQueue=fileQueue.filter(q=>!plan.completedQueue.has(q.id));
   for(const id of plan.completedEdits)savedEdits.delete(id);
   for(const id of plan.completedDeletions)pendingDeletions.delete(id);
@@ -1131,9 +1240,11 @@ async function recoverDocuments(){
   data=result.data;
   const profile=people.find(p=>p.id===id);if(profile)profile.yearFiles=result.yearFiles;
   renderYear();
-  if(forecastSnapshot)restoreForecastInput(forecastSnapshot);
-  if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
+  if(forecastSnapshot){restoreForecastInput(forecastSnapshot);if(ownForecastChange)syncForecastAmounts(true);}
+  if(bonusSnapshot)restoreBonusInput(ownForecastChange?bonusSnapshot.filter(row=>!result.data.documents.some(d=>d.kind==='bonus'&&monthOf(d.paymentDate)===row.month)):bonusSnapshot);
   resetSaveRecoveryStateAfterSuccess();
+  if((forecastSnapshot||bonusSnapshot)&&!ownForecastChange)showForecastConflict(result.data,authorized);
+  if(memoDirty&&memoBaseline!==(result.data.memo??''))showMemoConflict(result.data.memo??'',authorized);
   appStatus.show('success','保存状態を確認しました。保存済みの変更は反映し、未保存の入力は保持しました。',false,{scope:noticeScope,code:'ye-document-recovery'});recoveryNoticeTarget=undefined;
  }catch(error){saveRecoveryStatus.setAttribute('role','alert');saveRecoveryStatus.textContent=`OneDriveの確認に失敗しました：${error instanceof Error?error.message:'通信エラー'}。入力内容は保持しています。`;if(authorized())recordNotification('ye-document-recovery','error',noticeReason(error));}
  finally{busy=false;updateYearControls();updateDrafts();updateForecastSaveState();}
@@ -1168,7 +1279,7 @@ function bind(){
  window.addEventListener('pagehide',()=>{if(createDialog.open)createDialog.close();const form=personList.querySelector('.yea-person-rename');if(form){const row=form.previousElementSibling;if(row instanceof HTMLElement)row.hidden=false;form.remove();updateDirectoryControls();}});
  yearSelect.addEventListener('change',()=>{void changeActiveYear();});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
- yearRetry.addEventListener('click',()=>{if(!busy&&selected&&!data)void action('暦年データの再読み込み',loadYear,false);});
+ yearRetry.addEventListener('click',()=>{if(!busy&&selected){if(!data)void action('暦年データの再読み込み',loadYear,false);else if(fileQueue.some(q=>q.nameCheckPending))void action('他年度の氏名照合',compareQueuedNames,false);}});
  memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=Boolean(memoConflict)||memoInput.value!==memoBaseline;updateMemoControls();});
  memoReview.addEventListener('click',reviewMemoConflict);
  window.addEventListener('pagehide',()=>{clearMemoConflict();updateMemoControls();});
@@ -1196,6 +1307,7 @@ function bind(){
   syncForecastAmounts(true);
  });
  commit.addEventListener('click',saveForecast);
+ $('yea-forecast-review').addEventListener('click',reviewForecastConflict);
  const queuePdfFiles=(files:File[])=>{
   if(busy||!selected||!data){say('従業員を選択してください。','error');return;}
   if(!files.length)return;
@@ -1206,6 +1318,7 @@ function bind(){
   fileQueue.push(...items);activeDraft=items[0]?.id??null;activeSavedId=null;
   updateDrafts();
   void action('PDFを読み取り',async()=>{
+   const namesPending=loadOtherYearNames?compareQueuedNames():Promise.resolve();
    // Keep PDF.js work bounded to two workers to reduce ten-file parsing time
    // without spawning ten decoders at once on a phone.
    let cursor=0;
@@ -1233,14 +1346,12 @@ function bind(){
      item.status='duplicate';item.error='今回選択したPDFと内容が重複しています。';
     }else if(!firstHash.has(item.hash))firstHash.set(item.hash,item);
    }
+   await namesPending;
    if(selected!==id||activeYear!==year||!authorized())throw new Error('読み取り中に従業員や年が変更されました。');
    renderYearOptions();
-   if(items.some(item=>item.status==='ready')&&loadOtherYearNames){
-    const reader=loadOtherYearNames;
-    try{
-     const names=await reader();
-     if(authorized()&&selected===id&&activeYear===year&&loadOtherYearNames===reader)otherYearNames=names;
-    }catch{if(authorized()&&selected===id&&activeYear===year&&loadOtherYearNames===reader)throw new Error('他年度のPDF氏名照合は完了していません。原本を確認してください。');}
+   if(!fileQueue.some(q=>q.status==='ready')&&fileQueue.some(q=>q.nameCheckPending)){
+    for(const item of fileQueue)item.nameCheckPending=false;
+    yearError.hidden=true;yearRetry.hidden=true;
    }
    updateDrafts();
   },false);
@@ -1260,7 +1371,7 @@ function bind(){
   else if(record)void openStoredPdf(record.id);
  });
  $<HTMLButtonElement>('yea-discard-edit').addEventListener('click',()=>{if(!activeSavedId||busy)return;savedEdits.delete(activeSavedId);documentSaveError='';updateDrafts();});
- $<HTMLButtonElement>('yea-clear-all').addEventListener('click',()=>{if(busy||!fileQueue.length)return;fileQueue=[];activeDraft=null;uiPdf.value='';updateDrafts();});
+ $<HTMLButtonElement>('yea-clear-all').addEventListener('click',()=>{if(busy||!fileQueue.length)return;if(fileQueue.some(item=>item.nameCheckPending)){yearError.hidden=true;yearRetry.hidden=true;}fileQueue=[];activeDraft=null;uiPdf.value='';updateDrafts();});
  reviewConfirm.addEventListener('change',()=>{
   if(busy||reviewConfirm.disabled)return;
   const item=selectedQueueItem(),record=selectedRecord(),edit=record?savedEdits.get(record.id):undefined;
@@ -1293,7 +1404,7 @@ function bind(){
     if(taxable)taxable.value=String(draft.taxable);
    }
   }else{
-   const amount=node.value.trim()?parseYen(node.value):null;
+   const amount=node.value.trim()?parseYen(node.value,key):null;
    (draft as unknown as Record<string,number|null>)[key]=amount;
    if((node instanceof HTMLInputElement&&node.validity.badInput)||(node.value.trim()&&amount===null))errors.add(key);else errors.delete(key);
   }

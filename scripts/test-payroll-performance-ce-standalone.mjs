@@ -56,7 +56,9 @@ assert.equal(cache.versions.length,4,'verified ETags must be placed inside snaps
  const open=async()=>{const v=new PayrollVault(graph);v.setNavigationScope('client:synthetic');await v.unlockWithKey(key,salt);return v;};
  let v=await open();reset();assert.equal(await v.resumeFromSnapshot(key,salt,true),true);
  assert.equal((await v.refresh({dashboardStartup:true})).length,4);assert.equal(calls.read.length+calls.meta.length+calls.list.length,0);
+ const deadline=v.navigationDeadline(),written=snapshotWrites;
  reset();await v.refresh({dashboardStartup:true,forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});assert.ok(calls.read.includes('payroll/index.enc'));assert.equal(calls.list.length,1);assert.equal(v.isShowingSnapshot(),false);
+ assert.equal(snapshotWrites,written,'unchanged full display must not re-encrypt navigation data');assert.equal(v.navigationDeadline(),deadline,'unchanged encrypted snapshot retains its original expiry');
  for(const proof of [undefined,{...original.indexVersion,etag:'old'}, {...original.indexVersion,id:'other'}, {...original.indexVersion,size:1}]){
   cache={...structuredClone(original),indexVersion:proof};v=await open();reset();assert.equal(await v.resumeFromSnapshot(key,salt,true),false);assert.equal(v.isShowingSnapshot(),false);
   await v.refresh({dashboardStartup:true});assert.equal(calls.read.filter(p=>p.includes('statements')).length,4);assert.equal(calls.read.filter(p=>p.includes('index.enc')).length,0,'failed cache match retains live root observation');
@@ -64,8 +66,14 @@ assert.equal(cache.versions.length,4,'verified ETags must be placed inside snaps
  cache=structuredClone(original);files.set('payroll/index.enc',{...root,etag:'changed-root'});v=await open();assert.equal(await v.resumeFromSnapshot(key,salt,true),false);files.set('payroll/index.enc',root);
  cache=structuredClone(original);v=await open();epoch='invalidated';assert.equal(await v.resumeFromSnapshot(key,salt,true),false);epoch='fixture-epoch';
  const locked=new PayrollVault(graph);locked.setNavigationScope('client:synthetic');assert.equal(await locked.resumeFromSnapshot(key,salt,true),false);
- cache=original;
- console.log('PASS: remembered-key root verification, matching display cache, stale/absent proof and mutation rejection, live refresh');
+ // A changed annual version must replace the encrypted handoff even if the root is unchanged.
+ cache=structuredClone(original);v=await open();assert.equal(await v.resumeFromSnapshot(key,salt,true),true);
+ const annualPath='payroll/statements/2024.enc',oldAnnual=files.get(annualPath),beforeChanged=snapshotWrites;
+ put(annualPath,doc([make(2024,'2024',2)]));reset();
+ assert.equal((await v.refresh({dashboardStartup:true,forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true})).find(r=>r.id===2024).revision,2);
+ assert.equal(snapshotWrites,beforeChanged+1);assert.equal(calls.read.filter(p=>p.includes('statements')).length,1);
+ files.set(annualPath,oldAnnual);cache=original;
+ console.log('PASS: remembered-key root verification, unchanged handoff retained, changed year republished, stale/absent proof and mutation rejection, live refresh');
 }
 const after=new PayrollVault(graph);after.setNavigationScope('client:synthetic');assert.equal(await after.resumeFromSnapshot(key,salt),true);current=after;
 reset();
@@ -283,12 +291,12 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  const list=years.slice(0,3),smallIndex={...index,years:list};
  const smallFiles=new Map([['payroll/index.enc',{id:'small-index',etag:'root-version',size:100,text:JSON.stringify(smallIndex)}]]);
  for(const y of list){const text=JSON.stringify(doc([make(Number(y),y)]));smallFiles.set(`payroll/statements/${y}.enc`,{id:y,etag:'stable',size:enc.encode(text).length,text});}
- let probes=0,active=0,maxActive=0,lists=0,indexReads=0,fallback=false;
+ let probes=0,active=0,maxActive=0,lists=0,indexReads=0,fallback=false,hideYear=null,metadataProbes=0;
  const smallGraph={...graph,
   async read(parts,name){const k=[...parts,name].join('/');if(name==='index.enc')indexReads++;return smallFiles.get(k)??null;},
   async readIfChanged(parts,name,_max,prior,direct){const k=[...parts,name].join('/');if(name!=='index.enc'){assert.equal(direct,true);probes++;active++;maxActive=Math.max(maxActive,active);await new Promise(r=>setTimeout(r,5));active--;}else indexReads++;const f=smallFiles.get(k);return !f?null:f.id===prior.id&&f.etag===prior.etag&&f.size===prior.size?undefined:f;},
-  async listFolder(_parts,_reuse,mode){lists++;if(mode==='display'&&fallback)return null;return list.flatMap(y=>{const f=smallFiles.get(`payroll/statements/${y}.enc`);return f?[{id:f.id,etag:f.etag,size:f.size,name:y+'.enc',folder:false}]:[];});},
-  async metadata(parts,name){const f=smallFiles.get([...parts,name].join('/'));return f??null;}
+  async listFolder(_parts,_reuse,mode){lists++;if(mode==='display'&&fallback)return null;return list.flatMap(y=>{const f=smallFiles.get(`payroll/statements/${y}.enc`);return f&&y!==hideYear?[{id:f.id,etag:f.etag,size:f.size,name:y+'.enc',folder:false}]:[];});},
+  async metadata(parts,name){metadataProbes++;const f=smallFiles.get([...parts,name].join('/'));return f??null;}
  };
  const v=new PayrollVault(smallGraph);await v.unlockWithKey(key,salt);
  indexReads=0;
@@ -309,9 +317,22 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  smallFiles.set('payroll/statements/2024.enc',{...saved,etag:'changed',text:changed,size:enc.encode(changed).length});
  const latest=await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023});
  assert.equal(latest[0].revision,2,'warm inventory must detect a move to another year');
+ const editOptions={forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true,allowMissingUnrelatedYear:true};
+ hideYear='2025';metadataProbes=0;
+ await assert.rejects(v.refresh(editOptions),/年度ファイルの一覧/,'contradictory listing must not fall through to a cached document');
+ assert.equal(metadataProbes,1,'exact path is checked once');
+ const hidden=smallFiles.get('payroll/statements/2025.enc');
+ const hiddenChanged=JSON.stringify(doc([make(2025,'2025'),make(2023,'2025',3)]));
+ smallFiles.set('payroll/statements/2025.enc',{...hidden,etag:'hidden-change',text:hiddenChanged,size:enc.encode(hiddenChanged).length});
+ await assert.rejects(v.refresh(editOptions),/年度ファイルの一覧/,'a changed hidden year cannot bypass the inventory contract');
+ hideYear=null;
  smallFiles.delete('payroll/statements/2025.enc');
  assert.equal((await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023}))[0].revision,2,'unrelated missing year remains readable');
  await assert.rejects(v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true}),/年度ファイル/);
+ let omittedDirectory;
+ assert.equal((await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true,allowMissingUnrelatedYear:true,onEmployerDirectory:d=>{omittedDirectory=d;}}))[0].revision,2);
+ assert.equal(JSON.stringify(omittedDirectory),JSON.stringify([employer]));
+ await assert.rejects(v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023,requireComplete:true}),/年度ファイル/,'partial display never installs a complete write snapshot');
  smallFiles.delete('payroll/statements/2024.enc');
  await assert.rejects(v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:2023}),/明細ファイル/);
  console.log('PASS: cold/warm display selection, complete live inventory, fallback probes, moved-record and missing-year protection');
@@ -329,7 +350,7 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
   assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);assert.deepEqual(notices,preview?['loading','clear']:['loading']);
  }
  assert.match(source,/updateRecordMetadata\(updated, conflicts, recordSignature\(record\),stage=>/);
- assert.match(source,/employerDirectorySignature\(employerDirectory\),writeState\);/);
+ assert.match(source,/employerDirectorySignature\(employerDirectory\),writeState,plan=>\{attempt\.plan=plan;\}\);/);
  assert.match(source,/deleteRecords\(\[\{id:target.id,signature\}\]\)/);
  assert.match(source,/getOriginalForVerifiedEdit\(target.id,recordSignature\(target\)\)/);
  console.log('PASS: warm editor does not start inventory, cold editor verifies; actions retain signed live preflights');
@@ -495,6 +516,21 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  const restore=async()=>{cache=structuredClone(saved);const v=new PayrollVault(g);v.setNavigationScope('synthetic:phase5');assert.equal(await v.resumeFromSnapshot(key,salt),true);current=v;trace.length=0;return v;};
  await restore();assert.equal((await api.getRecord(2023)).pdf.size,pdf.length);assert.deepEqual(trace,['original','root','original-proof','inventory']);
  await restore();assert.equal((await api.getOriginalForVerifiedEdit(2023,api.recordSignature(target))).size,pdf.length);assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ // Fresh home/verified edit reads may use the same final proof without a second opening inventory.
+ const live=async(edit=false)=>{const v=await restore();
+  if(edit)await api.getRecordSummary(2023,'2023');
+  else await api.loadRecordSummaries({forceFresh:true});
+  assert.equal(v.isShowingSnapshot(),false);trace.length=0;return v;};
+ await live();assert.equal((await api.getOriginalForVerifiedEdit(2023,api.recordSignature(target))).size,pdf.length);
+ assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ await live(true);assert.equal((await api.getOriginalForVerifiedEdit(2023,api.recordSignature(target))).size,pdf.length);
+ assert.deepEqual(trace,['original','root','original-proof','inventory']);
+ await live(true);failOriginalProof=true;await assert.rejects(api.getOriginalForVerifiedEdit(2023,api.recordSignature(target)),/original proof failure/);failOriginalProof=false;
+ await live(true);onOriginal=async()=>{epoch='changed-live-pdf';};await assert.rejects(api.getOriginalForVerifiedEdit(2023,api.recordSignature(target)),/保管庫が変更/);assert.deepEqual(trace,['original']);epoch='fixture-epoch';onOriginal=undefined;
+ const staleLive=await live(true);staleLive.livePdfDisplay.deadline=Date.now()-1;assert.equal((await api.getOriginalForVerifiedEdit(2023,api.recordSignature(target))).size,pdf.length);assert.equal(trace.filter(value=>value==='inventory').length,2);
+ await live(true);epoch='live-invalidated';assert.equal(await current.pdfNavigationCandidate(2023),null);epoch='fixture-epoch';
+ await live(true);current.setNavigationScope('different-account');assert.equal(await current.pdfNavigationCandidate(2023),null);
+ await live(true);current.lock();assert.equal(await current.pdfNavigationCandidate(2023),null);
  await restore();failOriginalProof=true;await assert.rejects(api.getRecord(2023),/original proof failure/);failOriginalProof=false;
  let releaseProof,proofEntered;const proofGate=new Promise(r=>{releaseProof=r;}),entered=new Promise(r=>{proofEntered=r;});
  await restore();proofHook=async()=>{proofEntered();await proofGate;};let exposed=false;const pending=api.getRecord(2023).then(value=>{exposed=true;return value;});await entered;await new Promise(r=>setTimeout(r,10));assert.ok(trace.includes('inventory'),'inventory proceeds while original proof is pending');assert.equal(exposed,false);releaseProof();await pending;proofHook=undefined;
@@ -503,6 +539,8 @@ console.log('PASS: legacy snapshot without ETags falls back to full authenticate
  await restore();onOriginal=async()=>{epoch='changed-during-pdf';};await assert.rejects(api.getRecord(2023),/保管庫が変更/);assert.deepEqual(trace,['original']);epoch='fixture-epoch';onOriginal=undefined;
  const replacement={...target,revision:2,originalId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',form:{...target.form,targetMonth:'2024-05',paymentDate:'2024-06-01'}};
  set('payroll/originals/2026/05/'+replacement.originalId+'.enc','replacement original');
+ await live(true);onOriginal=async()=>{set('payroll/statements/2024.enc',doc([make(2024,'2024'),replacement]));onOriginal=undefined;};
+ await assert.rejects(api.getOriginalForVerifiedEdit(2023,api.recordSignature(target)),/更新/);assert.deepEqual(trace,['original','root','original-proof','inventory']);local.set('payroll/statements/2024.enc',savedYear);
  await restore();onOriginal=async()=>{set('payroll/statements/2024.enc',doc([make(2024,'2024'),replacement]));onOriginal=undefined;};
  await assert.rejects(api.getOriginalForVerifiedEdit(2023,api.recordSignature(target)),/更新/);assert.deepEqual(trace,['original','root','original-proof','inventory']);
  local.set('payroll/statements/2024.enc',savedYear);await restore();onOriginal=async()=>{set('payroll/statements/2024.enc',doc([make(2024,'2024'),replacement]));onOriginal=undefined;};

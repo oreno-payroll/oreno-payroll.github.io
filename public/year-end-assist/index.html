@@ -109,11 +109,11 @@
                 </div>
                 <div class="form-section"><div class="form-section__heading"><span class="form-section__number">03</span><h3>控除額</h3></div>
                   <div class="form-grid form-grid--two">
-                    <label class="field"><span class="field__label">健康保険料</span><span class="unit-field"><input class="input" data-field="healthInsurance" type="number" min="0" max="999999999" step="1" inputmode="numeric" placeholder="未入力"><span>円</span></span></label>
-                    <label class="field"><span class="field__label">厚生年金保険料</span><span class="unit-field"><input class="input" data-field="pension" type="number" min="0" max="999999999" step="1" inputmode="numeric" placeholder="未入力"><span>円</span></span></label>
-                    <label class="field"><span class="field__label">雇用保険料</span><span class="unit-field"><input class="input" data-field="employmentInsurance" type="number" min="0" max="999999999" step="1" inputmode="numeric" placeholder="未入力"><span>円</span></span></label>
-                    <label class="field"><span class="field__label">所得税</span><span class="unit-field"><input class="input" data-field="incomeTax" type="number" min="0" max="999999999" step="1" inputmode="numeric" placeholder="未入力"><span>円</span></span></label>
-                    <label class="field"><span class="field__label">住民税</span><span class="unit-field"><input class="input" data-field="residentTax" type="number" min="0" max="999999999" step="1" inputmode="numeric" placeholder="未入力"><span>円</span></span></label>
+                    <label class="field"><span class="field__label">健康保険料</span><span class="unit-field"><input class="input" data-field="healthInsurance" type="number" min="-999999999" max="999999999" step="1" inputmode="decimal" placeholder="未入力"><span>円</span></span></label>
+                    <label class="field"><span class="field__label">厚生年金保険料</span><span class="unit-field"><input class="input" data-field="pension" type="number" min="-999999999" max="999999999" step="1" inputmode="decimal" placeholder="未入力"><span>円</span></span></label>
+                    <label class="field"><span class="field__label">雇用保険料</span><span class="unit-field"><input class="input" data-field="employmentInsurance" type="number" min="-999999999" max="999999999" step="1" inputmode="decimal" placeholder="未入力"><span>円</span></span></label>
+                    <label class="field"><span class="field__label">所得税</span><span class="unit-field"><input class="input" data-field="incomeTax" type="number" min="-999999999" max="999999999" step="1" inputmode="decimal" placeholder="未入力"><span>円</span></span></label>
+                    <label class="field"><span class="field__label">住民税</span><span class="unit-field"><input class="input" data-field="residentTax" type="number" min="-999999999" max="999999999" step="1" inputmode="decimal" placeholder="未入力"><span>円</span></span></label>
                   </div>
                 </div>
                 <p class="validation-message" id="yea-review-validation" hidden></p>
@@ -159,6 +159,11 @@
           </div>
           <p class="validation-message is-error" id="yea-forecast-error" hidden></p>
           <p class="validation-message is-error" id="yea-bonus-error" hidden></p>
+          <section id="yea-forecast-conflict" aria-labelledby="yea-forecast-conflict-heading" hidden>
+            <h3 id="yea-forecast-conflict-heading">現在保存されている見込み</h3>
+            <textarea id="yea-forecast-latest" class="yea-memo-textarea" aria-labelledby="yea-forecast-conflict-heading" rows="8" readonly></textarea>
+            <div class="yea-memo-actions"><span>確認後、未編集の月は最新値に更新します。手動入力は保持し、実績登録済みの月は見込み対象から外します。</span><button type="button" class="btn btn--ghost" id="yea-forecast-review" disabled>確認して編集を続ける</button></div>
+          </section>
           <div class="yea-forecast-actions"><span class="yea-save-hint" id="yea-forecast-state" role="status" aria-live="polite"></span><button type="button" class="btn btn--primary" id="yea-commit" disabled>見込みをまとめて保存</button></div>
         </div>
       </div>

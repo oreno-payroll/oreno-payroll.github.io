@@ -98,10 +98,13 @@ const verify=(ctx,record)=>inspectUploadRecovery(ctx.vault,[uploadRecoveryAttemp
  const [path,original]=[...ctx.graph.files].find(([p])=>p.includes('/originals/'));
  const duplicate=path.replace(/[^/]+\.enc$/,crypto.randomUUID()+'.enc');
  ctx.graph.files.set(duplicate,{...original,id:duplicate,etag:'duplicate-fixture'});
- const before=ctx.graph.writes.length;
- await assert.rejects(saveRecordsSkippingDuplicates([a]),/未参照原本が複数/);
- assert.equal(ctx.graph.writes.length,before);assert.equal(ctx.vault.records().length,0);
- console.log('PASS ambiguous duplicate detached originals: no arbitrary selection or write');
+ const before=ctx.graph.writes.filter(p=>p.includes('/originals/')).length;
+ assert.equal((await saveRecordsSkippingDuplicates([a])).saved,1);await ctx.reopen();
+ assert.equal(ctx.graph.writes.filter(p=>p.includes('/originals/')).length,before);assert.equal(ctx.vault.records().length,1);
+ assert.equal(ctx.vault.records()[0].originalId,[path,duplicate].map(p=>p.split('/').at(-1).slice(0,-4)).sort()[0]);
+ assert.ok(ctx.graph.files.has(path)&&ctx.graph.files.has(duplicate));
+ assert.equal((await ctx.vault.original(ctx.vault.records()[0])).size,a.pdf.size);
+ console.log('PASS duplicate detached originals: deterministic verified reuse, remaining PDF retained');
 }
 {
  const ctx=await setup(),a=await sample(8,A),b=await sample(209,A,'2026-11');
@@ -977,4 +980,70 @@ for(const mode of ['normal','foreign-race','inventory-unavailable']){
  const r=ctx.vault.records()[0];await deleteRecords([{id:r.id,signature:recordSignature(r)}]);await ctx.reopen();
  reads.length=0;await save(c);assert.ok(!reads.includes(orphan),'known exact version is classified on next ordinary upload');
  console.log('PASS 8C: interrupted upload without hint is scanned and learned, later save avoids redundant reads');
+}
+
+// P-03: use the real ordinary storage/Graph boundary with complete AES-GCM
+// bodies. Only an all-new, same existing fiscal-year batch may skip the target
+// probe/readback; final full inventory still detects old-client mutations.
+for(const mode of ['two','twelve','incomplete','stale-etag','retry','foreign-race','foreign-before','new-year','multi-year','detached','employer-change']){
+ const ctx=await setup(),g=ctx.graph;
+ if(mode==='employer-change')await ctx.vault.writeEmployerDirectory([],[{id:A,name:'Synthetic current',role:'main',current:true},{id:B,name:'Synthetic previous',role:'main',current:false}]);
+ const seed=await sample(2200,B,'2026-05');
+ const foreign=await sample(2201,B,'2025-05');
+ await saveRecordsSkippingDuplicates([seed,foreign,await sample(2202,B,'2024-05')]);await ctx.reopen();
+ const months=mode==='twelve'?Array.from({length:12},(_,i)=>`${i<9?2026:2027}-${String((i+3)%12+1).padStart(2,'0')}`):mode==='new-year'?['2027-05','2027-06']:mode==='multi-year'?['2026-06','2027-06']:['2026-06','2026-07'];
+ const records=await Promise.all(months.map(async(m,i)=>{const r=await sample(2300+i,A,m);r.form.paymentDate=m+'-27';return r;}));
+ if(mode==='detached'){
+  g.fault=p=>p.includes('/statements/');await assert.rejects(saveRecordsSkippingDuplicates([records[0]]));g.fault=undefined;await ctx.reopen();
+ }
+ const before=ctx.vault.records(),target='payroll/statements/2026.enc',foreignPath='payroll/statements/2025.enc';
+ ctx.vault.previewUploadBaseline=()=>before;
+ const read=g.read.bind(g),write=g.write.bind(g),list=g.listFolder.bind(g);
+ let probes=0,readbacks=0,annualWrites=0,annualAttempted=false,changed=false,originalWrites=0,employerChecks=0;
+ const changeForeign=async()=>{const f=g.files.get(foreignPath),doc=await decryptJson('year',f.text,ctx.key);doc.records[0].revision++;const text=await encryptJson('year',doc,ctx.key,ctx.vault.sessionKey().salt);g.files.set(foreignPath,{...f,etag:'foreign-changed',text,size:enc.encode(text).length});};
+ g.read=async(parts,name)=>{if(annualAttempted&&parts.includes('statements'))readbacks++;return read(parts,name);};
+ g.metadata=async(parts,name)=>{const f=g.files.get(g.path(parts,name));return f?{id:f.id,etag:f.etag,size:f.size}:null;};
+ g.readIfChanged=async(parts,name,_limit,proof)=>{if(parts.includes('statements')&&name==='2026.enc')probes++;const f=g.files.get(g.path(parts,name));return !f?null:f.id===proof.id&&f.etag===proof.etag&&f.size===proof.size?undefined:await g.read(parts,name);};
+ g.listFolder=async(parts,...args)=>{
+  if(mode==='foreign-race'&&annualWrites&&!changed&&parts.includes('statements')){changed=true;await changeForeign();}
+  return list(parts,...args);
+ };
+ g.write=async(parts,name,text,prior,limit)=>{
+  if(parts.includes('originals')){
+   originalWrites++;const receipt=await write(parts,name,text,prior,limit);
+   if(mode==='foreign-before'&&originalWrites===records.length&&!changed){changed=true;await changeForeign();}
+   if(mode==='employer-change'&&originalWrites===records.length&&!changed){
+    changed=true;const path='payroll/index.enc',f=g.files.get(path),index=await decryptJson('index',f.text,ctx.key);
+    index.employers=index.employers.map(e=>({...e,current:e.id===B}));
+    const text=await encryptJson('index',index,ctx.key,ctx.vault.sessionKey().salt);g.files.set(path,{...f,etag:'employer-changed',text,size:enc.encode(text).length});
+   }
+   return receipt;
+  }
+  if(parts.includes('statements')){
+   annualAttempted=true;
+   if(mode==='retry'&&!changed&&g.path(parts,name)===target){changed=true;const f=g.files.get(target);g.files.set(target,{...f,etag:'target-concurrent-etag'});throw new GraphError(412,'synthetic retry');}
+   await write(parts,name,text,prior,limit);annualWrites++;
+   const f=g.files.get(g.path(parts,name));
+   if(mode==='incomplete')return undefined;
+   return {id:f.id,etag:mode==='stale-etag'?prior?.etag:f.etag,size:f.size,name};
+  }
+  return write(parts,name,text,prior,limit);
+ };
+ const state={attempted:false,uncertain:false,completed:false,lock:'none'};
+ const run=()=>saveRecordsSkippingDuplicates(records,undefined,state,()=>true,false,directory=>{employerChecks++;if(mode==='employer-change'&&directory.find(e=>e.role==='main'&&e.current)?.id!==A)throw Error('synthetic employer changed after originals');});
+ if(['foreign-race','foreign-before','employer-change'].includes(mode)){
+  await assert.rejects(run());assert.notEqual(state.payrollSaved,true);
+  assert.equal(annualWrites,mode==='foreign-race'?1:0);
+  if(mode==='employer-change'){assert.equal(employerChecks,2);assert.equal(changed,true);}
+ }else{
+  assert.equal((await run()).saved,records.length);assert.equal(state.payrollSaved,true);
+  const short=['two','twelve'].includes(mode);
+  if(short){assert.equal(probes,0,mode);assert.equal(readbacks,0,mode);assert.equal(annualWrites,1);assert.equal(originalWrites,records.length);}
+  if(['incomplete','stale-etag','retry','detached','multi-year','new-year'].includes(mode))assert.ok(readbacks>0,mode+' retains authenticated annual readback');
+  if(mode==='retry'){assert.equal(changed,true);assert.ok(readbacks>=2,'conflict requires a live retry and readback');}
+  if(mode==='detached')assert.equal(originalWrites,1,'reuse only one previously verified original');
+  await ctx.reopen();
+  for(const r of records){const saved=ctx.vault.records().find(x=>x.fileHash===r.fileHash);assert.ok(saved);assert.deepEqual(new Uint8Array(await (await ctx.vault.original(saved)).arrayBuffer()),new Uint8Array(await r.pdf.arrayBuffer()));}
+ }
+ console.log('PASS P-03/P-08: ordinary batch receipt, original integrity, fallback and live employer guard: '+mode);
 }

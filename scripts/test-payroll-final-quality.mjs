@@ -14,13 +14,13 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
 {
  const nodes=new Map();const $=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const memoInput=node(),memoButton=node(),uiPdf=node(),yearSelect=node(),backDirectory=node(),yearRetry=node(),yearError=node(),radio=node();
- let fail=true,rendered=0,nameReads=0;
+ let fail=true,rendered=0,nameReads=0,nameFailure=false;
  const profile={id:"fixture",displayName:"synthetic",alias:"",yearFiles:{}};
  const ctx={noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,fileQueue:[],uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
   person:()=>profile,captureOperationAuthorization:()=>()=>true,displayPerson:p=>p.displayName,currentName:node(),renderYearOptions(){},
   showYearPlaceholders(){yearError.hidden=true;yearRetry.hidden=true;},renderYear(){rendered++;},updateDrafts(){},say(){},
-  repo:{async yearWithOtherYearNames(){if(fail)throw new Error('synthetic failure');return {data:{memo:'fixture',documents:[]},profile:{...profile},otherYearNames:async()=>{nameReads++;return [];}};}}};
- execute(section(year,'function updateMemoControls()','function showMemoConflict(')+section(year,'function updateYearControls()','const reviewForm=')+section(year,'async function loadYear()','function renderYear()'),ctx,'globalThis.load=loadYear;globalThis.sync=updateYearControls;');
+  repo:{async yearWithOtherYearNames(){if(fail)throw new Error('synthetic failure');return {data:{memo:'fixture',documents:[]},profile:{...profile},otherYearNames:async()=>{nameReads++;if(nameFailure)throw Error('synthetic name read failure');return ['合成氏名'];}};}}};
+ execute(section(year,'function updateMemoControls()','function showMemoConflict(')+section(year,'function updateYearControls()','const reviewForm=')+section(year,'async function loadYear()','function renderYear()')+section(year,'async function compareQueuedNames()','function namesInWorkspace()'),ctx,'globalThis.load=loadYear;globalThis.sync=updateYearControls;globalThis.retryNames=compareQueuedNames;');
  await assert.rejects(ctx.load(),/synthetic failure/);
  assert.equal(ctx.data,null);assert.equal(rendered,0);assert.equal(ctx.yearContent.dataset.loading,'false');assert.equal(yearRetry.hidden,false);assert.equal(yearRetry.disabled,false);assert.equal(yearError.hidden,false);
  for(const el of [memoInput,memoButton,uiPdf,radio,$('yea-mobile-file-picker')])assert.equal(el.disabled,true);
@@ -29,6 +29,13 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  for(const el of [memoInput,uiPdf,radio,$('yea-mobile-file-picker')])assert.equal(el.disabled,false);
  assert.equal(memoButton.disabled,true);ctx.memoDirty=true;ctx.sync();assert.equal(memoButton.disabled,false);
  ctx.busy=true;ctx.sync();for(const el of [memoInput,memoButton,uiPdf,radio,yearSelect,backDirectory,yearRetry])assert.equal(el.disabled,true);
+ // A failed name comparison is not a failed annual load. Keep the actual draft.
+ ctx.busy=false;const queued={status:'ready',file:{},draft:{taxable:123}};ctx.fileQueue.push(queued);nameFailure=true;
+ await ctx.load();assert.equal(ctx.data.memo,'fixture');assert.equal(ctx.fileQueue[0],queued);assert.equal(queued.nameCheckPending,true);
+ assert.equal(yearRetry.hidden,false);assert.equal(uiPdf.disabled,false);
+ const displayed=ctx.data;const renderedBefore=rendered;nameFailure=false;await ctx.retryNames();
+ assert.equal(ctx.data,displayed);assert.equal(rendered,renderedBefore);assert.equal(ctx.fileQueue[0],queued);assert.equal(queued.nameCheckPending,false);assert.equal(yearRetry.hidden,true);
+ console.log('PASS P06: name-only failure preserves the annual view and retry does not reload the PDF or year');
 }
 // Changing only the selected payment year retains the exact PDF and draft, not a new parse.
 {

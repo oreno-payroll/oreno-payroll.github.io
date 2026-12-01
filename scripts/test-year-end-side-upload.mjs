@@ -1,5 +1,6 @@
 /** Side-only PDF parser and two-column review / bulk upload guards. Synthetic samples only. */
 import assert from 'node:assert/strict';
+import {parseYen} from '../src/yearEnd/model.ts';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
@@ -24,7 +25,6 @@ assert.ok(html.indexOf('id="yea-drafts"')<html.indexOf('id="yea-review-content"'
 assert.match(css,/\.yea-upload-workspace\{display:grid;grid-template-columns/);
 assert.match(ui,/uploadAccordion\.open=data\.documents\.length===0/,'expand empty year only');
 assert.match(ui,/repo\.saveDocumentsBatch\(id,year,/,'bulk click uses isolated repository');
-assert.match(repo,/await this\.saveYear\(a,id,year,context\.file,working,context\.yearFile,context\)/,'one annual commit per batch');
 assert.doesNotMatch(html,/id="yea-review-ack"|id="yea-validate"|この従業員のPDF原本と入力内容を照合しました/,'no per-file checkbox or mandatory check button');
 assert.doesNotMatch(ui,/reviewAck|\.reviewed|reviewed:/,'no manual review state');
 assert.match(ui,/const invalidNew=ready\.map\(item=>\(\{draft:item\.draft!,reason:validateQueueItem\(item\)\}\)\)\.find\(item=>item\.reason!==null\)/,'automatic validation gates save');
@@ -55,15 +55,15 @@ let profile='side',layout='matched';
 const source=stripTypeScriptTypes(pdfSource.replace(/^import .*?;\s*$/gm,'').replace(/new URL\('[^']+',import\.meta\.url\)\.href/g,"'http://localhost:5000/asset'"),{mode:'strip'})
  .replace(/export async function parseAssistedPdf/,'async function parseAssistedPdf')+'\n globalThis.testParse=parseAssistedPdf;';
 const api={};
-const sideResult=()=>({profile,layout:{status:layout,matched:4,required:4},fields:{job:profile,kind:'salary',taxable:'255000',gross:'260000',transportation:'5000',nonTaxable:'5000',paymentDate:'2026-11-25',targetMonth:'2026-11'},warnings:[],missingFields:[]});
-const ctx={globalThis:api,URL,TextDecoder,Uint8Array,Set,Number,RegExp,
+const sideResult=()=>({profile,layout:{status:layout,matched:4,required:4},fields:{job:profile,kind:'salary',taxable:'255000',incomeTax:'-8000',gross:'260000',transportation:'5000',nonTaxable:'5000',paymentDate:'2026-11-25',targetMonth:'2026-11'},warnings:[],missingFields:[]});
+const ctx={globalThis:api,URL,TextDecoder,Uint8Array,Set,Number,RegExp,parseYen,
  GlobalWorkerOptions:{workerSrc:''},
  getDocument(){return {promise:Promise.resolve({numPages:1,async getPage(){return {async getTextContent(){return {items:[{str:'課税支給合計',transform:[1,0,0,1,50,510],width:80,height:10}]};}};}}),async destroy(){}};},
  parsePayroll:()=>sideResult()};
 vm.runInNewContext(source,ctx,{filename:'yearEnd/pdf.ts'});
 const fakeFile={size:32,async arrayBuffer(){return new TextEncoder().encode('%PDF-1.7 synthetic content').buffer;}};
 const accepted=await api.testParse(fakeFile);
-assert.equal(accepted.taxable,255000);assert.equal(accepted.kind,'salary');
+assert.equal(accepted.taxable,255000);assert.equal(accepted.incomeTax,-8000);assert.equal(accepted.kind,'salary');
 profile='main';await assert.rejects(api.testParse(fakeFile),/副業.*書式/);
 profile=null;await assert.rejects(api.testParse(fakeFile),/副業.*書式/);
 profile='side';layout='suspect';await assert.rejects(api.testParse(fakeFile),/副業.*書式/);

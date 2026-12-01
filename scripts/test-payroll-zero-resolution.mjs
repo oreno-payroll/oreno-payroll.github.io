@@ -128,7 +128,7 @@ const parsed={
  assert.match(upload,/zeroCheckbox.checked=false; \/\/ Never restore/,'browser reload cannot restore opt-in');
  assert.match(upload,/const approveZero=zeroCheckbox\.checked&&zeroConsentFingerprint===before/);
  assert.match(upload,/const before=zeroCandidatesFingerprint\(candidates\(\)\)/);
- assert.match(upload,/before!==zeroCandidatesFingerprint\(candidates\(\)\)/);
+ assert.match(upload,/before===zeroCandidatesFingerprint\(after\)/);
  assert.match(upload,/zeroResolution: prepared\.zeroResolution/);
  for(const p of ['src/cloud/vault.ts','src/storage/payrollBackup.ts','src/storage/payrollStore.ts'])
   assert.match(src(p),/isValidPayrollZeroResolution\(/,`${p} must fail closed`);

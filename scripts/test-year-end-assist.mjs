@@ -77,3 +77,27 @@ assert.equal(proposal.estimated[2].amount,253333);
 const noActual=m.editorForecastPreview(m.emptyYear(id,2026),'latest',['2026-01'],{'2026-01':123},['2026-01'],[]);
 assert.deepEqual(noActual.references,[]);assert.equal(noActual.estimated[0].method,'manual');
 console.log('PASS: local calendar cutoff, historical manual values and preserved estimate provenance, future reference independence');
+
+// A tax-only correction must not remove future salary estimates.
+const forecastYear={...year,estimates:latest.estimated};
+const changedTax={...c,residentTax:-8000};
+assert.deepEqual(m.estimatesAfterDocumentCorrection(forecastYear,c,changedTax,'fixture'),latest.estimated);
+const adjusted=m.estimatesAfterDocumentCorrection(forecastYear,c,{...c,taxable:265000},'fixture');
+assert.deepEqual(adjusted.map(e=>e.amount),[265000,265000]);
+const movedBasis={...year,documents:[a,b,{...c,paymentDate:'2026-12-25'}]};
+const early=m.forecastPreview(movedBasis,'latest',['2026-11']);
+assert.deepEqual(early.estimated[0].references,[b.id]);
+const moved=m.estimatesAfterDocumentCorrection({...movedBasis,estimates:early.estimated},movedBasis.documents[2],{...c,paymentDate:'2026-10-25'},'fixture');
+assert.deepEqual(moved[0].references,[c.id]);assert.equal(moved[0].amount,c.taxable);
+const zeroSource={...c,taxable:0};const zeroYear={...year,documents:[a,b,zeroSource]};
+const autoZero=m.forecastPreview(zeroYear,'latest',['2026-12']).estimated[0];
+assert.equal(autoZero.amount,0);assert.equal(m.isManualSalaryEstimate(zeroYear,autoZero),false);
+assert.equal(m.isManualSalaryEstimate(zeroYear,{...autoZero,method:'manual',references:[]}),true);
+assert.equal(m.isManualSalaryEstimate(year,autoZero),true,'legacy zero that differs from its source is kept manual');
+assert.deepEqual(m.estimatesAfterDocumentCorrection(forecastYear,c,{...changedTax,id:other},'fixture').map(e=>e.references),[[other],[other]]);
+assert.equal(m.parseYen('-8,000','incomeTax'),-8000);assert.equal(m.parseYen('-8000'),null);
+assert.equal(m.parseYen('-8000','gross'),null);assert.equal(m.parseYen('0','incomeTax'),0);
+assert.equal(m.parseYen('-1.5','incomeTax'),null);
+assert.equal(m.validateYear({...year,documents:[a,b,changedTax,bonus1,bonus2]},id,2026).documents[2].residentTax,-8000);
+assert.throws(()=>m.validateYear({...year,documents:[a,b,{...c,gross:-1},bonus1,bonus2]},id,2026),/金額/);
+console.log('PASS: correction preserves unrelated forecasts and signed deductions remain field-specific');

@@ -117,7 +117,7 @@ export class PayrollGraph {
   private writeSerial=0;
   private uploadCheckpoint=-1;
   // The only extra recovery evidence is transient and bound to the exact owner.
-  // A single final update is eligible only if no earlier business write occurred.
+  // A final update is eligible only from an untouched or explicitly verified checkpoint.
   private singleUpdateSerial=-1;
   private pendingRecovery:{text:string;owner?:WriteOwner;confirm?:()=>Promise<boolean>;state?:PayrollWriteState}|null=null;
   /** Called only at a verified business checkpoint or settled single final update. */
@@ -356,7 +356,7 @@ export class PayrollGraph {
           // A known final single-file update, verified payroll checkpoint or
           // derived-only operation may release after a settled failure.
           // Other multi-file mutations and unknown writes retain protection.
-          const singleUpdate=this.singleUpdateSerial===this.writeSerial&&this.writeSerial===1;
+          const singleUpdate=this.singleUpdateSerial===this.writeSerial&&this.writeSerial>0;
           evidence.settled=!this.writeUncertain&&(state?.payrollSaved===true||releaseSettledFailure||((state!==undefined||singleUpdate)&&this.uploadCheckpoint===this.writeSerial));
           // Delayed exact content proofs are allowed only at those boundaries.
           // Never treat a partial multi-file annual commit as settled.
@@ -1090,9 +1090,12 @@ export class PayrollGraph {
     const latest=(await this.listFolder(parts))?.find(x=>x.name===item.name);
     if(!latest||latest.folder||latest.id!==item.id||latest.etag!==item.etag||latest.size!==item.size)
       throw new Error('整理対象が更新されました。原本を再検査してください。');
-    await this.request(`/me/drive/items/${encodeURIComponent(item.id)}`,{
+    const deleted=await this.request(`/me/drive/items/${encodeURIComponent(item.id)}`,{
       method:'DELETE',headers:{'If-Match':item.etag},
     },false,beforeDelete);
+    // A successful conditional DELETE (204) already confirms this single original operation.
+    // A later list refresh is independent; never retain the business lock for it.
+    if(deleted.status===204)return;
     if(await this.metadata(parts,item.name))throw new Error('ごみ箱への移動結果を確認できません。再検査してください。');
   }
   /** 本人の未参照PDF原本だけをごみ箱へ。現行の参照有無は Vault 側で再検証する。 */
@@ -1181,7 +1184,7 @@ export class PayrollGraph {
     this.pendingContentChecks.push(check);
     return false;
   }
-  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true,singleFinalUpdate=false): Promise<WriteReceipt|undefined> {
+  async write(parts: string[], name: string, text: string, prior: Pick<RemoteFile,'id'|'etag'|'size'>|null, limit: number, progress?:(sent:number,total:number)=>void,freshCiphertext=true,singleFinalUpdate:boolean|'after-checkpoint'=false): Promise<WriteReceipt|undefined> {
     this.assertCurrent();
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('クラウドファイル名が不正です。');
     const bytes = new TextEncoder().encode(text);
@@ -1234,10 +1237,12 @@ export class PayrollGraph {
         this.onMutation();
       }
     }
-    // Only existing-file updates explicitly designated as the final business
-    // write may use this narrower recovery boundary. Folder creation or any
-    // earlier accepted mutation disqualifies it.
-    const singleUpdate=Boolean(singleFinalUpdate&&prior&&freshCiphertext&&this.writeOwner&&this.writeSerial===0&&!this.writeUncertain);
+    // Only the explicitly designated last existing-file update is eligible.
+    // The batch variant requires every preceding write to have reached a
+    // verified checkpoint; an unknown or intervening mutation disqualifies it.
+    const beforeFinal=this.writeSerial;
+    const singleUpdate=Boolean(singleFinalUpdate&&prior&&freshCiphertext&&this.writeOwner&&!this.writeUncertain&&
+      (beforeFinal===0||singleFinalUpdate==='after-checkpoint'&&this.uploadCheckpoint===beforeFinal));
     // An upload-session PUT goes directly to a signed URL, bypassing request().
     // request() invalidates at session creation; the *completion* boundary must
     // invalidate again so overlapping GETs cannot publish pre-upload ciphertext.
@@ -1282,7 +1287,7 @@ export class PayrollGraph {
       chunkDispatched=false;finalDispatched=false;
       progress?.(end,bytes.length);
     }
-    if(singleUpdate&&this.writeSerial===1){this.singleUpdateSerial=1;await this.markUploadCheckpoint();}
+    if(singleUpdate&&this.writeSerial===beforeFinal+1){this.singleUpdateSerial=this.writeSerial;await this.markUploadCheckpoint();}
     return finalReceipt;
     } catch(error) {
       // An explicitly rejected session creation has not sent any content.
@@ -1290,8 +1295,8 @@ export class PayrollGraph {
       if(this.writeOwner&&sessionAccepted&&(!(error instanceof GraphError)||!rejectedWriteStatus(error.status)))this.markUncertain(proof);
       if(freshCiphertext&&finalDispatched&&chunkDispatched){
         const confirmed=await this.confirmLostContent(parts,name,text,prior,limit,proof);
-        if(singleUpdate&&this.writeSerial===1){
-          this.singleUpdateSerial=1;
+        if(singleUpdate&&this.writeSerial===beforeFinal+1){
+          this.singleUpdateSerial=this.writeSerial;
           if(confirmed)await this.markUploadCheckpoint();
         }
         if(confirmed){progress?.(bytes.length,bytes.length);return;}

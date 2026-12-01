@@ -65,6 +65,31 @@ for(const mode of ['finance','finance-detached']){
  const pending=c.saveButton.click();await tick();assert.equal(f.stats().reads,1);f.ready.resolve();await pending;
  assert.equal(f.stats().calls,1);
 }
+// Warm batches reuse only settled choices; stale defaults/roles, local
+// invalidation and explicit recovery still fetch before the locked write.
+for(const mode of ['warm','epoch','role','default','recovery','explicit-refresh']){
+ const f=fixture('success',3),c=f.ctx,id='emp_'+'a'.repeat(32);
+ c.employerDirectory=[{id,role:'main',current:true}];c.currentEmployer=(rows,role)=>rows.find(e=>e.role===role&&e.current)?.id;
+ for(const entry of c.entries){entry.form.job='main';entry.employerId=id;entry.employerChosen=false;}
+ if(mode==='epoch')c.employerObservedEpoch='old';
+ if(mode==='role')c.entries[1].form.job='side';
+ if(mode==='default')c.entries[1].employerId=undefined;
+ if(mode==='recovery')c.recoverAcrossMonths=true;
+ if(mode==='explicit-refresh')c.employerRefreshRequested=true;
+ const pending=c.saveButton.click();await tick();
+ assert.equal(f.stats().reads,mode==='warm'?0:1,mode);
+ f.ready.resolve();await pending;assert.equal(f.stats().calls,1,mode);
+}
+// Exercise first default resolution separately from stale/explicit choices.
+for(const mode of ['initial','stale','explicit','zero-consent']){
+ const f=fixture('success'),c=f.ctx,entry=c.entries[0];
+ const employer='emp_'+'a'.repeat(32);entry.employerId=undefined;entry.employerChosen=mode==='explicit';
+ c.currentEmployer=()=>employer;c.zeroCandidatesFingerprint=(items,ignoreEmployer=false)=>JSON.stringify(items.map(e=>[e.id,e.form,ignoreEmployer?null:e.employerId??null]));
+ if(mode==='stale')c.employerDirectory=[{id:'old'}],c.employerObservedEpoch='old';
+ if(mode==='zero-consent'){c.zeroCheckbox.checked=true;c.zeroConsentFingerprint=c.zeroCandidatesFingerprint(c.entries);}
+ c.refreshEmployerChoices=async()=>{c.employerDirectory=[{id:employer}];entry.employerId=employer;return false;};
+ await c.saveButton.click();assert.equal(f.stats().calls,mode==='initial'?1:0,mode);
+}
 console.log('PASS: immediate paint and double-click guard, 1/multiple save, pre-write retry, partial/unknown/completed recovery preserves drafts');
 
 // Real save failure followed by the actual PDF-add handler, not a fabricated UI state.
@@ -105,3 +130,83 @@ for(const mode of ['prewrite','uncertain']){
  assert.equal(f.stats().calls,1);assert.equal(c.saving,false);
 }
 console.log('PASS: mobile save reveals progress and failure/recovery');
+
+// Execute the actual bounded queue and PDF.js lifecycle with controlled decoder
+// and digest completions. Separate browser E2E covers the real decoder and DOM.
+{
+ const {duplicateOwners,pdfFailureMessage}=await import('../src/pdf/uploadWorkflow.ts');
+ const section=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)+1));
+ const queueCode=stripTypeScriptTypes(section('function abortEntry(','/** 確認済みの対象')+section('function toHex(','// クリックで選択').replaceAll('import.meta.url',JSON.stringify('https://example.invalid/upload.js')),{mode:'strip'});
+ const until=async predicate=>{for(let i=0;i<200;i++){if(predicate())return;await tick();}assert.fail('queue did not reach expected state');};
+ function queueFixture(specs,{holdHash,holdParse}={}){
+  const entries=[],reads=[],digests=[],started=[],destroyed=[],parsed=[],buffers=new Map();
+  let active=0,peak=0,epoch=0,fullRenders=0,progressRenders=0;
+  const hashGate=deferred(),parseGate=deferred();
+  for(const [i,spec] of specs.entries()){
+   const marker=spec.marker??i+1;
+   entries.push({id:i+1,status:'queued',pages:0,textCount:0,form:{gross:''},file:{name:`synthetic-${i+1}.pdf`,size:spec.size??100,
+    async arrayBuffer(){reads.push(i+1);const bytes=Uint8Array.from([37,80,68,70,45,marker,0]).buffer;buffers.set(bytes,i+1);return bytes;}}});
+  }
+  const c={entries,reading:false,selectedId:1,MAX_PARSE_PAGES:100,MAX_TEXT_ITEMS:100000,PARALLEL_PARSE_BYTES:12*1024*1024,FIELDS:['gross'],
+   ArrayBuffer,Uint8Array,URL,Error,readResult:{},captureOperationAuthorization:()=>{const prior=epoch;return ()=>epoch===prior;},
+   duplicated:()=>duplicateOwners(c.entries),pdfFailureMessage,makeForm:()=>({gross:''}),verifyPdfBytes:bytes=>assert.equal(bytes[0],37),
+   crypto:{subtle:{async digest(algorithm,bytes){const id=buffers.get(bytes);assert.ok(id,'digest must use the original ArrayBuffer without a copy');if(id===holdHash)await hashGate.promise;const result=await crypto.subtle.digest(algorithm,bytes);digests.push(id);return result;}}},
+   getDocument({data}){const id=buffers.get(data.buffer);assert.ok(id,'decoder must receive the original hashed buffer');assert.ok(digests.includes(id),'digest completes before decoder transfer');started.push(id);active++;peak=Math.max(peak,active);let dead=false;
+    const spec=specs[id-1];return {promise:Promise.resolve({numPages:spec.pages??2,async getPage(page){return {async getTextContent(){if(id===holdParse)await parseGate.promise;if(dead)throw Error('cancelled');return {items:[{str:`${page}`,transform:[0,0,0,0,1,2],width:1,height:1}]};}};}}),async destroy(){if(!dead){dead=true;active--;destroyed.push(id);}}};},
+   parsePayroll(cells){parsed.push(Array.from(cells,c=>c.page));return {layout:{status:'matched'},fields:{gross:'100'}};},ceilWorkDays:x=>x,defaultEmployer:()=>{},setReviewed:()=>{},renderFileList:()=>{fullRenders++;},renderReadProgress:()=>{progressRenders++;},renderReview:()=>{},updateSaveState:()=>{}};
+  runInNewContext(queueCode,c);
+  return {c,entries,reads,digests,started,destroyed,parsed,hashGate,parseGate,stats:()=>({peak,active,fullRenders,progressRenders}),invalidate:()=>{epoch++;}};
+ }
+ // Twelve PDFs: two decoders overlap, every page is parsed, only one read
+ // and hash per input. No entire-batch plaintext buffer is retained.
+ {
+  const f=queueFixture(Array.from({length:12},()=>({})),{holdParse:1});const task=f.c.drainQueue();
+  await until(()=>f.started.length===2);assert.equal(f.stats().peak,2);assert.equal(f.reads.length,2);
+  f.parseGate.resolve();await task;
+  assert.equal(f.stats().peak,2);assert.equal(f.stats().active,0);assert.equal(f.reads.length,12);assert.equal(f.digests.length,12);assert.equal(f.destroyed.length,12);
+  assert.ok(f.entries.every(e=>e.status==='ready'&&e.form.gross==='100'));
+  assert.ok(f.parsed.every(p=>p.join(',')==='1,2'));assert.equal(f.stats().progressRenders,24);
+ }
+ // Hash completion may be reversed, but the first-added copy owns the hash.
+ {
+  const f=queueFixture([{marker:1},{marker:1}],{holdHash:1});const task=f.c.drainQueue();
+  await until(()=>f.digests.length===1);assert.deepEqual(f.digests,[2]);assert.deepEqual(f.started,[]);assert.ok(f.entries.every(e=>e.status==='reading'));
+  f.hashGate.resolve();await task;assert.deepEqual(f.started,[1]);assert.equal(f.entries[1].status,'duplicate');
+  f.c.abortEntry(f.entries[0]);f.c.entries=f.entries.slice(1);f.c.activateOrphanDuplicates();await until(()=>!f.c.reading);
+  assert.equal(f.c.entries[0].status,'ready');assert.deepEqual(f.started,[1,2]);
+ }
+ // Large files do not overlap with another input; a single large file is
+ // still permitted under the existing per-file cap.
+ {
+  const f=queueFixture([{size:13*1024*1024},{size:1}],{holdParse:1});const task=f.c.drainQueue();
+  await until(()=>f.started.length===1);assert.deepEqual(f.reads,[1]);f.parseGate.resolve();await task;assert.equal(f.stats().peak,1);
+ }
+ // Removing during a digest cannot resurrect the entry; the other copy
+ // becomes the owner. Removing during a decoder operation destroys it.
+ {
+  const f=queueFixture([{marker:1},{marker:1}],{holdHash:1});const task=f.c.drainQueue();await until(()=>f.digests.length===1);
+  f.c.abortEntry(f.entries[0]);f.c.entries=f.entries.slice(1);f.hashGate.resolve();await task;assert.deepEqual(f.started,[2]);assert.equal(f.c.entries[0].status,'ready');
+ }
+ {
+  const f=queueFixture([{},{}],{holdParse:1});const task=f.c.drainQueue();await until(()=>f.started.length===2);
+  f.c.abortEntry(f.entries[0]);f.c.entries=f.entries.slice(1);f.parseGate.resolve();await task;assert.equal(f.c.entries.length,1);assert.equal(f.c.entries[0].status,'ready');assert.equal(f.stats().active,0);
+ }
+ // A PDF added while the first group is running enters the next group.
+ // Finishing an unrelated decoder must not overwrite an edited form.
+ {
+  const f=queueFixture([{}, {}, {}],{holdParse:2});const third=f.entries.pop();const task=f.c.drainQueue();
+  await until(()=>f.entries[0].status==='ready'&&f.started.length===2);
+  f.entries[0].form.gross='200';f.entries.push(third);void f.c.drainQueue();
+  assert.deepEqual(f.reads,[1,2]);f.parseGate.resolve();await task;
+  assert.equal(f.entries[0].form.gross,'200');assert.equal(third.status,'ready');assert.deepEqual(f.reads,[1,2,3]);
+ }
+ // Reject over-limit pages and authorization changes, without allowing a
+ // stale decoder to publish its form or keep a worker alive.
+ {
+  const f=queueFixture([{pages:101},{}]);await f.c.drainQueue();assert.equal(f.entries[0].status,'error');assert.match(f.entries[0].error,/ページ数/);assert.equal(f.entries[1].status,'ready');assert.equal(f.stats().active,0);
+ }
+ {
+  const f=queueFixture([{}, {}, {}],{holdParse:1});const task=f.c.drainQueue();await until(()=>f.started.length===2);f.invalidate();f.parseGate.resolve();await task;assert.equal(f.entries[0].status,'error');assert.equal(f.entries[0].form.gross,'');assert.equal(f.entries[2].status,'error');assert.deepEqual(f.reads,[1,2]);assert.equal(f.stats().active,0);
+ }
+ console.log('PASS P04/P05: bounded parallel decoding, ordered hashes, exact buffer identity, large-file isolation, removal and stale authorization');
+}

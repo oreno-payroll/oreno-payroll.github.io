@@ -12,10 +12,10 @@ const path=(parts,name)=>[...parts,name].join('/');
 async function fixture(){
  const files=new Map();let seq=0,authorized=true,activeRoot=root,locked=false,failDelete=false,beforeDeleteHook=null;
  const key=await webcrypto.subtle.importKey('raw',new Uint8Array(32),{name:'AES-GCM'},false,['encrypt','decrypt']);
- const deletes=[];
+ const deletes=[];let yearReads=0;
  const graph={
   async withWriteLock(fn){assert.equal(locked,false);locked=true;try{return await fn();}finally{locked=false;}},
-  async read(parts,name){const file=files.get(path(parts,name));return file?{...file}:null;},
+  async read(parts,name){if(parts.at(-1)==='years')yearReads++;const file=files.get(path(parts,name));return file?{...file}:null;},
   async metadata(parts,name){const file=files.get(path(parts,name));return file?{id:file.id,etag:file.etag,size:file.size}:null;},
   async listFolder(parts){const prefix=parts.join('/')+'/';return [...files].filter(([p])=>p.startsWith(prefix)&&!p.slice(prefix.length).includes('/')).map(([p,f])=>({id:f.id,etag:f.etag,size:f.size,folder:false,name:p.slice(prefix.length)}));},
   async trashFile(parts,item,beforeDelete){assert.equal(locked,true);beforeDeleteHook?.();await beforeDelete();if(failDelete)throw Error('synthetic transport failure');const p=path(parts,item.name);assert.equal(files.get(p)?.etag,item.etag);files.delete(p);deletes.push(p);},
@@ -44,12 +44,13 @@ async function fixture(){
  const repo=new api.YearEndRepository();
  const scan=async()=>{const reports=await repo.inspectDetachedOriginals();const report=reports.find(r=>r.personId===a);const item=report.originals.find(v=>v.name===detached+'.enc');return {reports,report,item};};
  return {repo,scan,files,deletes,bytes,put,json,pdf,originals,years,doc,api,a,b,current,detached,second,y1,y2,y3,personRoot,person,root,oldRoot,
-  setAuthorized:v=>authorized=v,setRoot:v=>activeRoot=v,setFailDelete:v=>failDelete=v,setBeforeDelete:fn=>beforeDeleteHook=fn};
+  yearReads:()=>yearReads,setAuthorized:v=>authorized=v,setRoot:v=>activeRoot=v,setFailDelete:v=>failDelete=v,setBeforeDelete:fn=>beforeDeleteHook=fn};
 }
 {
  const f=await fixture(),{report,item,reports}=await f.scan();assert.equal(report.originals.length,2);assert.equal(reports.find(r=>r.personId===f.b).originals.length,0);
  assert.equal(await (await f.repo.retrieveDetachedOriginal(report,item)).text(),new TextDecoder().decode(f.bytes));assert.equal(f.deletes.length,0);
- const baseline=[...f.files.keys()];await f.repo.trashDetachedOriginal(report,item);
+ const baseline=[...f.files.keys()],beforeReads=f.yearReads();await f.repo.trashDetachedOriginal(report,item);
+ assert.equal(f.yearReads()-beforeReads,4,'two snapshots of two years each; final reference check retained');
  assert.equal(f.deletes.length,1);assert.equal(f.deletes[0],path(f.originals(f.a),item.name));assert.equal(f.files.size,baseline.length-1);
  assert.ok(f.files.has(path(f.originals(f.b),item.name)));assert.ok(f.files.has(path([...oldRoot,'persons',f.a,'originals'],item.name)));
  await assert.rejects(f.repo.trashDetachedOriginal(report,item),/再検査/);
@@ -94,9 +95,9 @@ async function fixture(){
  const source=read('src/cloud/graph.ts');
  const method=source.slice(source.indexOf('  async trashFile('),source.indexOf('  /** 本人の未参照PDF'));
  const {Graph}=runInNewContext(stripTypeScriptTypes('class Graph {\n'+method+'\n}\n({Graph})',{mode:'strip'}),{Error,Number,encodeURIComponent});
- const f=await fixture(),{report,item}=await f.scan(),valid=f.originals(f.a),graph=new Graph();let deletes=0,guardCalls=0,remaining=true;
- graph.listFolder=async()=>[item];graph.metadata=async()=>remaining?item:null;
- graph.request=async(url,init,accept304,guard)=>{assert.equal(url,'/me/drive/items/'+encodeURIComponent(item.id));assert.equal(init.method,'DELETE');assert.equal(init.headers['If-Match'],item.etag);await guard();deletes++;};
+ const f=await fixture(),{report,item}=await f.scan(),valid=f.originals(f.a),graph=new Graph();let deletes=0,guardCalls=0,remaining=true,status=200,failMetadata=false;
+ graph.listFolder=async()=>[item];graph.metadata=async()=>{if(failMetadata)throw Error('synthetic refresh failure');return remaining?item:null;};
+ graph.request=async(url,init,accept304,guard)=>{assert.equal(url,'/me/drive/items/'+encodeURIComponent(item.id));assert.equal(init.method,'DELETE');assert.equal(init.headers['If-Match'],item.etag);await guard();deletes++;return {status};};
  const guard=async()=>{guardCalls++;};
  await assert.rejects(graph.trashFile(['other',...valid.slice(1)],item,guard),/以外/);
  await assert.rejects(graph.trashFile(valid,item,undefined),/以外/);
@@ -105,5 +106,6 @@ async function fixture(){
  assert.equal(deletes,0);assert.equal(guardCalls,0);
  await assert.rejects(graph.trashFile(valid,item,guard),/移動結果/);assert.equal(deletes,1);
  remaining=false;await graph.trashFile(valid,item,guard);assert.equal(deletes,2);assert.equal(guardCalls,2);
- console.log('PASS: Graph exact namespace, mandatory pre-delete callback, conditional DELETE and absence readback');
+ status=204;failMetadata=true;await graph.trashFile(valid,item,guard);assert.equal(deletes,3);assert.equal(guardCalls,3);
+ console.log('PASS: Graph exact namespace, conditional DELETE, fallback readback and confirmed 204 without redundant GET');
 }

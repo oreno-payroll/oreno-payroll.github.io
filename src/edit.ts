@@ -10,14 +10,14 @@ import {preparePdfHandoff} from './pdf/handoff';
 import {readNavigationParams,migrateLegacyNavigation} from './ui/navigationParams';
 import {capturePdfHandoffAuthorization,captureOperationAuthorization,cloudVault,tryResumeCloudVault} from './cloud/auth';
 /** 保存済みレコードの検査・編集。PDF原本と保存IDは保持する。 */
-import {deleteRecords,getRecordSummary,previewRecordSummary,getOriginalForVerifiedEdit,updateRecordMetadata,inspectReplacementConflicts,recordSignature,needsEditConflictReview,PayrollEditConflictError,type ReplacementConflict,type SavedPayrollSummary} from './storage/payrollStore';
+import {deleteRecords,getRecordSummary,previewRecordSummary,getOriginalForVerifiedEdit,updateRecordMetadata,recoverRecordMetadata,inspectReplacementConflicts,recordSignature,needsEditConflictReview,PayrollEditConflictError,type ReplacementConflict,type SavedPayrollSummary} from './storage/payrollStore';
 import {emptyOptionalAmounts,reconcilePayrollZeroResolution} from './storage/payrollZeroResolution';
 import {validEmployerId} from './storage/employerIdentity';
 import {employerDirectorySignature,type EmployerEntry} from './storage/employerDirectory';
 import {beginPerfOperation,observePdfSender} from './cloud/perf';
 import {GraphError,type PayrollWriteState} from './cloud/graph';
 import {MicrosoftSignInRequiredError} from './cloud/msalPolicy';
-import {InterruptedRotationError} from './cloud/vault';
+import {InterruptedRotationError,type EditRecoveryPlan,type EditRecoveryResult} from './cloud/vault';
 import {renderEmployerSelect,employerAssignmentAllowed,employerDisplayName} from './ui/employerSelection';
 import { validatePayrollForm, normalizeWorkDays, applicablePayrollForm, badPayrollNumberInputs, invalidPayrollValue } from './storage/payrollValidation';
 import { storedPdfName } from './storage/fileNaming';
@@ -47,14 +47,17 @@ const currentReview=$<HTMLElement>('edit-current-review');
 const historyReview=$<HTMLElement>('edit-review-history');
 // ホームで選択した集計モードと年を、編集・削除後の戻り先にも引き継ぐ。
 // 旧形式の ?fy=2025 もそのまま利用できる。
-const editKeys=['id','mode','year','fy','hintYear'] as const;
+const editKeys=['id','mode','year','fy','hintYear','bonus','forecast','kind'] as const;
 const originParams = readNavigationParams(window.location,editKeys);
 migrateLegacyNavigation(originParams,editKeys);
 const originMode = originParams.get('mode') === 'calendar' ? 'calendar' : 'fiscal';
 const originYear = originParams.get('year') ?? originParams.get('fy');
+const originView=new URLSearchParams();
+for(const key of ['bonus','forecast'] as const){const v=originParams.get(key);if(v==='0'||v==='1')originView.set(key,v);}
+const originKind=originParams.get('kind');if(originKind==='all'||originKind==='salary'||originKind==='bonus')originView.set('kind',originKind);
 const homeHref = originYear && /^\d{4}$/.test(originYear) &&
   Number(originYear) >= 1900 && Number(originYear) <= 2200
-  ? `../index.html#mode=${originMode}&year=${encodeURIComponent(originYear)}`
+  ? `../index.html#mode=${originMode}&year=${encodeURIComponent(originYear)}${originView.size?`&${originView}`:''}`
   : '../index.html';
 document.querySelectorAll<HTMLAnchorElement>('a[href="../index.html"]').forEach(link => {
   link.setAttribute('href', homeHref);
@@ -62,6 +65,7 @@ document.querySelectorAll<HTMLAnchorElement>('a[href="../index.html"]').forEach(
 let record: SavedPayrollSummary | undefined;
 let saveFailure="";
 let saveNeedsReload=false;
+let editRecovery:{state:PayrollWriteState;plan?:EditRecoveryPlan;prior:SavedPayrollSummary;fingerprint:string;authorized:()=>boolean;epoch:string}|null=null;
 let verification:'checking'|'preview'|'ready'|'failed'|'conflict'='checking';
 let draftTouched=false;
 let editAuthorized:()=>boolean=()=>false;
@@ -71,7 +75,7 @@ const downloadLink=$<HTMLAnchorElement>('download-pdf');
 // A preview permits initiating an operation, not bypassing its live verification.
 function canUseRecord():boolean{return (verification==='ready'||verification==='preview')&&editAuthorized();}
 function discardUnauthorizedRecord():void{
- record=undefined;saveFailure="";saveNeedsReload=false;editor.hidden=true;recheckButton.hidden=true;form.reset();
+ record=undefined;saveFailure="";saveNeedsReload=false;editRecovery=null;editor.hidden=true;recheckButton.hidden=true;form.reset();
  $('record-name').textContent='';$('record-details').textContent='';
  historyReview.querySelector('ul')!.replaceChildren();historyReview.hidden=true;
  employerDirectory=[];employerInput.replaceChildren();appStatus.clear();
@@ -219,7 +223,7 @@ function updateUI(): void {
     saveButton.disabled=true;
   }
   currentReview.hidden=deletionNeedsReload;
-  deleteButton.disabled=saving||pdfDownloading||employerRefreshing||deletionConfirming||deletionNeedsReload;
+  deleteButton.disabled=saving||pdfDownloading||employerRefreshing||deletionConfirming||deletionNeedsReload||saveNeedsReload;
   diagnosticButton.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload;
   const ready=canUseRecord();
   originalLink.inert=!ready;downloadLink.inert=!ready;employerManage.inert=!ready;employerRefresh.disabled=!ready||employerRefreshing;
@@ -232,7 +236,8 @@ function updateUI(): void {
   if(ready&&!saving&&!deletionNeedsReload&&saveFailure&&(saveNeedsReload||(!errors.length&&!(changed&&warnings.length&&!hasApproval())))){
     status.removeAttribute('data-routine');status.removeAttribute('data-compact');status.setAttribute('role','alert');status.textContent=saveFailure;
   }
-  recheckButton.hidden=verification!=='failed'&&verification!=='preview';
+  recheckButton.hidden=!saveNeedsReload&&verification!=='failed'&&verification!=='preview';
+  recheckButton.textContent=saveNeedsReload?'保存結果を確認':'最新を取得';
   recheckButton.disabled=saving||pdfDownloading||deletionConfirming||employerRefreshing;
 }
 diagnosticButton.addEventListener('click',()=>{
@@ -290,7 +295,8 @@ saveButton.addEventListener('click', async () => {
   let completed=false;
   perf.mark('save-prepare');
   const writeState:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
-  saving = true;saveFailure="";
+  const attempt:NonNullable<typeof editRecovery>={state:writeState,prior:record,fingerprint:JSON.stringify([formValues,employerId,zeroCheckbox.checked]),authorized,epoch:operationEpoch};
+  saving = true;saveFailure="";editRecovery=null;
   appStatus.loading('保存中…');
   updateUI();
   try {
@@ -338,7 +344,7 @@ saveButton.addEventListener('click', async () => {
           if(stage.startsWith('解析済み給与データ'))perf.mark('save-annual');
           else if(stage.startsWith('クラウド保存と検証'))perf.mark('save-finish');
           appStatus.loading(stage);
-        },employerDirectorySignature(employerDirectory),writeState);
+        },employerDirectorySignature(employerDirectory),writeState,plan=>{attempt.plan=plan;});
         break;
       }catch(error){
         // The preflight error can only escape after a safe lock release. Prompt
@@ -369,16 +375,66 @@ saveButton.addEventListener('click', async () => {
       leavingAfterSave=true;window.location.assign(homeHref);return;
     }
     appStatus.clear();
-    saveNeedsReload=writeState.attempted||writeState.uncertain||writeState.completed;
-    const guidance=saveNeedsReload?'再読込して最新の状態を確認してください。':'内容や通信状態を確認して再試行してください。';
+    saveNeedsReload=writeState.attempted||writeState.uncertain||writeState.completed||writeState.lock==='held'||writeState.lock==='unknown';
+    editRecovery=saveNeedsReload?attempt:null;
+    const guidance=saveNeedsReload?'「保存結果を確認」から最新の状態を確認してください。':'内容や通信状態を確認して再試行してください。';
     saveFailure=`保存処理を完了できませんでした。入力内容は保持しています。${guidance}\n${detail}`;
     recordNotification('edit','error',noticeReason(error));
     updateUI();
   }finally{perf.finish(completed);}
 });
+async function recoverEdit():Promise<void>{
+ if(!saveNeedsReload||!editRecovery||!record||saving||pdfDownloading||employerRefreshing||deletionConfirming||!editRecovery.authorized())return;
+ const attempt=editRecovery,prior=record;
+ saving=true;updateUI();appStatus.loading('保存結果を確認しています…');
+ const guard=()=>attempt.authorized()&&editAuthorized()&&editRecovery===attempt&&record===prior;
+ try{
+  let result:EditRecoveryResult;
+  if(attempt.plan)result=await recoverRecordMetadata(attempt.state,attempt.plan);
+  else{
+   // No prepared edit: lock acquisition/preflight may have failed. No
+   // business write can be classified from a summary alone.
+   await (await cloudVault()).reconcileUploadLock(attempt.state);
+   if(attempt.state.attempted||attempt.state.uncertain||attempt.state.completed||attempt.state.lock==='held'||attempt.state.lock==='unknown')throw new Error('保存内容の確定を確認できません。');
+   let directory:EmployerEntry[]|undefined;
+   const fresh=await getRecordSummary(prior.id,undefined,entries=>{directory=entries;});
+   if(!directory||!fresh||recordSignature(fresh)!==recordSignature(attempt.prior))throw new Error('明細が変更されたため保存状態を確定できません。');
+   result={status:'retry',record:fresh,directory};
+  }
+  if(!guard())return;
+  if(result.status==='unknown'||!result.record)throw new Error('保存結果を確定できません。重複や未完了の年度移動を避けるため再保存していません。');
+  const fresh=result.record;
+  if(result.status==='saved'&&attempt.fingerprint===JSON.stringify([applicablePayrollForm(effectiveValues()),employerInput.value.trim()||undefined,zeroCheckbox.checked])&&!badPayrollNumberInputs(form).length){
+   if(attempt.epoch===authEpoch())rememberNavigationNotice({operation:'edit-saved'},attempt.epoch);
+   leavingAfterSave=true;window.location.assign(homeHref);return;
+  }
+  if(result.status==='conflict'){
+   if(badPayrollNumberInputs(form).length)throw new Error('編集中の数値を確認してから再確認してください。');
+   const current=getValues();
+   const labels:Record<string,string>={job:'勤務区分',kind:'明細種別',targetMonth:'対象年月',paymentDate:'支給日'};
+   const details=Object.keys(fresh.form).filter(k=>(fresh.form[k]??'')!==(current[k]??'')).map(k=>`${labels[k]??invalidPayrollValue(k).replace('を確認してください。','')}：保存済み ${fresh.form[k]||'未入力'} ／ 入力中 ${current[k]||'未入力'}`);
+   if(fresh.employerId!== (employerInput.value||undefined))details.push(`勤務先：保存済み ${employerDisplayName(result.directory,fresh.employerId,fresh.form.job)} ／ 入力中 ${employerDisplayName(result.directory,employerInput.value||undefined,current.job)}`);
+   const approved=await confirmOperation({title:'最新の明細を確認',subject:fresh.fileName,details:['別の端末で明細が変更されました。入力中の内容は保持します。次に保存する前に差分を確認してください。',...details],tone:'warning',acceptLabel:'確認して編集を続ける'},guard);
+   if(!approved||!guard())return;
+  }
+  // Preserve the DOM draft (including newer edits and the zero checkbox).
+  // Changed baseline/role requires a fresh warning approval; the next save
+  // will still verify the newly reviewed revision and employer directory.
+  const selected=employerInput.value||undefined;
+  if(result.status!=='retry'||employerDirectorySignature(employerDirectory)!==employerDirectorySignature(result.directory))reviewApproval=null;
+  record=fresh;employerDirectory=result.directory;refreshEmployerSelect(selected);
+  $('record-name').textContent=fresh.fileName;
+  saveNeedsReload=false;editRecovery=null;saveFailure='';verification='ready';
+  appStatus.show('success',result.status==='saved'?'保存済みの変更を確認しました。新しい入力は保持しています。':'最新の保存状態を確認しました。入力を保持したまま編集を続けられます。',false,{record:false});
+ }catch(error){
+  if(!attempt.authorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}
+  saveFailure=`保存結果を確認できませんでした。入力内容は保持しています。再確認してください。\n${error instanceof Error?error.message:'通信エラー'}`;appStatus.clear();
+ }finally{saving=false;if(!leavingAfterSave){if(editRecovery)appStatus.clear();updateUI();}}
+}
+recheckButton.addEventListener('click',()=>{if(saveNeedsReload)void recoverEdit();});
 deleteButton.addEventListener('click',()=>{void confirmRecordDeletion();});
 async function confirmRecordDeletion():Promise<void>{
-  if (!record || !canUseRecord() || saving || pdfDownloading || employerRefreshing || deletionConfirming || deletionNeedsReload) return;
+  if (!record || !canUseRecord() || saving || pdfDownloading || employerRefreshing || deletionConfirming || deletionNeedsReload || saveNeedsReload) return;
   const job = record.form.job === 'main' ? '本業' : '副業';
   const kind = record.form.kind === 'bonus' ? '賞与' : '給与';
   const target=record,signature=recordSignature(record),operationEpoch=authEpoch(),authorized=captureOperationAuthorization();

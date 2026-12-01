@@ -6,7 +6,7 @@ import {validEmployerId} from './employerIdentity';
 import {employerDirectorySignature,employerAssignmentSignature,mergeEmployerDirectories,type EmployerEntry} from './employerDirectory';
 import {cloudVault} from '../cloud/auth';
 import {beginPerfOperation} from '../cloud/perf';
-import type {CloudRecord,DetachedOriginalReport} from '../cloud/vault';
+import type {CloudRecord,DetachedOriginalReport,EditRecoveryPlan,EditRecoveryResult} from '../cloud/vault';
 import type {PayrollWriteState} from '../cloud/graph';
 import type {PayrollSaveProgress} from '../ui/operationFeedback';
 import {inspectUploadRecovery,requireSafeUploadRecovery,uploadRecoveryAttempt,pdfSha256,verifyUploadPdfHash,resolveLegacyOriginalHashes,type UploadRecoveryEvidence} from './uploadRecovery';
@@ -126,7 +126,7 @@ export async function getRecordSummary(id:number,untrustedYearHint?:string,onEmp
  try{
  const vault=await perf.measure('edit-access',()=>cloudVault());
  const list=await perf.measure('edit-inventory',()=>vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,
-  priorityYears:hint?[hint]:[],recordId:id,requireComplete:true,onEmployerDirectory,initialEditRead:initialDisplay}));
+  priorityYears:hint?[hint]:[],recordId:id,requireComplete:true,allowMissingUnrelatedYear:true,onEmployerDirectory,initialEditRead:initialDisplay}));
  completed=true;
  const record=list.find(r=>r.id===id);
  if(!record)return undefined;
@@ -157,7 +157,7 @@ function prepareOriginalRead(vault:Awaited<ReturnType<typeof cloudVault>>,perf:R
   return perf.measure('pdf-original',()=>vault.original(record));
  },async drain(){await pending;}};
 }
- /** On a valid navigation snapshot, the initial full annual scan adds no
+ /** On a valid navigation snapshot or complete live display observation, the initial full annual scan adds no
  * authorization for a read-only Blob. Verify the exact original, then verify
  * every indexed year live before release. A changed candidate uses the strict
  * existing path; no candidate version is ever used for a write. */
@@ -363,7 +363,7 @@ export async function saveRecordsSkippingDuplicates(records:SavedPayrollRecordIn
  // preserve their previous ordering and skipped-only avoids a write lock.
  const lockedInventoryScope=!recoverAcrossMonths&&accepted.length===records.length&&!legacyHashes.size
    ?[...new Set(accepted.map(r=>r.form.targetMonth))].sort():undefined;
- await vault.saveBatch(batch,onProgress,existing,authorized,state,uploadPreflight,lockedInventoryScope);
+ await vault.saveBatch(batch,onProgress,existing,authorized,state,uploadPreflight,lockedInventoryScope,checkEmployers);
  return {saved:batch.length,skipped};
 }
 /** A missing approval is detected before the first business write, under the
@@ -375,7 +375,7 @@ export function needsEditConflictReview(prior:SavedPayrollSummary,next:SavedPayr
  return prior.fileHash!==next.fileHash||payrollPeriodKey(prior.form,prior.employerId)!==payrollPeriodKey(next.form,next.employerId);
 }
 /** Edit an existing cloud record without requiring or uploading its original PDF. */
-export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:ReplacementConflict[]=[],expectedSignature?:string,onProgress?:(stage:string)=>void,expectedDirectory?:string,state?:PayrollWriteState):Promise<void> {
+export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:ReplacementConflict[]=[],expectedSignature?:string,onProgress?:(stage:string)=>void,expectedDirectory?:string,state?:PayrollWriteState,onPrepared?:(plan:EditRecoveryPlan)=>void):Promise<void> {
  assertValidMetadata(record);
  const vault=await cloudVault();
  const allowed=new Map(approvals.map(a=>[a.id,a]));
@@ -390,7 +390,10 @@ export async function updateRecordMetadata(record:SavedPayrollSummary,approvals:
    const conflicting=current.filter(r=>r.id!==record.id&&conflicts(r,record).length);
    if(conflicting.length!==allowed.size||conflicting.some(r=>allowed.get(r.id)?.signature!==recordSignature(r)))
     throw new PayrollEditConflictError();
-  },approvals.map(approval=>({id:approval.id,matches:remote=>recordSignature(remote)===approval.signature})),state);
+  },approvals.map(approval=>({id:approval.id,matches:remote=>recordSignature(remote)===approval.signature})),state,onPrepared);
+}
+export async function recoverRecordMetadata(state:PayrollWriteState,plan:EditRecoveryPlan):Promise<EditRecoveryResult>{
+ return (await cloudVault()).recoverEdit(state,plan);
 }
 /** All selected revisions are checked before the first annual mutation. */
 export async function deleteRecords(targets:readonly {id:number;signature:string}[]) {

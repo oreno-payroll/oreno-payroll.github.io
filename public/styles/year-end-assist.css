@@ -229,3 +229,5 @@
 #yea-bonus-rows{display:grid;gap:10px}
 .yea-bonus-fields select{min-width:0;width:100%}
 .yea-bonus-fields button{padding:8px;align-self:end}
+
+.yea-month__head .yea-auto-reset{margin-left:auto;min-height:24px;padding:2px 4px;font-size:11px;white-space:nowrap}

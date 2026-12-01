@@ -64,6 +64,20 @@ test('dashboard requires a vault unlock before salary data becomes available', a
   await expect(gate.locator('#payroll-cloud-unlock-form')).toBeHidden();
 });
 
+test('home display options survive edit navigation without exposing private data',async({page})=>{
+ await page.goto('/index.html#mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus');
+ await expect(page.locator('#include-bonus')).not.toBeChecked();
+ await expect(page.locator('#include-forecast')).toBeChecked();
+ await expect(page.locator('input[name="statement-kind"][value="bonus"]')).toBeChecked();
+ await page.goto('/edit/index.html#id=1&mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus');
+ const home=page.locator('.edit-home');
+ await expect(home).toHaveAttribute('href','../index.html#mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus');
+ await page.goto(new URL(await home.getAttribute('href'),page.url()).href);
+ await expect(page.locator('#include-bonus')).not.toBeChecked();
+ await expect(page.locator('#include-forecast')).toBeChecked();
+ await expect(page.locator('input[name="statement-kind"][value="bonus"]')).toBeChecked();
+});
+
 test('dark-mode control persists across page reload', async ({ page }) => {
   // Upload is intentionally usable without unlocking a vault; the dashboard
   // correctly places a modal authentication gate over its controls.
@@ -412,6 +426,46 @@ function syntheticOnePagePdf(){
  source+=`trailer\n<< /Size ${objects.length+1} /Root 1 0 R >>\nstartxref\n${cross}\n%%EOF\n`;
  return Buffer.from(source);
 }
+// Hold only the first PDF digest: the later identical PDF hashes first.
+// Real parser, real File objects, real DOM; no OneDrive or user data.
+test('parallel PDF analysis preserves addition-order duplicates, focused rows and removal recovery',async({page})=>{
+ await page.addInitScript(()=>{
+  const original=SubtleCrypto.prototype.digest;
+  let release;const gate=new Promise(resolve=>{release=resolve;});
+  window.__pdfDigestTest={started:0,finished:0,release};
+  SubtleCrypto.prototype.digest=async function(algorithm,bytes){
+   const view=ArrayBuffer.isView(bytes)?new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength):new Uint8Array(bytes);
+   const pdf=view.length>5&&String.fromCharCode(...view.subarray(0,5))==='%PDF-';
+   if(!pdf)return original.call(this,algorithm,bytes);
+   const order=++window.__pdfDigestTest.started;
+   if(order===1)await gate;
+   const result=await original.call(this,algorithm,bytes);window.__pdfDigestTest.finished++;return result;
+  };
+ });
+ await page.goto('/upload/index.html');
+ const pdf=syntheticOnePagePdf(),rows=page.locator('.file-list__item');
+ try{
+  await (await readyUploadInput(page)).setInputFiles(['first.pdf','second.pdf'].map(name=>({name,mimeType:'application/pdf',buffer:pdf})));
+  await expect(rows).toHaveCount(2);
+  await expect.poll(()=>page.evaluate(()=>window.__pdfDigestTest.finished)).toBe(1);
+  await expect(page.locator('#save-all')).toBeDisabled();
+  await expect(rows.nth(1).locator('.file-status')).toHaveText('読み取り中');
+  const button=rows.nth(1).locator('.file-list__select');
+  await button.focus();
+  await button.evaluate(el=>{window.__pdfOriginalRowButton=el;});
+  await page.evaluate(()=>window.__pdfDigestTest.release());
+  await expect(rows.nth(1).locator('.file-status')).toHaveText('同一PDF（保存対象外）');
+  await expect(page.locator('#progress-wrap')).toBeHidden();
+  expect(await button.evaluate(el=>el===window.__pdfOriginalRowButton&&document.activeElement===el)).toBe(true);
+  await expect(rows.nth(0).locator('.file-status')).not.toHaveText('同一PDF（保存対象外）');
+  await rows.nth(0).locator('.file-list__remove').click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.locator('#read-result')).toContainText('文字を取得しました');
+  await expect(rows.first().locator('.file-status')).not.toHaveText('同一PDF（保存対象外）');
+  await expect(page.locator('#save-all')).toBeDisabled(); // not a valid payroll form
+ }finally{await page.evaluate(()=>window.__pdfDigestTest.release());}
+});
+
 test('PDF picker stays disabled until the upload module has initialized',async({page})=>{
  let release;
  const held=new Promise(resolve=>{release=resolve;});
@@ -1549,7 +1603,7 @@ test('employee registration keeps progress and retry inside the native dialog',a
  const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
  const renderPeople=()=>{};const updateYearControls=()=>{},updateDrafts=()=>{},updateUnsavedForecastPreview=()=>{};
  const estimateMonths=$('yea-estimate-months'),bonusList=$('yea-bonus-rows'),bonusAdd=$('yea-bonus-add'),bonusTotal=$('yea-bonus-total'),forecastError=$('yea-forecast-error'),bonusError=$('yea-bonus-error'),commit=$('yea-commit'),forecastState=$('yea-forecast-state');
- let forecastDirty=false,bonusDirty=false,saveRecoveryRequired=false,activeYear=2026;
+ let forecastDirty=false,bonusDirty=false,saveRecoveryRequired=false,activeYear=2026;let forecastConflict=null;const updateAutomaticReset=()=>{};
  const yen=String,yearMonth=(y,m)=>y+'-'+String(m).padStart(2,'0'),uploadIcon=()=>document.createElement('span');
  const selectedMethod=()=> 'manual',money=n=>Number.isSafeInteger(n)&&n>=0&&n<=999999999,monthOf=date=>date.slice(0,7);
  const parseYen=value=>{const v=value.trim();return /^\\d{1,9}$/.test(v)&&money(Number(v))?Number(v):null;};
@@ -1604,17 +1658,25 @@ function yearEndRecoveryFixtureScript(stripTypeScriptTypes){
  const empty=()=>({documents:[],estimates:[],bonusEstimates:[],noPaymentMonths:[],memo:''});
  let data=empty(),selected='fixture',activeYear=2026,people=[],busy=false,savingDocuments=false,saveRecoveryRequired=null,documentSaveError='',recoveryNoticeTarget;
  let fileQueue=[{id:1,file,draft,personId:selected,year:activeYear,hash:'a'.repeat(64),status:'ready',fieldErrors:new Set()}],activeDraft=1,activeSavedId=null,pendingGroupExpanded=false;
- const savedEdits=new Map(),pendingDeletions=new Map();let forecastDirty=false,bonusDirty=false,memoDirty=false;
+ const savedEdits=new Map(),pendingDeletions=new Map();let forecastDirty=false,bonusDirty=false,memoDirty=false,forecastBaseline=null,memoBaseline='',recoveryMode='',restoredForecast=null,forecastConflict=null;
+ const sameForecastContext=(a,b)=>JSON.stringify([a.documents,a.estimates,a.bonusEstimates,a.noPaymentMonths])===JSON.stringify([b.documents,b.estimates,b.bonusEstimates,b.noPaymentMonths]);
+ const monthOf=v=>v.slice(0,7),captureForecastInput=()=>({method:'latest',months:{'2026-11':{value:'111',edited:true,autoReset:false},'2026-12':{value:'100',edited:false,autoReset:false}}});
+ const restoreForecastInput=s=>{restoredForecast=s;forecastDirty=true;},syncForecastAmounts=()=>{},showForecastConflict=latest=>{forecastConflict=latest; $('yea-forecast-conflict').hidden=false;};
  const isChanged=()=>false,validateSavedEdit=()=>null,validateQueueItem=()=>null,requiresAmountApproval=()=>false,documentAmountWarnings=()=>[],renderAmountReview=()=>{};
  const updateYearControls=()=>{},updateForecastSaveState=()=>{},updateDrafts=()=>updateSaveState(),renderYear=()=>updateSaveState();
  const el=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text??'';return e;};
  const say=(m,k)=>appStatus.show(k,m);const showBusy=(m,scope)=>appStatus.show('loading',m+'…',false,{scope});
  let saves=0,recoveries=0,operation=null;
- const repo={saveDocumentsBatch(...args){saves++;return new Promise((resolve,reject)=>{operation={progress:args[5],fail(mode){if(mode!=='prewrite'){args[7].attempted=true;args[7].uncertain=true;args[7].lock='held';}reject(Error('合成保存障害 '+file.name));},succeed(){resolve({data:empty(),yearFiles:{},cleanupPending:0});}};});},recoverDocumentsBatch(){recoveries++;return new Promise((resolve,reject)=>{operation={fail(){reject(Error('合成確認障害'));},succeed(){resolve({data:empty(),yearFiles:{},confirmed:new Map()});}};});}};
+ const repo={saveDocumentsBatch(...args){saves++;return new Promise((resolve,reject)=>{operation={progress:args[5],fail(mode){if(mode!=='prewrite'){args[7].attempted=true;args[7].uncertain=true;args[7].lock='held';}reject(Error('合成保存障害 '+file.name));},succeed(){resolve({data:empty(),yearFiles:{},cleanupPending:0});}};});},recoverDocumentsBatch(){recoveries++;return new Promise((resolve,reject)=>{operation={fail(){reject(Error('合成確認障害'));},succeed(){
+  if(!recoveryMode){resolve({data:empty(),yearFiles:{},confirmed:new Map()});return;}
+  const next={...data,documents:[{...draft,id:'saved',fileHash:fileQueue[0].hash,pdfSize:file.size,revision:1}],estimates:[]};
+  if(recoveryMode==='external')next.estimates=[{month:'2026-11',amount:999}];
+  resolve({data:next,yearFiles:{},confirmed:new Map([[file,'saved']]),forecastBefore:recoveryMode==='own'?data:undefined});
+ }};});}};
  `+section('function resetSaveRecovery(){','const reviewFields=')+section('const reviewFields=','type ReviewField=')+section('function updateSaveState(){','\nfunction ',)+section('function planDocumentRecovery(','function bind()')+`
  saveAll.addEventListener('click',()=>{void saveAllDocuments();});saveRecheck.addEventListener('click',()=>{void recoverDocuments();});
  $('yea-directory').hidden=true;$('yea-content').hidden=false;uploadAccordion.open=true;updateSaveState();
- window.recoveryFixture={get saves(){return saves;},get recoveries(){return recoveries;},get drafts(){return fileQueue.length;},get amount(){return fileQueue[0]?.draft?.taxable;},get ready(){return !!operation;},progress:(done,total)=>operation.progress(done,total),fail:mode=>{const op=operation;operation=null;op.fail(mode);},succeed:()=>{const op=operation;operation=null;op.succeed();},history:()=>notificationHistory().entries};
+ window.recoveryFixture={prepareForecast(mode){recoveryMode=mode;data.estimates=[{month:'2026-12',amount:100}];forecastBaseline=data;forecastDirty=true;},get forecast(){return {rebased:forecastBaseline===data,restored:restoredForecast?.months,conflict:Boolean(forecastConflict)};},get saves(){return saves;},get recoveries(){return recoveries;},get drafts(){return fileQueue.length;},get amount(){return fileQueue[0]?.draft?.taxable;},get ready(){return !!operation;},progress:(done,total)=>operation.progress(done,total),fail:mode=>{const op=operation;operation=null;op.fail(mode);},succeed:()=>{const op=operation;operation=null;op.succeed();},history:()=>notificationHistory().entries};
  `,{mode:'strip'});
 }
 
@@ -1642,6 +1704,23 @@ test('year-end real save and recovery events retain drafts and expose only the n
  expect(await page.evaluate(()=>window.recoveryFixture.history().map(e=>[e.code,e.kind]))).toEqual([['ye-document-save','success'],['ye-document-recovery','success'],['ye-document-recovery','error'],['ye-document-save','error'],['ye-document-save','error']]);
 });
 
+for(const mode of ['own','external'])test(`year-end recovery preserves dirty forecast (${mode})`,async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndRecoveryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ await page.evaluate(mode=>window.recoveryFixture.prepareForecast(mode),mode);
+ await page.locator('#yea-save-all').click();await expect.poll(()=>page.evaluate(()=>window.recoveryFixture.ready)).toBe(true);
+ await page.evaluate(()=>window.recoveryFixture.fail('uncertain'));
+ await page.locator('#yea-save-recheck').click();await expect.poll(()=>page.evaluate(()=>window.recoveryFixture.ready)).toBe(true);
+ await page.evaluate(()=>window.recoveryFixture.succeed());
+ await expect(page.locator('#yea-save-recovery')).toBeHidden();
+ expect(await page.evaluate(()=>window.recoveryFixture.drafts)).toBe(0);
+ const forecast=await page.evaluate(()=>window.recoveryFixture.forecast);
+ expect(forecast.rebased).toBe(mode==='own');expect(forecast.conflict).toBe(mode==='external');
+ expect(forecast.restored['2026-11'].value).toBe('111');
+ if(mode==='own')expect(forecast.restored['2026-12']).toBeUndefined();
+});
+
 // Run the upload button, PDF selection, retry feedback and progress renderer
 // from production source. Parsing and the repository are synthetic boundaries.
 function uploadRetryFixtureScript(stripTypeScriptTypes){
@@ -1660,7 +1739,7 @@ function uploadRetryFixtureScript(stripTypeScriptTypes){
  const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),candidates=()=>entries;
  const unresolvedPdfWarnings=()=>[],unresolvedPdfFields=()=>[];
  const formError=()=>null,validEmployerId=()=>true,hasReviewIssue=()=>false,isReviewed=()=>true,validatePayrollForm=()=>({errors:[],warnings:[]}),personalReviewRows=()=>[],renderReviewConfirmation=()=>{},emptyOptionalAmounts=()=>[],zeroIntroducedWarnings=()=>[];
- const zeroCandidatesFingerprint=items=>JSON.stringify(items.map(e=>e.id));
+ const zeroCandidatesFingerprint=(items,ignoreEmployer=false)=>JSON.stringify(items.map(e=>[e.id,e.form,ignoreEmployer?null:e.employerId??null]));
  let employerRefreshes=0,initialDirectoryReads=0,lockedDirectory=[],employerManageOpened=false;
  const employerStatus=$('employer-status'),setReviewed=()=>{};
  const fakeVault={readEmployerDirectory:async initial=>{if(initial)initialDirectoryReads++;else employerRefreshes++;return lockedDirectory;}};
@@ -1675,7 +1754,7 @@ function uploadRetryFixtureScript(stripTypeScriptTypes){
  const saveRecordsSkippingDuplicates=(records,progress,state,authorized,recover,checkEmployers)=>{checkEmployers(lockedDirectory);writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成保存障害'));},failAfterSave(){state.attempted=true;state.payrollSaved=true;state.lock='released';reject(Error('合成終了処理障害'));},succeed(){resolve({saved:1,skipped:[{fileName:'synthetic-two.pdf',reason:'同一PDF'}]});}};});};
  `+section('const saveStatus =','function makeForm()')+section('function defaultEmployer(','const readResult =')+section("employerLoad.addEventListener('click'",'function refreshEmployerOnReturn()')+section('function resetRetryFeedback()','function removeFile(')+section('function addFiles(','function toHex(')+section('fileInput.addEventListener("change"','let dragDepth')+section('function updateFilePickerState()','uploadRecoveryRecheck.addEventListener(')+section('function yieldSavePaint()','// The visible mode determines')+`
  uploadInitialized=true;render();void refreshEmployerChoices(false);
- window.uploadFixture={get ready(){return !!operation;},get writes(){return writes;},get count(){return entries.length;},get employerRefreshes(){return employerRefreshes;},get initialDirectoryReads(){return initialDirectoryReads;},get selectedEmployer(){return entries[0]?.employerId;},staleEmployer(){entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},progress:(phase,title,percent)=>operation.progress({phase,title,percent,count:''}),fail(){const op=operation;operation=null;op.fail();},failAfterSave(){const op=operation;operation=null;op.failAfterSave();},succeed(){const op=operation;operation=null;op.succeed();}};
+ window.uploadFixture={get ready(){return !!operation;},get writes(){return writes;},get count(){return entries.length;},get employerRefreshes(){return employerRefreshes;},get initialDirectoryReads(){return initialDirectoryReads;},get selectedEmployer(){return entries[0]?.employerId;},firstEmployer(){employerDirectory=undefined;entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},staleEmployer(){entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},batchEmployers(stale){const a='emp_'+'a'.repeat(32),b='emp_'+'b'.repeat(32);employerDirectory=[{id:a,role:'main',current:true},{id:b,role:'side',current:true}];entries[0].employerId=a;entries[0].employerChosen=false;entries[1].form.job='side';entries[1].employerId=b;entries[1].employerChosen=false;lockedDirectory=stale?employerDirectory.slice(0,1):employerDirectory;render();},progress:(phase,title,percent)=>operation.progress({phase,title,percent,count:''}),fail(){const op=operation;operation=null;op.fail();},failAfterSave(){const op=operation;operation=null;op.failAfterSave();},succeed(){const op=operation;operation=null;op.succeed();}};
  })();
  `,{mode:'strip'});
 }
@@ -1695,7 +1774,18 @@ test('actual upload selection and save events clear retry error and preserve ord
  await file.setInputFiles({name:'synthetic-two.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic second')});await expect(status).toHaveAttribute('role','status');await expect(status).toHaveText('2件を保存できます。');await expect(save).toBeEnabled();
  await save.click();await waitOperation();await expect(feedback).toBeVisible();await expect(status).toBeHidden();await page.evaluate(()=>window.uploadFixture.progress(4,'保存結果を確認中',null));await expect(track).not.toHaveAttribute('aria-valuenow');
  await page.evaluate(()=>window.uploadFixture.succeed());await expect(feedback).toHaveClass(/is-complete/);await expect(track).toHaveAttribute('aria-valuenow','100');await expect(page.locator('#save-duplicates')).toBeVisible();await expect(save).toBeDisabled();
- expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.count,window.uploadFixture.employerRefreshes])).toEqual([2,2,1]);
+ expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.count,window.uploadFixture.employerRefreshes])).toEqual([2,2,0]);
+});
+
+test('first upload resolves a previously unchosen default employer in the same save',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/upload/index.html');
+ await page.locator('#file-input').setInputFiles({name:'synthetic-initial-employer.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic')});
+ await page.evaluate(()=>window.uploadFixture.firstEmployer());
+ await page.locator('#save-all').click();await expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);
+ expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.selectedEmployer])).toEqual([1,'emp_'+'a'.repeat(32)]);
+ await page.evaluate(()=>window.uploadFixture.fail());
 });
 
 test('single upload rejects a changed default employer before writing and offers refresh',async({page})=>{
@@ -1714,6 +1804,20 @@ test('single upload rejects a changed default employer before writing and offers
  expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([0,1]);
 });
 
+// A stale choice on the SECOND item must prevent the whole batch from writing.
+for(const stale of [false,true])test('warm batch employer choices are validated together: '+stale,async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/upload/index.html');
+ await page.locator('#file-input').setInputFiles([1,2].map(i=>({name:`synthetic-batch-${i}.pdf`,mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic '+i)})));
+ await expect(page.locator('#save-all')).toBeEnabled();
+ await page.evaluate(stale=>window.uploadFixture.batchEmployers(stale),stale);
+ await page.locator('#save-all').click();
+ if(stale){await expect(page.locator('#save-status')).toContainText('勤務先一覧が更新されました');await expect(page.locator('#employer-load')).toBeVisible();}
+ else{await expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);await page.evaluate(()=>window.uploadFixture.fail());}
+ expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([stale?0:1,0]);
+});
+
 // Real editor event and updateUI; use a synthetic validated form and delay only
 // the repository call. No real auth, record, or OneDrive access.
 function editSaveFixtureScript(stripTypeScriptTypes){
@@ -1728,18 +1832,21 @@ function editSaveFixtureScript(stripTypeScriptTypes){
  const form=$('review-form'),editor=$('editor'),status=$('edit-status'),saveButton=$('edit-save'),zeroCheckbox=$('zero-missing-amounts'),zeroApproval=$('edit-zero-approval'),deleteButton=$('edit-delete'),confirmDiff=$('confirm-diff'),reviewConfirmation=$('edit-review-confirmation'),diagnosticButton=$('record-diagnostic-open'),currentReview=$('edit-current-review'),recheckButton=$('edit-recheck'),originalLink=$('original-pdf'),downloadLink=$('download-pdf'),employerInput=$('employer-id'),employerRefresh=$('employer-refresh'),employerManage=$('employer-manage');
  const appStatus=createAppStatus(undefined,'edit');activateNotificationHistory(()=>true);
  const gross=form.querySelector('[name=gross]');gross.value='100';
- const record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
- let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',saveNeedsReload=false,employerDirectory=[];
+ let record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
+ let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',saveNeedsReload=false,employerDirectory=[],editRecovery=null,reviewApproval=null;
  const editAuthorized=()=>true,canUseRecord=()=>true,captureOperationAuthorization=()=>()=>true,authEpoch=()=>1;
  let reviewPending=false;
  const getValues=()=>({...record.form,gross:gross.value}),effectiveValues=getValues,zeroInputTargets=()=>[],validatePayrollForm=()=>({errors:Number(gross.value)<0?['総支給額に正しい金額を入力してください。']:[],warnings:reviewPending?['合成検算警告']:[]}),validEmployerId=()=>true,employerAssignmentAllowed=()=>true,hasUnsavedChanges=()=>gross.value!==record.form.gross,hasApproval=()=>!reviewPending,renderReviewConfirmation=()=>{},personalReviewRows=()=>[],applicablePayrollForm=v=>v;
  const beginPerfOperation=()=>({mark(){},finish(){}}),storedPdfName=(...args)=>args[3],reconcilePayrollZeroResolution=()=>undefined,editedReviewRecord=()=>({}),needsEditConflictReview=()=>false,recordSignature=()=>'',employerDirectorySignature=()=>'',authorizationFailure=()=>false;
  class PayrollEditConflictError extends Error{};class PayrollPartialSuccessError extends Error{};
  let operation=null,writes=0;
- const updateRecordMetadata=(record,conflicts,signature,progress,directory,state)=>{writes++;return new Promise((resolve,reject)=>{operation={progress,fail(uncertain){if(uncertain){state.attempted=true;state.uncertain=true;state.lock='held';}reject(Error('合成編集障害'));}};});};
+ let recoveryStatus='unknown';
+ const refreshEmployerSelect=()=>{},homeHref='/index.html',rememberNavigationNotice=()=>{},discardUnauthorizedRecord=()=>{throw Error('unexpected auth loss');};
+ const recoverRecordMetadata=async(state,plan)=>{if(recoveryStatus==='unknown')return {status:'unknown',directory:[]};state.lock='released';state.uncertain=false;return {status:recoveryStatus,record:recoveryStatus==='saved'?plan.expected:plan.previous,directory:[]};};
+ const updateRecordMetadata=(updated,conflicts,signature,progress,directory,state,onPrepared)=>{writes++;onPrepared({previous:record,expected:updated});return new Promise((resolve,reject)=>{operation={progress,fail(uncertain){if(uncertain){state.attempted=true;state.uncertain=true;state.lock='held';}reject(Error('合成編集障害'));}};});};
  `+section('function clearRetryableSaveFailure():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
  editor.hidden=false;form.addEventListener('input',()=>{clearRetryableSaveFailure();updateUI();});updateUI();
- window.editFixture={reviewPending(v){reviewPending=v;updateUI();},get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
+ window.editFixture={recoveryStatus(v){recoveryStatus=v;},reviewPending(v){reviewPending=v;updateUI();},get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
  `,{mode:'strip'});
 }
 
@@ -1755,8 +1862,12 @@ test('actual editor save updates one notification then keeps failure beside the 
  await expect(status).toContainText('再試行');
  await gross.fill('-1000');await expect(status).toHaveText('入力内容を確認してください。');await expect(page.locator('#edit-current-review')).toHaveText('総支給額に正しい金額を入力してください。');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeDisabled();
  await gross.fill('300');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);
- await page.evaluate(()=>window.editFixture.fail(true));await expect(status).toContainText('再読込');await expect(save).toBeDisabled();await gross.fill('400');await expect(status).toContainText('再読込');await expect(save).toBeDisabled();
+ await page.evaluate(()=>window.editFixture.fail(true));await expect(status).toContainText('保存結果を確認');await expect(save).toBeDisabled();await gross.fill('400');await expect(status).toContainText('保存結果を確認');await expect(save).toBeDisabled();
+ const recheck=page.locator('#edit-recheck');await expect(recheck).toBeVisible();await expect(page.locator('#edit-delete')).toBeDisabled();
+ await recheck.click();await expect(status).toContainText('保存結果を確認できませんでした');await expect(save).toBeDisabled();
+ await page.evaluate(()=>window.editFixture.recoveryStatus('retry'));await recheck.click();await expect(gross).toHaveValue('400');await expect(save).toBeEnabled();
  expect(await page.evaluate(()=>window.editFixture.writes)).toBe(2);
+ await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);await page.evaluate(()=>window.editFixture.fail(true));await page.evaluate(()=>window.editFixture.recoveryStatus('saved'));await recheck.click();await expect(page).toHaveURL(/^http:\/\/[^/]+\/index\.html$/);
 });
 
 // Cross-page geometry: original page markup/CSS + real common controller.
@@ -1797,7 +1908,7 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  const section=(s,a,b)=>{const start=s.indexOf(a),end=s.indexOf(b,start+1);if(start<0||end<=start)throw Error('year-end fixture boundary changed: '+a);return s.slice(start,end);};
  const read=p=>readFileSync(new URL('../src/'+p,import.meta.url),'utf8');
  const shared=['ui/notificationHistory.ts','ui/appStatus.ts','yearEnd/model.ts'].map(p=>read(p).replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
- const conflictClass=section(read('yearEnd/repository.ts'),'export class YearMemoConflictError','const MAX_INDEX=').replace(/^export /m,'');
+ const conflictClass=section(read('yearEnd/repository.ts'),'export class YearMemoConflictError','const MAX_INDEX=').replace(/^export /gm,'');
  const ui=(a,b)=>section(source,a,b);
  const fixture=stripTypeScriptTypes(shared+'\n'+conflictClass+`
  const $=id=>document.getElementById(id);
@@ -1811,17 +1922,17 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  const pendingDeletions=new Map(),selectedMethod=()=>methodChoices.querySelector('input:checked').value,displayDate=v=>v;
  const captureOperationAuthorization=()=>()=>true,updateDrafts=()=>{},updateDirectoryControls=()=>{};
  const appStatus=createAppStatus($('yea-status'),'yearEnd');activateNotificationHistory(()=>true);
- const repo={async saveYearMemo(id,year,memo,expected){if(remote.memo!==memo){if(remote.memo!==expected)throw new YearMemoConflictError(remote.memo);remote={...remote,memo};writes++;}return structuredClone(remote);},
+ const repo={async year(){return structuredClone(remote);},async saveYearMemo(id,year,memo,expected){if(remote.memo!==memo){if(remote.memo!==expected)throw new YearMemoConflictError(remote.memo);remote={...remote,memo};writes++;}return structuredClone(remote);},
  async replaceIncomeForecasts(id,year,method,months,overrides,estimates,noPay,refs,bonuses,bonusDraft,salaryUpdate){
-  if(JSON.stringify([estimates,noPay,bonuses])!==JSON.stringify([remote.estimates,remote.noPaymentMonths,remote.bonusEstimates]))throw Error('別の画面で見込みが変更されました。再読み込みしてから保存してください。');
+  if(JSON.stringify([estimates,noPay,bonuses])!==JSON.stringify([remote.estimates,remote.noPaymentMonths,remote.bonusEstimates]))throw new YearForecastConflictError(structuredClone(remote));
   const byMonth=new Map(remote.bonusEstimates.map(e=>[e.month,e]));for(const change of bonusDraft??[]){if(change.remove)byMonth.delete(change.month);else byMonth.set(change.month,row(change.month,change.amount));}
-  if(salaryUpdate)throw Error('fixture must not change salary in bonus-only test');remote={...remote,bonusEstimates:[...byMonth.values()]};writes++;return structuredClone(remote);
+  remote={...remote,...(salaryUpdate?{estimates:months.map(m=>row(m,overrides[m]))}:{}),bonusEstimates:[...byMonth.values()]};writes++;return structuredClone(remote);
  }};
  `+ui("let memoKey=''",'const totalDetails=')+`
  const totalDetails=$('yea-taxable-breakdown'),zipDownload=$('yea-download-pdfs');
  `+ui('function showBusy(','function el<')+ui('function el<','function clearDrafts()')+ui('function updateYearControls()','const reviewForm=')+ui('async function action(','/** One decision for all draft categories')+ui('function renderYear()','function openBlobPdf(')+ui(" memoInput.addEventListener('input'"," window.addEventListener('beforeunload'")+`
- commit.addEventListener('click',saveForecast);`+ui(" bonusAdd.addEventListener('click'",'\n\n}\nbind();')+`directory.hidden=true;yearContent.hidden=false;$('yea-forecast-accordion').open=true;renderYear();updateYearControls();
- window.conflictFixture={reload(){forecastDirty=false;bonusDirty=false;data=structuredClone(remote);renderYear();},changeForecast(){remote={...remote,estimates:[row('2026-11',280000),row('2026-12',250000)]};},changeMemo(value){remote={...remote,memo:value};},get remote(){return remote;},get writes(){return writes;}};
+ commit.addEventListener('click',saveForecast);$('yea-forecast-review').addEventListener('click',reviewForecastConflict);`+ui(" bonusAdd.addEventListener('click'",'\n\n}\nbind();')+`directory.hidden=true;yearContent.hidden=false;$('yea-forecast-accordion').open=true;renderYear();updateYearControls();
+ window.conflictFixture={reload(){forecastDirty=false;bonusDirty=false;data=structuredClone(remote);renderYear();},changeForecast(amount=280000){remote={...remote,estimates:[row('2026-11',amount),row('2026-12',250000)]};},changeMemo(value){remote={...remote,memo:value};},get remote(){return remote;},get writes(){return writes;}};
  `,{mode:'strip'});
  await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:fixture}));
  await page.goto('/year-end-assist/index.html');
@@ -1831,11 +1942,17 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  await expect(nov).toHaveValue('250000');await expect(dec).toHaveValue('260000');
  await page.locator('#yea-commit').click();await expect(toast).toContainText('別の画面で見込みが変更');await expect(dec).toHaveValue('260000');
  expect(await page.evaluate(()=>window.conflictFixture.remote.estimates.map(e=>e.amount))).toEqual([280000,250000]);expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(1);
+ const forecastPanel=page.locator('#yea-forecast-conflict'),forecastReview=page.locator('#yea-forecast-review');
+ await expect(forecastPanel).toBeVisible();await expect(page.locator('#yea-forecast-latest')).toHaveValue(/280,000円/);await expect(page.locator('#yea-commit')).toBeDisabled();
+ await page.evaluate(()=>window.conflictFixture.changeForecast(290000));await forecastReview.click();await expect(forecastPanel).toBeVisible();await expect(page.locator('#yea-forecast-latest')).toHaveValue(/290,000円/);
+ await forecastReview.click();await expect(forecastPanel).toBeHidden();await expect(nov).toHaveValue('290000');await expect(dec).toHaveValue('260000');
+ await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(2);expect(await page.evaluate(()=>window.conflictFixture.remote.estimates.map(e=>e.amount))).toEqual([290000,260000]);
+
  await page.evaluate(()=>window.conflictFixture.changeMemo('second device <b>literal</b>'));await memo.fill('unsaved synthetic draft');await save.click();
  await expect(panel).toBeVisible();await expect(latest).toHaveValue('second device <b>literal</b>');await expect(latest).toHaveAttribute('readonly','');await expect(memo).toHaveValue('unsaved synthetic draft');await expect(save).toBeDisabled();await expect(review).toBeEnabled();
- await review.scrollIntoViewIfNeeded();await expect(review).toBeInViewport();await review.click();await expect(panel).toBeHidden();await expect(memo).toHaveValue('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(1);
+ await review.scrollIntoViewIfNeeded();await expect(review).toBeInViewport();await review.click();await expect(panel).toBeHidden();await expect(memo).toHaveValue('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(2);
  await page.evaluate(()=>window.conflictFixture.changeMemo('third device synthetic memo'));await save.click();await expect(panel).toBeVisible();await expect(latest).toHaveValue('third device synthetic memo');
- await review.click();await save.click();await expect(panel).toBeHidden();await expect(latest).toHaveValue('');await expect(save).toBeDisabled();expect(await page.evaluate(()=>window.conflictFixture.remote.memo)).toBe('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(2);
+ await review.click();await save.click();await expect(panel).toBeHidden();await expect(latest).toHaveValue('');await expect(save).toBeDisabled();expect(await page.evaluate(()=>window.conflictFixture.remote.memo)).toBe('unsaved synthetic draft');expect(await page.evaluate(()=>window.conflictFixture.writes)).toBe(3);
  await page.evaluate(()=>window.conflictFixture.reload());
  const rows=page.locator('#yea-bonus-rows [data-bonus-row]'),total=page.locator('#yea-bonus-total');
  await expect(rows).toHaveCount(1);await expect(rows.first().locator('input')).toHaveValue('100000');
@@ -1843,9 +1960,9 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  await rows.last().locator('input').fill('80000');await rows.last().locator('select').selectOption('2026-07');await expect(rows.last().locator('input')).toHaveValue('80000');
  await expect(total).toHaveText('180,000円');await rows.last().locator('select').selectOption('2026-12');await expect(page.locator('#yea-commit')).toBeDisabled();
  await rows.last().locator('select').selectOption('2026-07');await rows.first().locator('select').selectOption('2026-11');await expect(rows.first().locator('input')).toHaveValue('100000');
- await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(3);
+ await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(4);
  expect(await page.evaluate(()=>window.conflictFixture.remote.bonusEstimates.map(e=>[e.month,e.amount]).sort())).toEqual([['2026-07',80000],['2026-11',100000]]);
- await rows.last().getByRole('button',{name:'賞与見込みを削除'}).click();await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(4);await expect(rows).toHaveCount(1);
+ await rows.last().getByRole('button',{name:'賞与見込みを削除'}).click();await page.locator('#yea-commit').click();await expect.poll(()=>page.evaluate(()=>window.conflictFixture.writes)).toBe(5);await expect(rows).toHaveCount(1);
  await expect(total).toHaveText('80,000円');
 });
 
@@ -2060,10 +2177,10 @@ function rememberedDashboardFixtureScript(stripTypeScriptTypes){
  const beginPerfOperation=()=>({measure:async(_,fn)=>fn(),finish(){}});
  let fixtureKey,salt,files,reads=[];
  let stage='fixture-initialized';
- const graph={async read(parts,name){stage='graph-read:'+name;reads.push(name);const f=files[name];return f?{...f,etag:name==='index.enc'?(sessionStorage.getItem('fixture-root-version')??f.etag):f.etag}:null;},async write(){throw Error('writes prohibited');}};
+ const graph={async read(parts,name){stage='graph-read:'+name;reads.push(name);const f=files[name];return f?{...f,etag:name==='index.enc'?(sessionStorage.getItem('fixture-root-version')??f.etag):f.etag}:null;},async metadata(parts,name){return this.read(parts,name);},async write(){throw Error('writes prohibited');}};
  const payrollGraph=()=>graph,cloudVault=async()=>vault??await resumeOrPrompt();
  `+auth.slice(start,end)+'\n'+store.slice(a,b).replace(/\bexport\s+/g,'')+`
- window.homeReloadFixture={ready:false,reads,get stage(){return stage;},async refresh(){reads.length=0;await loadRecordSummaries({forceFresh:true});return {cached:vault.isShowingSnapshot(),reads:[...reads]};}};
+ window.homeReloadFixture={ready:false,reads,get stage(){return stage;},async refresh(){reads.length=0;const prior=sessionStorage.getItem('payroll-navigation-snapshot-v1'),deadline=vault.navigationDeadline();await loadRecordSummaries({forceFresh:true});return {cached:vault.isShowingSnapshot(),reads:[...reads],sameCipher:prior===sessionStorage.getItem('payroll-navigation-snapshot-v1'),sameDeadline:deadline===vault.navigationDeadline()};}};
  void(async()=>{
   let seed=JSON.parse(sessionStorage.getItem('fixture-encrypted-remote')??'null');
   salt=seed?.salt??createSalt();stage='derive-fixture-key';fixtureKey=await deriveKey('synthetic-dashboard-fixture',salt);
@@ -2089,15 +2206,17 @@ test('remembered browser key reload verifies root then reuses the matching encry
  const result=()=>page.evaluate(()=>({cached:window.homeReloadFixture.cached,reads:window.homeReloadFixture.reads}));
  await page.goto('/index.html');await ready('initial');expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
  await page.reload();await ready('matching-root-reload');expect(await result()).toEqual({cached:true,reads:['index.enc']});
- expect(await page.evaluate(()=>window.homeReloadFixture.refresh())).toEqual({cached:false,reads:['index.enc','2026.enc']});
+ expect(await page.evaluate(()=>window.homeReloadFixture.refresh())).toEqual({cached:false,reads:['index.enc','2026.enc'],sameCipher:true,sameDeadline:true});
+ const beforeChanged=await page.evaluate(()=>sessionStorage.getItem('payroll-navigation-snapshot-v1'));
  await page.evaluate(()=>sessionStorage.setItem('fixture-root-version','fixture-v2'));
  await page.reload();await ready('changed-root-reload');expect(await result()).toEqual({cached:false,reads:['index.enc','2026.enc']});
+ expect(await page.evaluate(()=>sessionStorage.getItem('payroll-navigation-snapshot-v1'))).not.toBe(beforeChanged);
 });
 
 // Phase 4: real vault/store/viewer code, authenticated synthetic ciphertext,
 // and controlled Graph boundaries. No PDF becomes visible until both live
 // inventories and the original's SHA-256 verification are complete.
-function phase4PdfFixtureScript(stripTypeScriptTypes,warm=false){
+function phase4PdfFixtureScript(stripTypeScriptTypes,warm=false,live=false){
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const clean=s=>s.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,'');
  const store=read('src/storage/payrollStore.ts');
@@ -2106,7 +2225,7 @@ function phase4PdfFixtureScript(stripTypeScriptTypes,warm=false){
  const MAX_RECORDS=2000,MAX_TOTAL_PDF_BYTES=1000000000,validEmployerId=()=>true,fiscalYearOfTargetMonth=v=>Number(v.slice(0,4));
  const validateEmployerDirectory=rows=>structuredClone(rows),beginPerfOperation=()=>({measure:async(_,fn)=>fn(),finish(){}});
  const files=new Map(),trace=[];let serial=0,active=false,firstRelease,afterRelease,proofRelease,failAfter=false,failProof=false,lists=0,fixtureVault;
- const warm=${warm};
+ const warm=${warm},live=${live};
  const beforeGate=new Promise(r=>{firstRelease=r;}),afterGate=new Promise(r=>{afterRelease=r;}),proofGate=new Promise(r=>{proofRelease=r;});
  const get=(parts,name)=>files.get([...parts,name].join('/'))??null;
  const graph={async read(parts,name){if(active&&parts.includes('originals'))trace.push('original');return get(parts,name);},async metadata(parts,name){return get(parts,name);},
@@ -2126,8 +2245,8 @@ function phase4PdfFixtureScript(stripTypeScriptTypes,warm=false){
  put(['payroll'],'index.enc',await encryptJson('index',root,key,salt));
  for(const year of root.years)put(['payroll','statements'],year+'.enc',await encryptJson('year',{format:'payroll-annual-v1',records:year==='2026'?[record]:[],deleted:[]},key,salt));
  put(['payroll','originals','2026','05'],record.originalId+'.enc',await encryptBytes('original',bytes,key));
- fixtureVault=new PayrollVault(graph);if(warm)fixtureVault.setNavigationScope('synthetic:phase5');await fixtureVault.unlockWithKey(key,salt);await fixtureVault.refresh({forceFresh:true});
- if(warm){fixtureVault=new PayrollVault(graph);fixtureVault.setNavigationScope('synthetic:phase5');if(!await fixtureVault.resumeFromSnapshot(key,salt))throw Error('synthetic cache missing');}
+ fixtureVault=new PayrollVault(graph);if(warm)fixtureVault.setNavigationScope('synthetic:phase5');await fixtureVault.unlockWithKey(key,salt);await fixtureVault.refresh({forceFresh:true,dashboardStartup:live});
+ if(warm&&!live){fixtureVault=new PayrollVault(graph);fixtureVault.setNavigationScope('synthetic:phase5');if(!await fixtureVault.resumeFromSnapshot(key,salt))throw Error('synthetic cache missing');}
  active=true;window.phase4Pdf.ready=true;
  `+clean(read('src/view.ts'))+`
  })().catch(error=>{window.phase4Pdf.error=String(error);});})();`,{mode:'transform'});
@@ -2145,9 +2264,9 @@ for(const fail of [false,true])test('parallel PDF retrieval keeps viewer closed 
  else await expect(reader).toHaveAttribute('src',/^blob:/);
 });
 
-for(const failure of ['none','inventory','original'])test('warm PDF starts from authenticated snapshot and gates display on both final checks: '+failure,async({page})=>{
+for(const live of [false,true])for(const failure of ['none','inventory','original'])test((live?'live home':'warm PDF')+' starts from authenticated display and gates PDF on both final checks: '+failure,async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/view.js*',route=>route.fulfill({contentType:'application/javascript',body:phase4PdfFixtureScript(stripTypeScriptTypes,true)}));
+ await page.route('**/view.js*',route=>route.fulfill({contentType:'application/javascript',body:phase4PdfFixtureScript(stripTypeScriptTypes,true,live)}));
  await page.goto('/view/index.html#id=42');
  await expect.poll(()=>page.evaluate(()=>window.phase4Pdf?.error??window.phase4Pdf?.trace)).toEqual(['original','root','original-proof','display']);
  const reader=page.locator('#pdf-reader');await expect(reader).toBeHidden();await expect(reader).not.toHaveAttribute('src',/^blob:/);
@@ -2228,7 +2347,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
   const fileHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
   const record={id:42,revision:1,savedAt:'2026-06-01',fileName:'synthetic.pdf',form:{targetMonth:'2026-05',paymentDate:'2026-06-01',job:'main',kind:'salary',gross:'120',net:'100'},originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:'2026-05',pdfSize:bytes.length,pdfType:'application/pdf',fileHash,pages:1,warningsAcknowledged:true};
   const root={format:mode==='legacy-index'?'payroll-index-v1':'payroll-index-v2',years:['2024','2025','2026'],...(mode==='empty-legacy-field'?{incomeYears:[]}:mode==='legacy-index'?{incomeYears:['2026']}: {})};
-  const hintMode=mode.startsWith('hint-'),reuse=mode.startsWith('reuse'),fresh=mode==='new-upload',upload=reuse||fresh||hintMode;
+  const hintMode=mode.startsWith('hint-'),reuse=mode.startsWith('reuse'),batch=mode.startsWith('batch-upload'),fresh=mode==='new-upload'||batch,upload=reuse||fresh||hintMode;
   const annual=records=>({format:'payroll-annual-v1',records,deleted:[]});
   const get=(parts,name)=>files.get([...parts,name].join('/'))??null;
   const put=(parts,name,text)=>{const id=[...parts,name].join('/');files.set(id,{id,etag:String(++seq),size:new TextEncoder().encode(text).length,text});};
@@ -2269,7 +2388,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
    async metadata(parts,name){if(active)trace.push('meta:'+parts.at(-1)+':'+name);const f=get(parts,name);if(active&&parts.includes('originals')){originalProbed=true;}return f;},
    async readIfChanged(parts,name,_limit,proof){if(active&&parts.includes('statements'))trace.push('target-probe');if(active&&name==='index.enc')trace.push('root');const f=get(parts,name);return !f?null:f.id===proof.id&&f.etag===proof.etag&&f.size===proof.size?undefined:f;},
    async listFolder(parts){if(active)trace.push('list:'+parts.at(-1));if(active&&mode==='reuse-race'&&parts.at(-1)==='05'&&trace.filter(x=>x==='list:05').length===2)put(originalPath,originalName,await encryptBytes('original',bytes,key));if(active&&!rootRaced&&parts.at(-1)==='statements'&&(mode==='edit-final-root-race'&&annualWritten)){rootRaced=true;put(['payroll'],'index.enc',await encryptJson('index',root,key,salt));}
-    if(active&&annualWritten&&!rootRaced&&parts.at(-1)==='statements'&&mode==='edit-foreign-race'){rootRaced=true;put(['payroll','statements'],'2025.enc',await encryptJson('year',annual([{...record,form:{...record.form,targetMonth:'2025-05'}}]),key,salt));}
+    if(active&&annualWritten&&!rootRaced&&parts.at(-1)==='statements'&&(mode==='edit-foreign-race'||mode==='batch-upload-race')){rootRaced=true;put(['payroll','statements'],'2025.enc',await encryptJson('year',annual([{...record,form:{...record.form,targetMonth:'2025-05'}}]),key,salt));}
     const prefix=parts.join('/')+'/';return [...files].filter(([p])=>p.startsWith(prefix)&&!p.slice(prefix.length).includes('/')).map(([p,f])=>({...f,name:p.slice(prefix.length),folder:false}));},
    async write(parts,name,text,prior){const f=get(parts,name);if((f?.etag??null)!==(prior?.etag??null))throw Error('synthetic conditional conflict');writes.push(parts.at(-1));invalidateNavigationSnapshot();put(parts,name,text);if(parts.includes('statements')){annualWritten=true;if(receiptMode!=='missing'){const saved=get(parts,name);if(mode==='edit-generation-race')put(['payroll'],'index.enc',await encryptJson('index',{...root,generation:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'},key,salt));if(mode==='delete-index-removed-race')put(['payroll'],'index.enc',await encryptJson('index',{...root,years:['2024','2025']},key,salt));return {id:saved.id,etag:receiptMode==='invalid'?prior?.etag:saved.etag,size:saved.size,name};}}}
   };
@@ -2280,7 +2399,14 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
    if(mode==='direct-inspect'||mode==='empty-legacy-field'){await fixtureVault.confirmAuthoritativeWrite(records=>{if(records.length!==1)throw Error('unexpected authoritative source');});}
    else if(upload){const {originalId,originalMonth,...summary}=record,input={...summary,pdf};
     const state={attempted:false,uncertain:false,completed:false,lock:'none'};
-    if(hintMode){
+    if(batch){
+     const secondBytes=new TextEncoder().encode('%PDF-1.7 synthetic second original');
+     const secondPdf=new Blob([secondBytes],{type:'application/pdf'}),secondHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',secondBytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
+     const second={...input,id:43,pdf:secondPdf,fileHash:secondHash,form:{...input.form,targetMonth:'2026-06',paymentDate:'2026-07-01'}};
+     const inputs=[input,second],months=['2026-05','2026-06'];
+     for(const item of inputs)await verifyUploadPdfHash(item.pdf,item.fileHash);
+     await fixtureVault.saveBatch(inputs,undefined,[],()=>true,state,async(_baseline,inventory)=>({inventory,matches:[],scope:months}),months);
+    }else if(hintMode){
      await verifyUploadPdfHash(pdf,fileHash);
      await fixtureVault.saveBatch([input],undefined,[],()=>true,state,async(baseline,inventory)=>{
       let evidence;
@@ -2311,6 +2437,17 @@ for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit'
  expect(r.writes.filter(x=>x==='05')).toHaveLength(mode==='new-upload'?1:0);
  if(mode==='delete'){expect(r.result).toEqual([]);expect(r.originalExists).toBe(true);expect(r.diagnostics).toEqual([true]);expect(r.deletedView).toEqual({records:[],directory:[],current:true,invalidated:true});}
  else{expect(r.result).toHaveLength(1);expect(r.result[0].id).toBe(42);if(mode==='edit')expect(r.result[0].form.gross).toBe('130');if(mode==='reuse')expect(r.originalProbed).toBe(false);if(mode==='reuse-unknown')expect(r.originalProbed).toBe(true);}
+});
+
+for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record batch uses final annual evidence: '+mode,async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:phase7MutationFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
+ const r=await page.evaluate(mode=>window.phase7Mutation(mode==='race'?'batch-upload-race':'batch-upload',mode==='race'?'valid':mode),mode);
+ if(mode==='race'){expect(r.error).not.toBeNull();expect(r.resumed).toBe(false);return;}
+ expect(r.error).toBeNull();expect(r.result.map(x=>x.id)).toEqual([42,43]);expect(r.snapshotRows).toEqual(r.result);
+ expect(r.trace).not.toContain('target-probe');expect(r.annualReadback).toBe(mode!=='valid');
+ expect(r.writes.filter(x=>x==='statements')).toHaveLength(1);expect(r.writes.filter(x=>x==='05'||x==='06')).toHaveLength(2);
 });
 
 // Phase 8C: browser real-AES-GCM mutation with the actual ordinary preflight.
@@ -2423,7 +2560,7 @@ test('settings original management switches scope and requires explicit per-PDF 
 });
 
 // Exercise the actual radio handler and production forecast functions on the original DOM.
-function forecastMethodFixtureScript(stripTypeScriptTypes){
+function forecastMethodFixtureScript(stripTypeScriptTypes,zeroSource=false){
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const src=read('src/year-end-assist.ts');
  const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('forecast fixture boundary: '+a);return src.slice(i,j);};
@@ -2433,8 +2570,8 @@ function forecastMethodFixtureScript(stripTypeScriptTypes){
  const selectedMethod=()=>methodChoices.querySelector('input:checked').value;
  const activeYear=2026,personId=randomPersonId(),stamp='2026-11-01T00:00:00Z';
  const salary=(month,taxable)=>({id:randomDocumentId(),personId,kind:'salary',paymentDate:'2026-'+month+'-25',targetMonth:'2026-'+month,taxable,gross:taxable,transportation:0,nonTaxable:0,healthInsurance:0,pension:0,employmentInsurance:0,incomeTax:0,residentTax:0,fileName:'synthetic.pdf',pdfSize:100,fileHash:crypto.randomUUID().replaceAll('-','').padEnd(64,'0'),confirmedAt:stamp,updatedAt:stamp,source:'pdf-reviewed',revision:1});
- const documents=[salary('09',60000),salary('10',80000),salary('11',100000)];
- const data={...emptyYear(personId,activeYear),documents,noPaymentMonths:['2026-02'],estimates:[{month:'2026-12',amount:100000,method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-03',amount:12345,method:'manual',references:[],updatedAt:stamp},{month:'2026-04',amount:43210,method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-05',amount:100000,method:'latest',references:[documents[2].id],updatedAt:stamp}]};
+ const documents=[salary('09',60000),salary('10',80000),salary('11',${zeroSource?0:100000})];
+ const data={...emptyYear(personId,activeYear),documents,noPaymentMonths:['2026-02'],estimates:[{month:'2026-12',amount:${zeroSource?0:100000},method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-03',amount:12345,method:'manual',references:[],updatedAt:stamp},{month:'2026-04',amount:43210,method:'latest',references:[documents[2].id],updatedAt:stamp},{month:'2026-05',amount:100000,method:'latest',references:[documents[2].id],updatedAt:stamp}]};
  const el=(tag,klass='',label='')=>{const node=document.createElement(tag);node.className=klass;node.textContent=label;return node;};
  const yen=String,updateForecastSaveState=()=>{},setLocalError=()=>{},markForecastDirty=()=>{};
  `+section('function syncForecastAmounts(','function saveForecast(')+section(" methodChoices.addEventListener('change'"," commit.addEventListener('click',saveForecast)")+`
@@ -2454,6 +2591,25 @@ test('year-end method switch recalculates auto estimates and preserves manual an
  expect(await page.evaluate(()=>window.forecastMethodFixture.selection().manualMonths)).toEqual(['2026-01','2026-02','2026-03','2026-04','2026-05']);
  expect(await page.evaluate(()=>window.forecastMethodFixture.selection().retainedMonths)).toEqual(['2026-03','2026-04','2026-05']);
  await page.locator('#yea-method label').filter({has:page.locator('input[value="latest"]')}).click();await expect(month('12')).toHaveValue('100000');
+ await month('12').fill('0');const reset=page.getByRole('button',{name:'12月の給与見込みを自動に戻す'});await expect(reset).toBeVisible();
+ await reset.click();await expect(month('12')).toHaveValue('100000');await expect(reset).toBeHidden();
+ expect(await page.evaluate(()=>window.forecastMethodFixture.selection().manualMonths)).not.toContain('2026-12');
+ await page.locator('#yea-method label').filter({has:page.locator('input[value="average3"]')}).click();await expect(month('12')).toHaveValue('80000');await expect(month('02')).toHaveValue('0');await expect(month('03')).toHaveValue('12345');
+ await expect(page.locator('[data-auto-reset][aria-label="3月の給与見込みを自動に戻す"]')).toBeHidden();
+});
+
+test('year-end saved automatic zero remains automatic, explicit zero stays manual',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.clock.setFixedTime(new Date('2026-11-15T12:00:00+09:00'));
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:forecastMethodFixtureScript(stripTypeScriptTypes,true)}));
+ await page.goto('/year-end-assist/index.html');
+ const month=page.locator('input[data-override="2026-12"]'),reset=page.getByRole('button',{name:'12月の給与見込みを自動に戻す'});
+ await expect(month).toHaveValue('0');await expect(reset).toBeHidden();
+ expect(await page.evaluate(()=>window.forecastMethodFixture.selection().manualMonths)).not.toContain('2026-12');
+ await page.locator('#yea-method label').filter({has:page.locator('input[value="average3"]')}).click();
+ await expect(month).toHaveValue('46667');await month.fill('0');await expect(reset).toBeVisible();
+ expect(await page.evaluate(()=>window.forecastMethodFixture.selection().manualMonths)).toContain('2026-12');
+ await reset.click();await expect(month).toHaveValue('46667');await expect(reset).toBeHidden();
 });
 
 // Real export handlers and their button-state assignments; only storage/ZIP are delayed doubles.
@@ -2567,10 +2723,10 @@ function yearEndQueueYearFixtureScript(stripTypeScriptTypes){
  const model=readFileSync(new URL('../src/yearEnd/model.ts',import.meta.url),'utf8').replace(/^export /gm,'');
  const part=(a,b)=>{const i=source.indexOf(a),j=source.indexOf(b,i+1);if(i<0||j<=i)throw Error('year queue fixture boundary: '+a);return source.slice(i,j);};
  return stripTypeScriptTypes(model+`
- const $=id=>document.getElementById(id),uiPdf=$('yea-pdfs'),yearSelect=$('yea-calendar-year'),uploadAccordion=$('yea-upload-accordion'),saveResult=$('yea-save-result'),progress=$('yea-upload-progress');
+ const $=id=>document.getElementById(id),uiPdf=$('yea-pdfs'),yearSelect=$('yea-calendar-year'),uploadAccordion=$('yea-upload-accordion'),saveResult=$('yea-save-result'),progress=$('yea-upload-progress'),yearError=$('yea-year-error'),yearRetry=$('yea-year-retry');
  let activeYear=2026,selected=randomPersonId(),data=emptyYear(selected,2026),busy=false,fileQueue=[],draftSerial=0,activeDraft=null,activeSavedId=null,documentSaveError='',saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,memoDirty=false,loadOtherYearNames,otherYearNames=[];
  const savedEdits=new Map(),pendingDeletions=new Map(),captureOperationAuthorization=()=>()=>true,captureDetailConsent=()=>()=>true;
- let parses=0,approvals=0,loads=0,failLoad=false,release,firstFile=null,firstDraft=null;
+ let parses=0,approvals=0,loads=0,failLoad=false,release,firstFile=null,firstDraft=null,nameRelease,nameReject,nameCalls=0;
  const validYearFixture=validYear,person=()=>({yearFiles:{}}),currentYear=2026;
  const el=(tag,cls='',label='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=label;return e;};
  const parseAssistedPdf=async(file)=>{parses++;await new Promise(r=>{release=r;});return {kind:'bonus',paymentDate:'2025-12-25',targetMonth:'2025-12',taxable:100000};};
@@ -2580,10 +2736,10 @@ function yearEndQueueYearFixtureScript(stripTypeScriptTypes){
  const say=()=>{},effectiveSavedDraft=r=>r;
  const updateDrafts=()=>{progress.textContent=fileQueue.map(q=>validateQueueItem(q)||'保存可能').join(' / ');};
  const action=async(_label,fn)=>{busy=true;yearSelect.disabled=true;try{await fn();}catch(e){progress.textContent=e.message;}finally{busy=false;yearSelect.disabled=false; if(data)updateDrafts();}};
- `+part('function canKeepQueuedPdfs(','const displayPerson=')+part('function renderYearOptions()','async function selectPerson(')+part('function validateQueueItem(','function requiresAmountApproval(')+part(' const queuePdfFiles=',' const drop=$<HTMLElement>')+`
- yearSelect.addEventListener('change',()=>{void changeActiveYear();});$('yea-year-retry').onclick=()=>void action('retry',loadYear,false);
+ `+part('function canKeepQueuedPdfs(','const displayPerson=')+part('function renderYearOptions()','async function selectPerson(')+part('async function compareQueuedNames()','function namesInWorkspace()')+part('function validateQueueItem(','function requiresAmountApproval(')+part(' const queuePdfFiles=',' const drop=$<HTMLElement>')+`
+ yearSelect.addEventListener('change',()=>{void changeActiveYear();});$('yea-year-retry').onclick=()=>void action('retry',data?compareQueuedNames:loadYear,false);
  $('yea-directory').hidden=true;$('yea-content').hidden=false;uploadAccordion.open=true;uiPdf.disabled=false;renderYearOptions();
- window.queueYearFixture={get parses(){return parses;},get approvals(){return approvals;},get loads(){return loads;},get year(){return activeYear;},get count(){return fileQueue.length;},get waiting(){return !!release;},finish(){const r=release;release=null;r();},remember(){firstFile=fileQueue[0].file;firstDraft=fileQueue[0].draft;},get retained(){return firstFile===fileQueue[0]?.file&&firstDraft===fileQueue[0]?.draft&&fileQueue[0]?.year===activeYear;},setMemoDirty(v){memoDirty=v;},setFail(v){failLoad=v;},get amount(){return fileQueue[0]?.draft?.taxable;}};
+ window.queueYearFixture={enableNames(){loadOtherYearNames=()=>{nameCalls++;return new Promise((resolve,reject)=>{nameRelease=resolve;nameReject=reject;});};},get nameCalls(){return nameCalls;},finishNames(fail){if(fail)nameReject(Error('synthetic name read failure'));else nameRelease(['合成氏名']);},get names(){return otherYearNames;},get parses(){return parses;},get approvals(){return approvals;},get loads(){return loads;},get year(){return activeYear;},get count(){return fileQueue.length;},get waiting(){return !!release;},finish(){const r=release;release=null;r();},remember(){firstFile=fileQueue[0].file;firstDraft=fileQueue[0].draft;},get retained(){return firstFile===fileQueue[0]?.file&&firstDraft===fileQueue[0]?.draft&&fileQueue[0]?.year===activeYear;},setMemoDirty(v){memoDirty=v;},setFail(v){failLoad=v;},get amount(){return fileQueue[0]?.draft?.taxable;}};
  `,{mode:'strip'});
 }
 test('year-end PDF parsing preserves accordion and single payment-year queue on year change',async({page})=>{
@@ -2599,6 +2755,26 @@ test('year-end PDF parsing preserves accordion and single payment-year queue on 
  await page.evaluate(()=>window.queueYearFixture.setMemoDirty(false));await year.selectOption('2025');await expect(progress).toHaveText('保存可能');
  expect(await page.evaluate(()=>[window.queueYearFixture.parses,window.queueYearFixture.loads,window.queueYearFixture.count,window.queueYearFixture.amount,window.queueYearFixture.retained])).toEqual([1,1,1,100000,true]);
  await expect(accordion).toHaveAttribute('open','');
+});
+
+test('year-end name comparison overlaps PDF parsing and retry retains the parsed draft',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndQueueYearFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ await page.evaluate(()=>window.queueYearFixture.enableNames());
+ await page.locator('#yea-pdfs').setInputFiles({name:'synthetic.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic names')});
+ await expect.poll(()=>page.evaluate(()=>[window.queueYearFixture.waiting,window.queueYearFixture.nameCalls])).toEqual([true,1]);
+ await page.evaluate(()=>window.queueYearFixture.finish());
+ await page.evaluate(()=>window.queueYearFixture.finishNames(true));
+ await expect(page.locator('#yea-year-error')).toContainText('氏名照合が完了していません');
+ await expect(page.locator('#yea-upload-progress')).toContainText('氏名照合を完了');
+ await page.evaluate(()=>window.queueYearFixture.remember());
+ await page.locator('#yea-year-retry').click();
+ await expect.poll(()=>page.evaluate(()=>window.queueYearFixture.nameCalls)).toBe(2);
+ await page.evaluate(()=>window.queueYearFixture.finishNames(false));
+ await expect(page.locator('#yea-year-error')).toBeHidden();
+ await expect(page.locator('#yea-upload-progress')).toContainText('対象年を2025年に変更');
+ expect(await page.evaluate(()=>[window.queueYearFixture.parses,window.queueYearFixture.count,window.queueYearFixture.amount,window.queueYearFixture.retained,window.queueYearFixture.names])).toEqual([1,1,100000,true,['合成氏名']]);
 });
 
 // Run the actual year-end row renderer, selection and input handlers; no writes.
@@ -2621,7 +2797,7 @@ function yearEndSavedListFixtureScript(stripTypeScriptTypes){
  const formatBytes=String,amountConsent={has:()=>true,set(){}},renderReviewConfirmation=()=>{},yearEndReviewRows=()=>[],renderYearOptions=()=>{};
  `+section('function uploadIcon(', 'let memoKey=')+section('const reviewFields=','type ReviewField=')+section('const selectedQueueItem=','function planDocumentRecovery(')+section(" $<HTMLButtonElement>('yea-discard-edit').addEventListener"," reviewConfirm.addEventListener('change'")+section(" reviewForm.addEventListener('input'"," saveRecheck.addEventListener")+`
  $('yea-directory').hidden=true;$('yea-content').hidden=false;$('yea-upload-accordion').open=true;updateDrafts();
- window.savedListFixture={stored:()=>data.documents.map(r=>[r.targetMonth,r.paymentDate,r.fileName]),changed:()=>savedEdits.size};
+ window.savedListFixture={stored:()=>data.documents.map(r=>[r.targetMonth,r.paymentDate,r.fileName]),changed:()=>savedEdits.size,draft:()=>savedEdits.get(october.id)?.draft};
  `,{mode:'strip'});
 }
 test('year-end saved list follows unsaved target month and payment date, and undo restores it',async({page})=>{
@@ -2636,6 +2812,18 @@ test('year-end saved list follows unsaved target month and payment date, and und
  expect(await page.evaluate(()=>window.savedListFixture.stored()[0])).toEqual(['2026-10','2026-10-25','202610_給与明細.pdf']);
  await page.locator('#yea-discard-edit').click();await expect(names).toHaveText(['202609_給与明細.pdf','202610_給与明細.pdf','202611_給与明細.pdf']);await expect(page.locator('#yea-selected-name')).toHaveText('202610_給与明細.pdf');
  expect(await page.evaluate(()=>window.savedListFixture.changed())).toBe(0);
+});
+
+test('year-end signed deduction stays in the draft while negative taxable pay is invalid',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await page.route('**/year-end-assist.js*',route=>route.fulfill({contentType:'application/javascript',body:yearEndSavedListFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/year-end-assist/index.html');
+ const tax=page.locator('[data-field="incomeTax"]'),taxable=page.locator('[data-field="taxable"]');
+ await tax.fill('-8000');await expect(tax).toHaveValue('-8000');
+ expect(await page.evaluate(()=>window.savedListFixture.draft().incomeTax)).toBe(-8000);
+ await taxable.fill('-1');await expect(page.locator('#yea-review-validation')).toBeVisible();
+ await expect(page.locator('#yea-save-all')).toBeDisabled();
+ await taxable.fill('100000');await expect(tax).toHaveValue('-8000');
 });
 
 // Compare computed row styles across both actual renderers, in both themes.

@@ -21,8 +21,8 @@ renderEmployerSelect(select,directory,'main',B);assert.equal(select.value,B);ass
 renderEmployerSelect(select,[{...directory[0],name:'<架空表示名>'}],'main',A);assert.equal(select.options[1].textContent,'<架空表示名>（現在）');
 const src=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 for(const page of ['edit','upload']){const html=src(`public/${page}/index.html`);assert.match(html,/<select class="input" id="employer-id" disabled>/);assert.doesNotMatch(html,/id="employer-create"|pattern="emp_/);}
-assert.match(src('src/upload.ts'),/const reuseEmployerChoice=!recoverAcrossMonths&&!uploadLockState&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&employerObservedEpoch===sharedNavigationEpoch\(\)&&candidates\(\)\.length===1;/);
-assert.match(src('src/upload.ts'),/const unchanged=reuseEmployerChoice\|\|await refreshEmployerChoices\(\);\s*if\(!unchanged\|\|!authorized\(\)\|\|before!==zeroCandidatesFingerprint\(candidates\(\)\)\)\s*throw new Error/);
+assert.match(src('src/upload.ts'),/const reuseEmployerChoice=!recoverAcrossMonths&&!uploadLockState&&employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&employerObservedEpoch===sharedNavigationEpoch\(\)/);
+// First-resolution and stale-employer behavior is covered by the actual upload handler and E2E.
 assert.match(src('src/upload.ts'),/vault\.readEmployerDirectory\(!allowPrompt&&!preserveSelection\)/);
 assert.match(src('src/upload.ts'),/currentEmployer\(directory,entry\.form\.job\)!==entry\.employerId\)\)\{\s*employerRefreshRequested=true;\s*throw new Error/);
 assert.match(src('src/upload.ts'),/entries\.every\(\(entry,i\)=>\(entry\.employerId\?\?null\)===before\[i\]\)/);

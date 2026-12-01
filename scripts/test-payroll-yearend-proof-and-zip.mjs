@@ -48,7 +48,7 @@ const sandbox={crypto:webcrypto,Blob,TextEncoder,TextDecoder,Uint8Array,Map,Set,
  cloudVault:async()=>({yearEndAccess:async()=>changeGeneration&&++generationCalls>1?{...access,path:[...root,'changed']}:access}),
  encryptJson:async(_,value)=>JSON.stringify(value),decryptJson:async(_,text)=>JSON.parse(text),
  encryptBytes:async()=>'',decryptBytes:async()=>new Uint8Array(),isCollision:e=>/collision/.test(e.message)};
-const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/storage/fileNaming.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,bonusEstimatePreview,parseYen,documentAmountWarnings,normalizeDetectedName,inconsistentDetectedNames,validDate,yearEndVisiblePdfName,yearEndPdfName,yearEndUpdatedPdfName})',sandbox);
+const api=runInNewContext(strip(read('src/yearEnd/model.ts'))+'\n'+strip(read('src/storage/fileNaming.ts'))+'\n'+strip(read('src/yearEnd/repository.ts'))+'\n({YearEndRepository,YearMemoConflictError,YearForecastConflictError,randomPersonId,randomDocumentId,emptyYear,calculateYear,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,sameForecastContext,bonusEstimatePreview,parseYen,documentAmountWarnings,normalizeDetectedName,inconsistentDetectedNames,validDate,yearEndVisiblePdfName,yearEndPdfName,yearEndUpdatedPdfName})',sandbox);
 const id=api.randomPersonId(),yearId=api.randomDocumentId(),timestamp='2026-11-20T00:00:00Z';
 const indexPath=root,profilePath=[...root,'persons',id],yearPath=[...profilePath,'years'];
 put(indexPath,'index.enc',{format:'payroll-year-end-index-v1',persons:[{id,state:'active',createdAt:timestamp,updatedAt:timestamp}]});
@@ -108,10 +108,10 @@ function makeEditor(loaded){
   memoInput,memoButton,memoState,memoReview,memoConflictPanel,memoLatest,bonusList,commit,el:makeElement,uploadIcon:()=>makeElement('svg'),yearMonth:(y,m)=>`${y}-${String(m).padStart(2,'0')}`,busy:false,saveRecoveryRequired:null,
   yearContent:node(),uploadContext:'',uploadAccordion:node(),forecastError:node(),bonusError:node(),zipDownload:node(),pendingDeletions:new Map(),methodChoices:{querySelector:()=>null},
   fields:[],estimateMonths:{querySelectorAll:()=>ctx.fields},selectedMethod:()=> 'manual',setLocalError(n,v=''){n.textContent=v;},renderTaxableBreakdown(){},updateForecastSaveState(){},updateDrafts(){},
-  renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));ctx.updateForecastSaveState();},
+  renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));ctx.updateForecastSaveState();},syncForecastAmounts(){},
   validateForecastEditor:()=>true,salaryUpdateRequested:()=>ctx.forecastDirty,displayDate:v=>v,yen:String,captureOperationAuthorization:()=>()=>ctx.authorized,authorized:true,
   action(_description,fn){ctx.pending=fn();},window:{addEventListener(){}},people:[],fileQueue:[],savedEdits:new Map(),pendingGroupExpanded:false,activeDraft:null,activeSavedId:null,uiPdf:node(),showSkippedResult(){}};
- runInNewContext(strip(functions)+'\nObject.assign(globalThis,{renderYear,saveForecast,applyDocumentResult,markForecastDirty,markBonusDirty,clearMemoConflict,updateMemoControls});renderYear();',ctx);
+ runInNewContext(strip(functions)+'\nObject.assign(globalThis,{renderYear,saveForecast,reviewForecastConflict,applyDocumentResult,markForecastDirty,markBonusDirty,clearMemoConflict,updateMemoControls});renderYear();',ctx);
  return ctx;
 }
 const estimate=(month,amount)=>({month,amount,method:'manual',references:[],updatedAt:timestamp});
@@ -134,7 +134,24 @@ for(const refresh of ['memo','documents']){
  assert.equal(calls.yearWrites,writes,'conflicting UI save must not write the annual file');
  const actual=await repo.year(id,2026);assert.equal(actual.estimates[0].amount,280000);assert.equal(actual.estimates[1].amount,250000);assert.equal(actual.bonusEstimates[0].amount,130000);
  assert.equal(editor.fields[1].value,'260000','rejected save preserves input');
+ assert.equal(editor.$('yea-forecast-conflict').hidden,false);
+ editor.reviewForecastConflict();await editor.pending;
+ assert.equal(editor.$('yea-forecast-conflict').hidden,true);assert.equal(editor.fields[0].value,'280000');assert.equal(editor.fields[1].value,'260000');
+ assert.equal(editor.bonusList.children[0].querySelector('input').value,'120000');
+ editor.saveForecast();await editor.pending;
+ const recovered=await repo.year(id,2026);assert.equal(recovered.estimates[0].amount,280000);assert.equal(recovered.estimates[1].amount,260000);assert.equal(recovered.bonusEstimates[0].amount,120000);
+
 }
+// Same-editor confirmed actual replaces November without rejecting the December draft.
+put(yearPath,annualName,initial());
+const ownEditor=makeEditor(await repo.year(id,2026)),ownBefore=ownEditor.data;
+ownEditor.fields[1].value='260000';ownEditor.fields[1].dataset.userEdited='true';ownEditor.markForecastDirty();
+const ownAfter={...ownBefore,estimates:ownBefore.estimates.filter(e=>e.month!=='2026-11')};
+put(yearPath,annualName,ownAfter);
+ownEditor.applyDocumentResult({data:ownAfter,forecastBefore:ownBefore,yearFiles:{'2026':yearId}});
+assert.equal(ownEditor.forecastBaseline,ownAfter);assert.equal(ownEditor.fields[0].value,'260000');
+ownEditor.saveForecast();await ownEditor.pending;
+assert.equal((await repo.year(id,2026)).estimates[0].amount,260000);
 // Bonus-only removal (including the cleared month/last month) survives a memo save.
 put(yearPath,annualName,initial());const bonusEditor=makeEditor(await repo.year(id,2026));
 bonusEditor.bonusList.replaceChildren();bonusEditor.markBonusDirty();
@@ -263,3 +280,79 @@ assert.ok(failed.max<=2);
 assert.match(main,/const before=await loadRecordSummaries\(\)/);
 assert.match(main,/const after=await loadRecordSummaries\(\)/);
 console.log('PASS: side ZIP bounded concurrency, stable order, partial-failure suppression, final full verification gate');
+
+// P-02/P-06/P-09: exact version reuse in a live locked context. The mock
+// readIfChanged has the same contract as Graph (undefined=exact version).
+{
+ const r=new api.YearEndRepository(),normalRead=graph.read,normalWrite=graph.write;
+ const observations=[];
+ graph.readIfChanged=async(path,name,limit,proof)=>{
+  const item=data.get(k(path,name));
+  observations.push({name,path:path.join('/'),same:!!item&&item.id===proof.id&&item.etag===proof.etag&&item.size===proof.size});
+  if(!item)return null;
+  if(item.id===proof.id&&item.etag===proof.etag&&item.size===proof.size&&item.size>0&&item.size<=limit)return undefined;
+  return normalRead(path,name);
+ };
+ const reads=()=>calls.yearReads;
+ const writes=()=>calls.yearWrites;
+ put(yearPath,annualName,{...api.emptyYear(id,2026),memo:'warm'});
+ await r.year(id,2026);
+ let before=reads();
+ assert.equal((await r.saveYearMemo(id,2026,'changed','warm')).memo,'changed');
+ assert.equal(reads()-before,1,'only authenticated post-write readback remains');
+ assert.ok(observations.some(o=>o.name===annualName&&o.same));
+ const forecastBase=await r.year(id,2026);before=reads();
+ const forecast=await r.replaceIncomeForecasts(id,2026,'manual',[],{},forecastBase.estimates,forecastBase.noPaymentMonths,[],forecastBase.bonusEstimates,{month:'2026-12',amount:12345},false);
+ assert.equal(forecast.bonusEstimates[0].amount,12345);assert.equal(forecast.memo,'changed');assert.equal(reads()-before,1,'warm forecast retains authenticated post-write readback');
+ // The proof is an independent clone; an intervening ETag must reload the body.
+ await r.year(id,2026);put(yearPath,annualName,{...api.emptyYear(id,2026),memo:'external'});
+ before=reads();let beforeWrites=writes();
+ await assert.rejects(r.saveYearMemo(id,2026,'stale','changed'),/別の端末/);
+ assert.equal(reads()-before,1);assert.equal(writes(),beforeWrites);
+ await r.year(id,2026);data.delete(k(yearPath,annualName));
+ await assert.rejects(r.saveYearMemo(id,2026,'missing','external'),/年度ファイルが見つかりません/);
+ assert.equal(writes(),beforeWrites);
+ put(yearPath,annualName,api.emptyYear(id,2026));
+ // Initial year retains creation/readback, reference registration, fresh
+ // profile and conditional update. Only the proven blank body is not re-read.
+ before=reads();beforeWrites=writes();
+ const created=await r.saveYearMemo(id,2027,'first','');
+ assert.equal(created.memo,'first');assert.equal(reads()-before,2);assert.equal(writes()-beforeWrites,2);
+ const createdName=JSON.parse(data.get(k(profilePath,'profile.enc')).text).yearFiles['2027']+'.enc';
+ assert.ok(observations.some(o=>o.name===createdName&&o.same));
+ assert.equal(JSON.parse(data.get(k(yearPath,createdName)).text).memo,'first');
+ // Remapping after the profile write must never publish into the stale year.
+ graph.write=async(path,name,text,prior,...args)=>{
+  await normalWrite(path,name,text,prior,...args);
+  if(name==='profile.enc'){
+   const profile=JSON.parse(text);
+   if(profile.yearFiles['2028']){profile.yearFiles['2028']=api.randomDocumentId();put(path,name,profile);}
+  }
+ };
+ beforeWrites=writes();
+ await assert.rejects(r.saveYearMemo(id,2028,'do not publish',''),/年度の登録確認|参照先/);
+ assert.equal(writes()-beforeWrites,1,'only blank year creation, no final memo');
+ graph.write=normalWrite;
+ // Other-year duplicate comparison can reuse a decrypted body, but only
+ // after the lock-time live probe. An altered ETag must fetch the new body.
+ const foreignYear=2025,foreignName=api.randomDocumentId()+'.enc',foreignId=foreignName.slice(0,-4);
+ const profile=JSON.parse(data.get(k(profilePath,'profile.enc')).text);profile.yearFiles[String(foreignYear)]=foreignId;delete profile.yearFiles['2028'];put(profilePath,'profile.enc',profile);
+ const file=Object.assign(new Blob(['%PDF-1.7 synthetic cross-year'],{type:'application/pdf'}),{name:'synthetic.pdf'});
+ const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',await file.arrayBuffer())).toString('hex');
+ const draft={...original,paymentDate:'2026-12-25',targetMonth:'2026-12',detectedName:'合成氏名',warnings:[]};
+ const foreign={...original,id:api.randomDocumentId(),paymentDate:'2025-12-25',targetMonth:'2025-12',fileHash:hash,pdfSize:file.size,detectedName:'合成氏名'};
+ put(yearPath,foreignName,{...api.emptyYear(id,2025),documents:[foreign]});
+ await r.otherYearDetectedNames(id,2026);
+ observations.length=0;beforeWrites=writes();
+ await assert.rejects(r.saveDocumentsBatch(id,2026,[],[{file,draft}]),/別年度に登録済み/);
+ assert.ok(observations.some(o=>o.name===foreignName&&o.same));assert.equal(writes(),beforeWrites);
+ put(yearPath,foreignName,{...api.emptyYear(id,2025),documents:[{...foreign,revision:2}]});
+ observations.length=0;
+ await assert.rejects(r.saveDocumentsBatch(id,2026,[],[{file,draft}]),/別年度に登録済み/);
+ assert.ok(observations.some(o=>o.name===foreignName&&!o.same));assert.equal(writes(),beforeWrites);
+ data.delete(k(yearPath,foreignName));
+ await assert.rejects(r.saveDocumentsBatch(id,2026,[],[{file,draft}]),/別年度ファイルが見つかりません/);
+ assert.equal(writes(),beforeWrites);
+ delete graph.readIfChanged;
+ console.log('PASS P02/P06/P09: live version reuse, one warm memo body read, initial year readback retained, stale/missing/changed version and cross-year duplicate refusal');
+}

@@ -34,7 +34,8 @@ assert.match(backup,/browserKeyRegister\.hidden=browserKeyStateValue!==\'missing
 assert.match(backup,/browserKeyForget\.hidden=browserKeyStateValue!==\'saved\'/);
 assert.match(backup,/browserKeyStateValue=state/);
 assert.match(readme,/専用IndexedDB/);
-const listRender=upload.slice(upload.indexOf('function renderFileList()'),upload.indexOf('fileList.replaceChildren()',upload.indexOf('function renderFileList()')));
+const listRender=upload.slice(upload.indexOf('function renderReadProgress()'),upload.indexOf('function renderFileList()'));
+assert.ok(listRender.length>0,'progress renderer exists');
 assert.match(listRender,/progressWrap.hidden = !active/);
 assert.doesNotMatch(listRender,/appStatus|wasParsing/,'inline PDF progress must not overwrite operation notices');
 assert.match(editor,/if\(initialDisplay\)appStatus.clear\(\);\s*else appStatus.show\('success','明細を読み込みました',false,\{record:false\}\)/);

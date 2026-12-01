@@ -2,14 +2,14 @@
 import {cloudVault,captureOperationAuthorization} from '../cloud/auth';
 import {mutationEpoch} from '../cloud/snapshot';
 import {encryptJson,decryptJson,encryptBytes,decryptBytes} from '../cloud/crypto';
-import {isCollision,type RemoteFile,type PayrollWriteState,type CloudFolderItem} from '../cloud/graph';
+import {isCollision,type RemoteFile,type VerifiedFileVersion,type PayrollWriteState,type CloudFolderItem} from '../cloud/graph';
 import {beginPerfOperation} from '../cloud/perf';
 import {yearEndPdfName,yearEndUpdatedPdfName} from '../storage/fileNaming';
 import {MAX_TOTAL_PDF_BYTES} from '../storage/storageLimits';
 import type {VerifiedYearEndPdf} from './pdfExport';
 import type {YearEndBackupData} from './backup';
 import {
- asPersonId,asDocumentId,randomPersonId,randomDocumentId,isUuid,validYear,validDate,monthOf,checkedMoney,documentAmountWarnings,
+ asPersonId,asDocumentId,randomPersonId,randomDocumentId,isUuid,validYear,validDate,monthOf,checkedMoney,checkedDocumentMoney,documentAmountWarnings,estimatesAfterDocumentCorrection,sameForecastContext,
  emptyIndex,emptyYear,validateIndex,validateProfile,validateYear,forecastPreview,editorForecastPreview,bonusEstimatePreview,validYearMemo,type PersonId,type PersonIndex,
  type PersonProfile,type PersonIndexEntry,type YearData,type DocumentRecord,type DraftDocument,type ForecastPreview,type EstimateMethod,type Estimate,
 } from './model';
@@ -23,12 +23,21 @@ export class YearMemoConflictError extends Error {
  }
  get latestMemo():string{return this.#latestMemo;}
 }
+/** Only the current authorized editor may inspect the verified annual data. */
+export class YearForecastConflictError extends Error {
+ readonly #latest:YearData;
+ constructor(latest:YearData,message='別の画面で見込みが変更されました。入力内容は保持しています。最新の見込みを確認してください。'){
+  super(message);this.name='YearForecastConflictError';this.#latest=latest;
+ }
+ get latest():YearData{return this.#latest;}
+}
 // Two thousand bounded display labels fit within the same 4 MB envelope limit used by rotation.
 const MAX_INDEX=4_000_000, MAX_PROFILE=200_000,MAX_YEAR=8_000_000,MAX_PDF=70_000_000,MAX_UPLOAD=25_000_000;
 const kinds={index:'assist-index',profile:'assist-profile',year:'assist-year',original:'assist-original'} as const;
 type Kind=keyof typeof kinds;
 interface Access {path:string[];key:CryptoKey;salt:string;graph:Awaited<ReturnType<typeof cloudVault>>['graph']}
 interface Read<T> {value:T;file:RemoteFile|null}
+interface YearContext extends ActiveWriteProof {data:YearData;file:VerifiedFileVersion|null;yearFile:string|null}
 export type DirectoryPerson=PersonProfile & {state:'active'|'deleting';indexLabelMissing?:boolean};
 const directoryLabel=(profile:PersonProfile):NonNullable<PersonIndexEntry['label']>=>({displayName:profile.displayName,alias:profile.alias});
 const withoutDirectoryLabel=(row:PersonIndexEntry):PersonIndexEntry=>{const {label:_,...rest}=row;return rest;};
@@ -72,10 +81,11 @@ const detachedItem=(file:CloudFolderItem)=>JSON.stringify([file.name,file.id,fil
 export class YearEndRepository {
  private detachedProofs=new WeakMap<YearEndDetachedReport,YearEndDetachedProof>();
  // Read-only, bounded, verified in-memory snapshots. No persistent cache.
- // Save/modify/delete paths intentionally NEVER use these snapshots.
+ // Mutations may reuse a validated year body only after a strict live version probe under the write lock.
+ // Profile/index display snapshots never supply a mutation version.
  // In-memory only: retry the same selected File in the exact original vault/person/year.
  private pendingOriginals=new WeakMap<File,{access:Access;person:PersonId;year:number;documentId:DocumentRecord['id']}>();
- private recoveryAccess=new WeakMap<PayrollWriteState,{access:Access;id:PersonId;year:number}>();
+ private recoveryAccess=new WeakMap<PayrollWriteState,{access:Access;id:PersonId;year:number;forecast?:{before:YearData;after:YearData}}>();
  private sameAccess(a:Access,b:Access):boolean{
   return a.graph===b.graph&&a.key===b.key&&a.salt===b.salt&&a.path.join('/')===b.path.join('/');
  }
@@ -192,7 +202,7 @@ export class YearEndRepository {
   const file=directChild?await a.graph.read(path,name,max,true):await a.graph.read(path,name,max);if(!file)return null;
   return {value:await decryptJson<T>(kinds[kind],file.text,a.key),file};
  }
- private async writeJson(a:Access,kind:Exclude<Kind,'original'>,path:string[],name:string,value:unknown,prior:RemoteFile|null,max:number,singleFinalUpdate=false):Promise<RemoteFile>{
+ private async writeJson(a:Access,kind:Exclude<Kind,'original'>,path:string[],name:string,value:unknown,prior:VerifiedFileVersion|null,max:number,singleFinalUpdate:boolean|'after-checkpoint'=false):Promise<RemoteFile>{
   const live=await this.access();
   if(live.graph!==a.graph||live.path.join('/')!==a.path.join('/')||live.key!==a.key||live.salt!==a.salt)
    throw new Error('保管庫の暗号世代または鍵が変更されています。再読み込みしてください。');
@@ -391,22 +401,59 @@ export class YearEndRepository {
    if(JSON.stringify(next)!==JSON.stringify(index.value))await this.writeJson(a,'index',a.path,'index.enc',next,index.file,MAX_INDEX);
   });
  }
- private async yearContext(a:Access,id:PersonId,year:number,create:boolean):Promise<{profile:Read<PersonProfile>;activeIndex:Read<PersonIndex>;data:YearData;file:RemoteFile|null;yearFile:string|null}>{
+ /** Reuse only authenticated plaintext with an exact, freshly observed version.
+  * Graph still checks the path, ID, ETag, size and mutation epoch. A changed
+  * file is decrypted and validated, a missing file is never a cache hit. */
+ private async readYearVersion(a:Access,id:PersonId,year:number,name:string,prior?:VerifiedRead):Promise<{data:YearData;file:VerifiedFileVersion}|null>{
+  const path=[...this.personPath(a,id),'years'],filename=name+'.enc';
+  this.checkReadOnlyScope(a);
+  const scope=this.readOnlyScope,cacheKey=path.join('/')+'/'+filename;
+  const cached=prior??this.readOnlyYears.get(cacheKey);
+  if(cached?.id&&cached.etag&&Number.isSafeInteger(cached.size)&&cached.size!>0&&cached.size!<=MAX_YEAR&&typeof a.graph.readIfChanged==='function'){
+   const fresh=await a.graph.readIfChanged(path,filename,MAX_YEAR,cached,true);
+   if(scope!==this.readOnlyScope)throw new Error('保管庫の接続先または鍵が変更されました。読み直してください。');
+   if(fresh===undefined)return {data:validateYear(copyReadOnly(cached.value) as YearData,id,year),file:{id:cached.id,etag:cached.etag,size:cached.size}};
+   this.readOnlyYears.delete(cacheKey);
+   if(fresh===null)return null;
+   return {data:validateYear(await decryptJson<YearData>(kinds.year,fresh.text,a.key),id,year),file:fresh};
+  }
+  const fresh=await this.readJson<YearData>(a,'year',path,filename,MAX_YEAR);
+  return fresh?.file?{data:validateYear(fresh.value,id,year),file:fresh.file}:null;
+ }
+ private async yearContext(a:Access,id:PersonId,year:number,create:boolean,reuseYear=false):Promise<YearContext>{
   asPersonId(id);if(!validYear(year))throw new Error('暦年が不正です。');
-  let proof=await this.activeProfile(a,id),{profile,activeIndex}=proof;
-  let name=profile.value.yearFiles[String(year)];
-  if(!name){if(!create)return {profile,activeIndex,data:emptyYear(id,year),file:null,yearFile:null};
-   name=crypto.randomUUID() as typeof name;
-   const blank=emptyYear(id,year);await this.writeJson(a,'year',[...this.personPath(a,id),'years'],name+'.enc',blank,null,MAX_YEAR);
-   const next:PersonProfile={...profile.value,yearFiles:{...profile.value.yearFiles,[String(year)]:name},updatedAt:new Date().toISOString()};
-   try{await this.writeJson(a,'profile',this.personPath(a,id),'profile.enc',next,profile.file,MAX_PROFILE);}
-   catch(error){throw new Error('年度の登録確認に失敗しました。再読み込みしてください。未参照の暗号化ファイルが残った可能性があります。',{cause:error});}
-   proof=await this.activeProfile(a,id);profile=proof.profile;activeIndex=proof.activeIndex;
+  const {profile,activeIndex}=await this.activeProfile(a,id);
+  const name=profile.value.yearFiles[String(year)];
+  if(!name){
+   const blank={profile,activeIndex,data:emptyYear(id,year),file:null,yearFile:null};
+   return create?this.createYearContext(a,id,year,blank):blank;
   }
   if(!isUuid(name))throw new Error('年度ファイルIDが不正です。');
+  if(reuseYear){
+   const current=await this.readYearVersion(a,id,year,name);
+   if(!current)throw new Error('年度ファイルが見つかりません。');
+   return {...current,profile,activeIndex,yearFile:name};
+  }
   const file=await this.readJson<YearData>(a,'year',[...this.personPath(a,id),'years'],name+'.enc',MAX_YEAR);
   if(!file)throw new Error('年度ファイルが見つかりません。');
   return {profile,activeIndex,data:validateYear(file.value,id,year),file:file.file,yearFile:name};
+ }
+ private async createYearContext(a:Access,id:PersonId,year:number,context:YearContext):Promise<YearContext>{
+  const {profile}=context,name=crypto.randomUUID() as PersonProfile['yearFiles'][string];
+  const path=[...this.personPath(a,id),'years'];
+  const blank=emptyYear(id,year);
+  const created=await this.writeJson(a,'year',path,name+'.enc',blank,null,MAX_YEAR);
+  const next:PersonProfile={...profile.value,yearFiles:{...profile.value.yearFiles,[String(year)]:name},updatedAt:new Date().toISOString()};
+  try{await this.writeJson(a,'profile',this.personPath(a,id),'profile.enc',next,profile.file,MAX_PROFILE);}
+  catch(error){throw new Error('年度の登録確認に失敗しました。再読み込みしてください。未参照の暗号化ファイルが残った可能性があります。',{cause:error});}
+  // Keep the post-registration active-state and reference confirmation. The
+  // exact blank body was already authenticated by writeJson's readback; only
+  // reuse it if the fresh version probe proves the same bytes still exist.
+  const proof=await this.activeProfile(a,id);
+  if(proof.profile.value.yearFiles[String(year)]!==name)throw new Error('年度ファイルの参照先が更新されました。再読み込みしてください。');
+  const current=await this.readYearVersion(a,id,year,name,{...created,value:blank});
+  if(!current)throw new Error('年度ファイルが見つかりません。');
+  return {...proof,...current,yearFile:name};
  }
  private async verifiedDisplayYear(a:Access,id:PersonId,year:number,profile:PersonProfile):Promise<YearData>{
   const name=profile.yearFiles[String(year)];
@@ -522,7 +569,7 @@ export class YearEndRepository {
   return names;
  }
 
- private async saveYear(a:Access,id:PersonId,year:number,prior:RemoteFile|null,data:YearData,name:string|null,proof?:ActiveWriteProof,singleFinalUpdate=false):Promise<YearData>{
+ private async saveYear(a:Access,id:PersonId,year:number,prior:VerifiedFileVersion|null,data:YearData,name:string|null,proof?:ActiveWriteProof,singleFinalUpdate:boolean|'after-checkpoint'=false):Promise<YearData>{
   validateYear(data,id,year);if(!name)throw new Error('年度ファイルが未登録です。');
   // Earlier versions stored deleted salary amounts in history. Never write them again.
   const live=new Set(data.documents.map(d=>d.id));
@@ -586,15 +633,17 @@ export class YearEndRepository {
    taxable,gross:draft.gross,transportation:draft.transportation,nonTaxable:draft.nonTaxable,
    healthInsurance:draft.healthInsurance,pension:draft.pension,employmentInsurance:draft.employmentInsurance,incomeTax:draft.incomeTax,residentTax:draft.residentTax,
    fileName:base64Name(yearEndPdfName(draft.kind,draft.paymentDate,file.name)),pdfSize:bytes.byteLength,fileHash:digest,detectedName:draft.detectedName??null,confirmedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:'pdf-reviewed',revision:1};
-  for(const key of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)if(record[key]!==null)checkedMoney(record[key]);
+  for(const key of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)if(record[key]!==null)checkedDocumentMoney(key,record[key]);
   // Store original first. A metadata failure can leave an unreferenced encrypted original;
   // never claim an all-or-nothing rollback and never publish any plain PDF.
   const originalPath=[...this.personPath(a,id),'originals'],encrypted=await encryptBytes(kinds.original,new Uint8Array(bytes),a.key);
-  await a.graph.write(originalPath,documentId+'.enc',encrypted,null,MAX_PDF);
-  const stored=await a.graph.read(originalPath,documentId+'.enc',MAX_PDF);
-  if(!stored)throw new Error('原本PDFの保存照合に失敗しました。');
-  const restored=await decryptBytes(kinds.original,stored.text,a.key);
-  if(restored.byteLength!==bytes.byteLength||await hash(restored.buffer as ArrayBuffer)!==digest)throw new Error('暗号化PDF原本のSHA-256照合に失敗しました。');
+  const receipt=await a.graph.write(originalPath,documentId+'.enc',encrypted,null,MAX_PDF);
+  if(!receipt){
+   const stored=await a.graph.read(originalPath,documentId+'.enc',MAX_PDF);
+   if(!stored)throw new Error('原本PDFの保存照合に失敗しました。');
+   const restored=await decryptBytes(kinds.original,stored.text,a.key);
+   if(restored.byteLength!==bytes.byteLength||await hash(restored.buffer as ArrayBuffer)!==digest)throw new Error('暗号化PDF原本のSHA-256照合に失敗しました。');
+  }
   const m=monthOf(record.paymentDate);
   const estimates=current.data.estimates.filter(e=>e.month!==m||record.kind==='bonus');
   const bonusEstimates=current.data.bonusEstimates.filter(e=>e.month!==m||record.kind==='salary');
@@ -617,7 +666,7 @@ export class YearEndRepository {
  async saveDocumentsBatch(id:PersonId,year:number,
    updates:Array<{documentId:string;expectedRevision:number;draft:DraftDocument}>,
    additions:Array<{file:File;draft:DraftDocument}>,acknowledgedAmountWarning=false,onProgress?:(done:number,total:number)=>void,
-   deletions:Array<{documentId:string;expectedRevision:number}>=[],state?:PayrollWriteState):Promise<{data:YearData;yearFiles:PersonProfile['yearFiles'];cleanupPending:number}>{
+   deletions:Array<{documentId:string;expectedRevision:number}>=[],state?:PayrollWriteState):Promise<{data:YearData;forecastBefore:YearData;yearFiles:PersonProfile['yearFiles'];cleanupPending:number}>{
   return this.withMutation(async a=>{
   asPersonId(id);if(!validYear(year))throw new Error('保存先の暦年が不正です。');
   if(!updates.length&&!additions.length&&!deletions.length)throw new Error('保存する明細がありません。');
@@ -628,7 +677,7 @@ export class YearEndRepository {
      !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(d.targetMonth))throw new Error('明細の種類・支給日・対象年月を確認してください。');
    checkedMoney(d.taxable);
    for(const k of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)
-    if(d[k]!==null)checkedMoney(d[k]);
+    if(d[k]!==null)checkedDocumentMoney(k,d[k]);
   };
   if(!acknowledgedAmountWarning&&[...updates.map(u=>u.draft),...additions.map(a=>a.draft)].some(d=>documentAmountWarnings(d).length))
    throw new Error('支給額に矛盾があります。原本を確認し、警告を明示的に承認してください。');
@@ -673,7 +722,7 @@ export class YearEndRepository {
     source:'manual-confirmed',updatedAt:now,confirmedAt:now};
    const month=monthOf(record.paymentDate);
    working={...working,documents:working.documents.map(r=>r.id===prior.id?record:r),
-    estimates:working.estimates.filter(e=>(record.kind!=='salary'||e.month!==month)&&!e.references.includes(prior.id)),
+    estimates:estimatesAfterDocumentCorrection(working,prior,record,now),
     bonusEstimates:working.bonusEstimates.filter(e=>record.kind!=='bonus'||e.month!==month),
     noPaymentMonths:working.noPaymentMonths.filter(m=>record.kind!=='salary'||m!==month),
     history:[...working.history,{at:now,kind:'document-corrected',month:monthOf(prior.paymentDate),oldValue:prior.taxable,newValue:record.taxable,documentId:record.id}]};
@@ -731,9 +780,9 @@ export class YearEndRepository {
    // Same person, other year: never store an existing PDF twice.
    const otherYears=Object.entries(context.profile.value.yearFiles).filter(([y])=>Number(y)!==year);
    const otherRecords=await Promise.all(otherYears.map(async ([y,fileId])=>{
-    const remote=await this.readJson<YearData>(a,'year',[...this.personPath(a,id),'years'],fileId+'.enc',MAX_YEAR);
+    const remote=await this.readYearVersion(a,id,Number(y),fileId);
     if(!remote)throw new Error('同じ従業員の別年度ファイルが見つかりません。');
-    return validateYear(remote.value,id,Number(y)).documents;
+    return remote.data.documents;
    }));
    const otherHashes=new Set(otherRecords.flat().map(r=>r.fileHash));
    const otherIds=new Set(otherRecords.flat().map(r=>r.id));
@@ -747,9 +796,10 @@ export class YearEndRepository {
    let stored=entry.reuse?await a.graph.read(originalPath,entry.record.id+'.enc',MAX_PDF):null;
    if(!stored){
     const bytes=await entry.file.arrayBuffer();
-    if(bytes.byteLength!==entry.record.pdfSize)throw new Error('PDF原本のサイズが変更されました。');
+    if(bytes.byteLength!==entry.record.pdfSize||await hash(bytes)!==entry.digest)throw new Error('PDF原本の内容が変更されました。');
     const encrypted=await encryptBytes(kinds.original,new Uint8Array(bytes),a.key);
-    await a.graph.write(originalPath,entry.record.id+'.enc',encrypted,null,MAX_PDF);
+    const receipt=await a.graph.write(originalPath,entry.record.id+'.enc',encrypted,null,MAX_PDF);
+    if(!entry.reuse&&receipt){onProgress?.(++completedOriginals,pending.length);return;}
     stored=await a.graph.read(originalPath,entry.record.id+'.enc',MAX_PDF);
    }
    if(!stored)throw new Error('原本PDFの暗号化保存照合に失敗しました。');
@@ -766,20 +816,22 @@ export class YearEndRepository {
    if(failed)throw new Error('PDFの暗号化保存中に問題が発生しました。未参照の暗号化PDFが残った可能性があります。保存状態を確認してください。',{cause:failed.reason});
    if(state)await a.graph.markUploadCheckpoint();
   }
-  try{await this.saveYear(a,id,year,context.file,working,context.yearFile,context);}
+  const recovery=state&&this.recoveryAccess.get(state);
+  if(recovery)recovery.forecast={before:context.data,after:working};
+  try{await this.saveYear(a,id,year,context.file,working,context.yearFile,context,state?'after-checkpoint':true);}
   catch(error){throw new Error(pending.length?'暗号化PDF原本は保存されましたが、年度データの確定に失敗しました。二重登録せず再読み込みしてください。':'年度データの保存に失敗しました。再読み込みしてください。',{cause:error});}
   // The annual commit is authoritative; keep encrypted originals for recovery.
   if(state)await a.graph.markUploadCheckpoint();
   const cleanupPending=removed.length;
   perfSuccess=true;
-  return {data:working,yearFiles:context.profile.value.yearFiles,cleanupPending};
+  return {data:working,forecastBefore:context.data,yearFiles:context.profile.value.yearFiles,cleanupPending};
   }finally{perf.finish(perfSuccess);}
   },state,{id,year});
  }
  /** Reconcile only the exact operation and vault; unknown writes remain blocked.
   * Read the live annual file without a navigation cache. Unreferenced originals
   * are not a reason to reject recovery: they are kept encrypted, not deleted. */
- async recoverDocumentsBatch(id:PersonId,year:number,state:PayrollWriteState,files:File[]):Promise<{data:YearData;confirmed:Map<File,string>;yearFiles:PersonProfile['yearFiles']}>{
+ async recoverDocumentsBatch(id:PersonId,year:number,state:PayrollWriteState,files:File[]):Promise<{data:YearData;confirmed:Map<File,string>;yearFiles:PersonProfile['yearFiles'];forecastBefore?:YearData}>{
   const a=await this.access(),prior=this.recoveryAccess.get(state);
   if(!prior||prior.id!==id||prior.year!==year||!this.sameAccess(a,prior.access))throw new Error('保存時の保管庫と一致しません。入力を保持しています。');
   await a.graph.reconcileUploadLock(state);
@@ -808,7 +860,10 @@ export class YearEndRepository {
   const after=await this.yearContext(a,id,year,false);
   if(!this.sameAccess(a,await this.access())||after.yearFile!==current.yearFile||(after.file?.etag??null)!==(current.file?.etag??null))
    throw new Error('確認中に保存先が変わりました。もう一度確認してください。');
-  return {data:current.data,confirmed,yearFiles:current.profile.value.yearFiles};
+  // The exact planned forecast context must match the live context. A matching
+  // document alone is insufficient: another device could have changed estimates.
+  const forecastBefore=prior.forecast&&sameForecastContext(prior.forecast.after,current.data)?prior.forecast.before:undefined;
+  return {data:current.data,confirmed,yearFiles:current.profile.value.yearFiles,forecastBefore};
  }
  async updateDocument(id:PersonId,year:number,documentId:string,draft:DraftDocument,replacement:File|null=null):Promise<{cleanupPending:boolean}> {
   return this.withMutation(async a=>{
@@ -820,7 +875,7 @@ export class YearEndRepository {
   checkedMoney(draft.taxable);
   if(documentAmountWarnings(draft).length)throw new Error('支給額の検算に矛盾があります。一括保存画面から確認してください。');
   for(const k of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)
-   if(draft[k]!==null)checkedMoney(draft[k]);
+   if(draft[k]!==null)checkedDocumentMoney(k,draft[k]);
   const context=await this.yearContext(a,id,year,false);
   const prior=context.data.documents.find(r=>r.id===documentId);
   if(!prior)throw new Error('変更対象の明細が見つかりません。再読み込みしてください。');
@@ -861,15 +916,16 @@ export class YearEndRepository {
    revision:prior.revision+1,source:bytes?'pdf-reviewed':'manual-confirmed',updatedAt:now,confirmedAt:now};
   if(bytes){
    const path=[...this.personPath(a,id),'originals'];
-   await a.graph.write(path,nextId+'.enc',await encryptBytes(kinds.original,new Uint8Array(bytes),a.key),null,MAX_PDF);
-   const saved=await a.graph.read(path,nextId+'.enc',MAX_PDF);
-   if(!saved)throw new Error('差し替えPDFの暗号化保存を確認できません。');
-   const decrypted=await decryptBytes(kinds.original,saved.text,a.key);
-   if(decrypted.byteLength!==bytes.byteLength||await hash(decrypted.buffer as ArrayBuffer)!==nextHash)
-    throw new Error('差し替えPDFのSHA-256照合に失敗しました。');
+   const receipt=await a.graph.write(path,nextId+'.enc',await encryptBytes(kinds.original,new Uint8Array(bytes),a.key),null,MAX_PDF);
+   if(!receipt){
+    const saved=await a.graph.read(path,nextId+'.enc',MAX_PDF);
+    if(!saved)throw new Error('差し替えPDFの暗号化保存を確認できません。');
+    const decrypted=await decryptBytes(kinds.original,saved.text,a.key);
+    if(decrypted.byteLength!==bytes.byteLength||await hash(decrypted.buffer as ArrayBuffer)!==nextHash)
+     throw new Error('差し替えPDFのSHA-256照合に失敗しました。');
+   }
   }
-  const estimates=context.data.estimates.filter(e=>e.month!==incomingMonth||draft.kind!=='salary')
-   .filter(e=>!e.references.includes(prior.id));
+  const estimates=estimatesAfterDocumentCorrection(context.data,prior,updated,now);
   const bonusEstimates=context.data.bonusEstimates.filter(e=>e.month!==incomingMonth||draft.kind!=='bonus');
   if(context.data.history.length>=1000)throw new Error('変更履歴の保存上限です。データを保護するため更新を中断しました。');
   const next:YearData={...context.data,
@@ -958,15 +1014,15 @@ export class YearEndRepository {
   asPersonId(id);
   const perf=yearEndPerf('yearend-forecast');let perfSuccess=false;
   try{
-  const context=await this.yearContext(a,id,year,true);
+  const context=await this.yearContext(a,id,year,true,true);
   if(JSON.stringify(context.data.estimates)!==JSON.stringify(previousEstimates)||
    JSON.stringify(context.data.noPaymentMonths)!==JSON.stringify(previousNoPaymentMonths)||
    JSON.stringify(context.data.bonusEstimates)!==JSON.stringify(previousBonusEstimates))
-   throw new Error('別の画面で見込みが変更されました。再読み込みしてから保存してください。');
+   throw new YearForecastConflictError(context.data);
   const compatible={...context.data,noPaymentMonths:[]};
    const fresh=salaryUpdate&&months.length?(retainedMonths===undefined?forecastPreview(compatible,method,months,overrides):editorForecastPreview(compatible,method,months,overrides,manualMonths,retainedMonths)):null;
    if(salaryUpdate&&JSON.stringify(fresh?.references??[])!==JSON.stringify(expectedReferences))
-    throw new Error('確定給与の参照先が変更されました。再読み込みしてから保存してください。');
+    throw new YearForecastConflictError(context.data,'確定給与の参照先が変更されました。入力内容は保持しています。最新の見込みを確認してください。');
   let bonusEstimates=context.data.bonusEstimates;
   const bonusChanges=Array.isArray(bonusDraft)?bonusDraft:bonusDraft?[bonusDraft]:[];
   if(bonusChanges.length>12||new Set(bonusChanges.map(e=>e.month)).size!==bonusChanges.length)throw new Error('賞与見込みの支給月が重複しています。');
@@ -1034,12 +1090,12 @@ export class YearEndRepository {
   if(typeof memo!=='string'||typeof expectedMemo!=='string'||!validYearMemo(memo)||!validYearMemo(expectedMemo))throw new Error('年度メモは16,000文字以内で入力してください。');
   const perf=yearEndPerf('yearend-memo');let success=false;
   try{
-   let context=await this.yearContext(a,id,year,false);
+   let context=await this.yearContext(a,id,year,false,true);
    if((context.data.memo??'')===memo){success=true;return context.data;}
    if((context.data.memo??'')!==expectedMemo)throw new YearMemoConflictError(context.data.memo??'');
    const existing=Boolean(context.file&&context.yearFile);
    if(!existing){
-    context=await this.yearContext(a,id,year,true);
+    context=await this.yearContext(a,id,year,true,true);
     if((context.data.memo??'')===memo){success=true;return context.data;}
     if((context.data.memo??'')!==expectedMemo)throw new YearMemoConflictError(context.data.memo??'');
    }
@@ -1237,22 +1293,26 @@ export class YearEndRepository {
   if(!proof.authorized()||fresh.signature!==proof.signature||!target)throw new Error('原本の参照または保存状態が変更されました。再検査してください。');
   return target;
  }
- private async readDetached(a:Access,report:YearEndDetachedReport,item:CloudFolderItem):Promise<Blob>{
-  const target=await this.checkDetached(a,report,item),path=[...this.personPath(a,report.personId),'originals'];
+ private async readDetachedBytes(a:Access,report:YearEndDetachedReport,target:CloudFolderItem):Promise<Blob>{
+  const path=[...this.personPath(a,report.personId),'originals'];
   const file=await a.graph.read(path,target.name,MAX_PDF);
   if(!file||file.id!==target.id||file.etag!==target.etag||file.size!==target.size)throw new Error('PDF原本が変更されました。再検査してください。');
   const bytes=await decryptBytes(kinds.original,file.text,a.key);
   if(bytes.length<5||new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw new Error('PDF原本の形式が不正です。');
-  await this.checkDetached(a,report,item);
   return new Blob([new Uint8Array(bytes)],{type:'application/pdf'});
  }
  async retrieveDetachedOriginal(report:YearEndDetachedReport,item:CloudFolderItem):Promise<Blob>{
-  return this.readDetached(await this.access(),report,item);
+  const a=await this.access(),target=await this.checkDetached(a,report,item);
+  const blob=await this.readDetachedBytes(a,report,target);
+  await this.checkDetached(a,report,item);
+  return blob;
  }
  async trashDetachedOriginal(report:YearEndDetachedReport,item:CloudFolderItem):Promise<void>{
   await this.withMutation(async a=>{
-   await this.readDetached(a,report,item);
    const target=await this.checkDetached(a,report,item);
+   await this.readDetachedBytes(a,report,target);
+   // The Graph callback repeats the full live reference check immediately
+   // before conditional DELETE. Intermediate duplicate snapshots add no proof.
    await a.graph.trashFile([...this.personPath(a,report.personId),'originals'],target,async()=>{await this.checkDetached(a,report,item);});
   });
  }

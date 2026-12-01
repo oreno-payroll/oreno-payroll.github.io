@@ -156,12 +156,26 @@ console.log('PASS C: remote update during PDF transfer is caught AFTER decryptio
 graph.onInventory=async rows=>rows.filter(row=>row.name!=='2024.enc');
 graph.reset();
 await assert.rejects(getRecordSummary(selectedId,'2026'),/年度ファイルの一覧|年度メタデータ/);
+assert.equal(graph.calls.metadata,1,'incomplete listing is independently checked once');
+// Even a newer copy in an omitted year must not be silently accepted.
+const hiddenPath=path(['payroll','statements'],'2024.enc');
+const hiddenOriginal=graph.files.get(hiddenPath);
+graph.put(['payroll','statements'],'2024.enc',await encryptJson('year',remoteDoc([make(2024,'2024'),make(selectedId,'2024',4)]),seedKey,salt));
+await assert.rejects(getRecordSummary(selectedId,'2026'),/年度ファイルの一覧|年度メタデータ/);
+graph.files.delete(hiddenPath);
+graph.reset();let omittedDirectory;
+const recovered=await getRecordSummary(selectedId,'2026',value=>{omittedDirectory=value;});
+assert.equal(recovered.id,selectedId);assert.equal(recovered.form.net,'210000');
+assert.deepEqual(omittedDirectory,[renamed]);
+assert.equal(graph.calls.metadata,1,'confirmed absent unrelated year needs one exact-path probe');
+await assert.rejects(returning.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,requireComplete:true}),/年度ファイルの一覧|年度メタデータ/);
+graph.files.set(hiddenPath,hiddenOriginal);
 graph.onInventory=null;
 assert.equal(graph.calls.write,0);
 // If there is an unexpected index generation, the old per-year proof is invalid.
 graph.put(['payroll'],'index.enc',await encryptJson('index',{...index,generation:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},seedKey,salt));
 await assert.rejects(getRecordSummary(selectedId,'2026'),/保存世代/);
-console.log('PASS C+E: missing inventory and generation change fail closed');
+console.log('PASS C+E: contradictory inventory and generation fail closed; confirmed unrelated absence permits edit display only');
 
 // Older browser snapshots without verified ETags may be used for display only;
 // an explicit edit always re-downloads all annual JSON instead of trusting them.

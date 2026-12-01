@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {webcrypto} from 'node:crypto';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const strip=src=>stripTypeScriptTypes(src.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,''),{mode:'strip'});
-const files=new Map();let seq=0,annualWrites=0,originalWrites=0,originalReads=0,failBeforeYear=false,failRelease=false,checkpoint=0,attempts=0;
+const files=new Map();let seq=0,annualWrites=0,originalWrites=0,originalReads=0,failBeforeYear=false,failRelease=false,checkpoint=0,attempts=0,completeReceipt=false;
 const key=(path,name)=>[...path,name].join('/');
 const graph={
  async withWriteLock(operation,state){
@@ -24,7 +24,7 @@ const graph={
   if(prior ? !row||row.etag!==prior.etag : row)throw new Error('ETag collision');
   const next={text,etag:`etag-${++seq}`};files.set(k,next);attempts++;
   if(path.includes('years'))annualWrites++;
-  if(path.includes('originals'))originalWrites++;
+  if(path.includes('originals')){originalWrites++;if(completeReceipt&&!prior)return {id:'synthetic-original',etag:next.etag,name,parentId:'synthetic-parent',size:text.length};}
  },
  async listFolder(path){const prefix=path.join('/')+'/';return [...files.keys()].filter(k=>k.startsWith(prefix)&&!k.slice(prefix.length).includes('/')).map(k=>({name:k.slice(prefix.length),folder:false}));}
 };
@@ -100,7 +100,7 @@ const stopped=state(),beforeOriginals=originalWrites,beforeAnnual=annualWrites;
 failBeforeYear=true;
 await assert.rejects(repo.saveDocumentsBatch(id,2026,[],[retryAddition],false,undefined,[],stopped),/年度データの確定に失敗/);
 assert.equal(stopped.lock,'released');assert.equal(originalWrites,beforeOriginals+1);assert.equal(annualWrites,beforeAnnual);
-const pending=await repo.recoverDocumentsBatch(id,2026,stopped,[retryFile]);assert.equal(pending.confirmed.size,0);
+const pending=await repo.recoverDocumentsBatch(id,2026,stopped,[retryFile]);assert.equal(pending.confirmed.size,0);assert.equal(pending.forecastBefore,undefined,"failed annual commit cannot authorize forecast rebase");
 const orphanEntry=[...files.entries()].find(([name,row])=>name.includes('/originals/')&&Buffer.from(row.text,'base64').toString()==='%PDF-1.7 synthetic retry original');
 assert.ok(orphanEntry);
 const [orphanKey,validOriginal]=orphanEntry;
@@ -113,7 +113,12 @@ await assert.rejects(repo.saveDocumentsBatch(id,2026,[],[retryAddition],false,un
 assert.equal(lost.completed,true);assert.equal(originalWrites,beforeOriginals+1,'existing original must be reused, not uploaded again');assert.equal(annualWrites,beforeAnnual+1);
 failRelease=false;
 const finished=await repo.recoverDocumentsBatch(id,2026,lost,[retryFile]);
-assert.ok(finished.confirmed.get(retryFile));assert.equal(finished.data.documents.filter(r=>r.id===finished.confirmed.get(retryFile)).length,1);
+assert.ok(finished.confirmed.get(retryFile));assert.ok(finished.forecastBefore,'exact recovered annual context proves the own-save baseline');
+const remoteYearKey=key([...parent,'persons',id,'years'],yearId+'.enc'),originalAnnual=files.get(remoteYearKey);
+const foreign=JSON.parse(originalAnnual.text);foreign.estimates=[...foreign.estimates.map(e=>({...e,amount:e.amount+1}))];
+files.set(remoteYearKey,{text:JSON.stringify(foreign),etag:'foreign-forecast'});
+assert.equal((await repo.recoverDocumentsBatch(id,2026,lost,[retryFile])).forecastBefore,undefined,'external forecast change must not be accepted as own save');
+files.set(remoteYearKey,originalAnnual);assert.equal(finished.data.documents.filter(r=>r.id===finished.confirmed.get(retryFile)).length,1);
 assert.equal(lost.lock,'released');assert.equal(annualWrites,beforeAnnual+1,'recovery never commits the annual file again');
 const originalAccess=access;access={...access,key:{}};await assert.rejects(repo.recoverDocumentsBatch(id,2026,lost,[retryFile]),/保管庫と一致/);access=originalAccess;
 await assert.rejects(repo.recoverDocumentsBatch(id,2027,lost,[retryFile]),/保管庫と一致/);
@@ -162,3 +167,25 @@ console.log('PASS PRA-03: 27 MB synthetic input in bounded groups, one annual co
  assert.equal(restored.estimates.find(e=>e.month==='2026-08').method,'manual');
  console.log('PASS: historical estimate preserved without changing method, references or timestamp');
 }
+
+// A complete new-file receipt is already validated by Graph; no original download.
+completeReceipt=true;
+const receiptFile=makeFile('receipt.pdf','%PDF-1.7 synthetic complete receipt');
+const beforeReceiptReads=originalReads;
+const receiptResult=await repo.saveDocumentsBatch(id,2026,[],[{file:receiptFile,draft:{...draft('bonus','2026-07-25',18000),incomeTax:-8000}}]);
+assert.equal(originalReads,beforeReceiptReads,'new original with complete receipt is not downloaded again');
+assert.equal(receiptResult.data.documents.find(r=>r.paymentDate==='2026-07-25').incomeTax,-8000);
+assert.equal((await repo.year(id,2026)).documents.find(r=>r.paymentDate==='2026-07-25').incomeTax,-8000);
+console.log('PASS: complete creation receipt skips readback; signed deduction survives annual save and reload');
+const singleFile=makeFile('legacy.pdf','%PDF-1.7 synthetic legacy add');
+let legacyReads=originalReads;
+const single=await repo.addDocument(id,2026,singleFile,draft('salary','2026-04-25',10000),true);
+assert.equal(originalReads,legacyReads,'legacy single creation uses the same complete receipt');
+const replacement=makeFile('legacy-replacement.pdf','%PDF-1.7 synthetic legacy replacement');
+legacyReads=originalReads;
+await repo.updateDocument(id,2026,single.id,draft('salary','2026-04-25',12000),replacement);
+assert.equal(originalReads,legacyReads,'legacy replacement uses the same complete creation receipt');
+completeReceipt=false;
+legacyReads=originalReads;
+await repo.addDocument(id,2026,makeFile('fallback.pdf','%PDF-1.7 synthetic legacy fallback'),draft('salary','2026-05-25',11000),true);
+assert.equal(originalReads,legacyReads+1,'legacy incomplete receipt still requires original readback');

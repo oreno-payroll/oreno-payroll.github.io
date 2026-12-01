@@ -99,20 +99,26 @@ console.log('PASS: committed addition/edit/deletion reconciliation, untouched dr
 
 // Exercise the actual recovery click handler, not just its comparison helper.
 const recoverSource=source.slice(source.indexOf('async function recoverDocuments()'),source.indexOf('function bind()'));
-const workspace=(remote,authorization=true)=>{
+const workspace=(remote,authorization=true,own=true)=>{
  const queue=items.map(q=>({...q})),draftEdits=new Map(edits),draftDeletes=new Map(deletions),writeState={lock:'unknown'};
  const ctx={noticeReason,busy:false,selected:'synthetic',activeYear:2026,data:before,saveRecoveryRequired:writeState,captureOperationAuthorization:()=>()=>authorization,
-  fileQueue:queue,savedEdits:draftEdits,pendingDeletions:draftDeletes,activeDraft:1,activeSavedId:'delete',memoDirty:true,forecastDirty:true,bonusDirty:true,
+  fileQueue:queue,savedEdits:draftEdits,pendingDeletions:draftDeletes,activeDraft:1,activeSavedId:'delete',memoDirty:true,memoBaseline:'',forecastDirty:true,bonusDirty:true,forecastBaseline:before,
+  sameForecastContext:(a,b)=>a===b,showForecastConflict(v){ctx.forecastConflict=v;},showMemoConflict(v){ctx.memoConflict=v;},syncForecastAmounts(){ctx.synced=true;},monthOf:v=>v.slice(0,7),
   people:[{id:'synthetic',yearFiles:{}}],saveRecoveryStatus:{setAttribute(k,v){this[k]=v;}},uploadAccordion:{},planDocumentRecovery:plan,
-  repo:{async recoverDocumentsBatch(id,year,state,files){assert.equal(id,'synthetic');assert.equal(year,2026);assert.equal(state,writeState);assert.deepEqual([...files],[file,pendingFile]);return {data:remote,confirmed:verified,yearFiles:{2026:'synthetic-year'}};}},
-  captureForecastInput:()=>({value:'unsaved forecast'}),captureBonusInput:()=>({value:'unsaved bonus'}),
-  restoreForecastInput(v){ctx.forecastRestored=v.value;},restoreBonusInput(v){ctx.bonusRestored=v.value;},
+  repo:{async recoverDocumentsBatch(id,year,state,files){assert.equal(id,'synthetic');assert.equal(year,2026);assert.equal(state,writeState);assert.deepEqual([...files],[file,pendingFile]);return {data:remote,confirmed:verified,yearFiles:{2026:'synthetic-year'},forecastBefore:own?before:undefined};}},
+  captureForecastInput:()=>({value:'unsaved forecast',months:{'2026-11':{edited:false,autoReset:false},'2026-12':{edited:true,autoReset:false,value:'123'}}}),captureBonusInput:()=>[{month:'2026-12',amount:'456'}],
+  restoreForecastInput(v){ctx.forecastRestored=v.value;ctx.restoredMonths=v.months;},restoreBonusInput(v){ctx.bonusRestored=v[0].amount;},
   recoveryNoticeTarget:{},appStatus:{begin:()=>({}),show(){},clear(){}},recordNotification(){},renderYear(){ctx.rendered=true;},resetSaveRecoveryStateAfterSuccess(){ctx.saveRecoveryRequired=null;},say(){},updateYearControls(){},updateSaveState(){},updateDrafts(){},updateForecastSaveState(){}};
  return {ctx,run:runInNewContext(stripTypeScriptTypes(recoverSource,{mode:'strip'})+'\nrecoverDocuments',ctx)};
 };
 const good=workspace(latest);await good.run();assert.equal(good.ctx.busy,false);assert.equal(good.ctx.saveRecoveryRequired,null);assert.equal(good.ctx.data,latest);
 assert.deepEqual([...good.ctx.fileQueue].map(q=>q.id),[2]);assert.equal(good.ctx.fileQueue[0].file,pendingFile);assert.equal(good.ctx.savedEdits.size,0);assert.equal(good.ctx.pendingDeletions.size,0);
-assert.equal(good.ctx.memoDirty,true);assert.equal(good.ctx.forecastRestored,'unsaved forecast');assert.equal(good.ctx.bonusRestored,'unsaved bonus');
+assert.equal(good.ctx.memoDirty,true);assert.equal(good.ctx.forecastRestored,'unsaved forecast');assert.equal(good.ctx.bonusRestored,'456');
+assert.equal(good.ctx.forecastBaseline,latest);assert.equal(good.ctx.synced,true);assert.equal(good.ctx.restoredMonths['2026-11'],undefined);assert.equal(good.ctx.restoredMonths['2026-12'].value,'123');
+const external=workspace({...latest,memo:'external note'},true,false);await external.run();
+assert.equal(external.ctx.saveRecoveryRequired,null,'independent conflict must not block document recovery');
+assert.equal(external.ctx.forecastBaseline,before);assert.equal(external.ctx.forecastConflict,external.ctx.data);assert.equal(external.ctx.memoConflict,'external note');
+assert.equal(external.ctx.restoredMonths['2026-12'].value,'123');assert.equal(external.ctx.bonusRestored,'456');
 const bad=workspace({...latest,documents:[{...latest.documents[0],revision:3},latest.documents[1]]});await bad.run();assert.equal(bad.ctx.busy,false);assert.ok(bad.ctx.saveRecoveryRequired);assert.equal(bad.ctx.data,before);assert.equal(bad.ctx.fileQueue.length,2);assert.equal(bad.ctx.savedEdits.size,1);assert.equal(bad.ctx.pendingDeletions.size,1);
 const switched=workspace(latest,false);await switched.run();assert.ok(switched.ctx.saveRecoveryRequired);assert.equal(switched.ctx.data,before);assert.equal(switched.ctx.fileQueue.length,2);
 console.log('PASS: recovery UI preserves actual File and remaining inputs, consumes only verified changes, rejects changed authorization/conflict');

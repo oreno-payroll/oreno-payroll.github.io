@@ -116,7 +116,6 @@ const tests = [
   'scripts/test-backup-layout.mjs',
   'scripts/test-cleanup-guard.mjs',
   'scripts/test-local-db-cleanup.mjs',
-  'scripts/test-legacy-cloud-predelete.mjs',
   'scripts/test-cleanup-finance-compat.mjs',
   'scripts/test-income-publication-v132.mjs',
   'scripts/verify-three-features.mjs',

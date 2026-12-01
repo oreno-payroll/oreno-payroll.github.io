@@ -72,16 +72,11 @@ async function prepared(){const g=new CloudMock(),v=new PayrollVault(g);await v.
  const local=readFileSync(new URL('../src/storage/payrollStore.ts',import.meta.url),'utf8');
  const ui=readFileSync(new URL('../public/backup/index.html',import.meta.url),'utf8');
  const code=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
- for(const id of ['cloud-cleanup-check','cloud-cleanup-delete','cloud-cleanup-status','legacy-cleanup-check','legacy-cleanup-delete','legacy-cleanup-status']){
+ for(const id of ['cloud-cleanup-check','cloud-cleanup-delete','cloud-cleanup-status']){
   assert.equal((ui.match(new RegExp('id="'+id+'"','g'))??[]).length,1);
   assert.ok(code.includes(id));
  }
- assert.match(local,/inspectLegacyIndexedDb/);
- assert.match(local,/export async function deleteLegacyIndexedDb\(/);
- const localCleanup=local.slice(local.indexOf('export async function deleteLegacyIndexedDb('));
- assert.doesNotMatch(localCleanup,/cloudVault\(|vault\.|recordSignature\(/,'local cleanup must not use OneDrive');
- assert.match(localCleanup,/indexedDB\.deleteDatabase\('payroll-local-v1'\)/);
- assert.doesNotMatch(localCleanup,/indexedDB\.deleteDatabase\(\s*[^'"\s]/);
  assert.match(code,/requiredText:'整理'/);
- console.log('PASS: cleanup controls and safe known-DB-only checks');
+ assert.doesNotMatch(local,/payroll-local-v1|LegacyIndexedDb/);
+ console.log('PASS: OneDrive cleanup controls remain and retired local DB is unreachable');
 }

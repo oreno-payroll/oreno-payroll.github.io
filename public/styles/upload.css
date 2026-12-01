@@ -12,7 +12,7 @@
 .zone-content {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 0; min-height: 242px; text-align: center;
-  border: 2px dashed #cbd7e9; border-radius: 14px;
+  border: 2px dashed #cbd7e9; border-radius: var(--radius-sm);
   background: radial-gradient(circle at 50% 0%, #f6f9ff 0%, #fff 62%);
   padding: 23px 24px 20px; transition: background .18s ease, border-color .18s ease, transform .18s ease;
 }
@@ -43,7 +43,7 @@
 .file-list-empty strong { font-size: 13px; font-weight: 850; }
 .file-list-empty p { color: var(--color-muted); font-size: 11px; line-height: 1.8; max-width: 230px; margin: 0; }
 .file-list { list-style: none; margin: 0; padding: 0 12px 14px; max-height: 590px; overflow: auto; }
-.file-list__item { display: flex; align-items: center; min-width: 0; border: 1px solid transparent; border-radius: 12px; margin: 0 0 5px; }
+.file-list__item { display: flex; align-items: center; min-width: 0; border: 1px solid transparent; border-radius: var(--radius-sm); margin: 0 0 5px; }
 .file-list__icon { flex: none; display: grid; place-items: center; width: 39px; height: 43px; color: var(--color-primary); background: #edf3ff; border-radius: 10px; }
 .file-list__icon .icon { width: 20px; height: 20px; }
 .file-list__text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 2px; }
@@ -70,7 +70,7 @@
 .review-empty__icon .icon { width: 28px; height: 28px; }
 .review-empty strong { max-width: 300px; font-size: 14px; font-weight: 850; }
 .review-empty p { max-width: 310px; color: var(--color-muted); font-size: 11px; margin: 9px 0 0; line-height: 1.8; }
-.selected-file { display: flex; align-items: center; gap: 11px; padding: 13px; background: #f7f9fd; border-radius: 12px; border: 1px solid #edf1f6; margin-bottom: 13px; }
+.selected-file { display: flex; align-items: center; gap: 11px; padding: 13px; background: #f7f9fd; border-radius: var(--radius-sm); border: 1px solid #edf1f6; margin-bottom: 13px; }
 .selected-file__icon { flex: none; width: 37px; height: 41px; border-radius: 9px; background: #eaf0fd; color: var(--color-primary); display: grid; place-items: center; }
 .selected-file__icon .icon { width: 19px; height: 19px; }
 .selected-file__name-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
@@ -186,7 +186,7 @@
 .analysis-issues__item--error { color: var(--color-danger); }
 .analysis-issues > p { margin: 9px 0 0; font-size: 10px; color: var(--state-warning-text); }
 .field--missing .field__label { color: var(--state-warning-text); }
-.field--missing .input { border-color: #e6b65d; background: #fffdf8; }
+.field--missing .input { border-color: #e6b65d; background-color: #fffdf8; }
 
 /* 賞与と給与の専用項目をそれぞれ必要なときだけ表示する。 */
 .review-panel .field[data-bonus-only][hidden],
@@ -302,8 +302,8 @@
   .review-panel .form-grid--two { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 /* PDF自動入力と手動入力を区別。通常のフォーム配置・余白を変更しない。 */
-.review-panel .field--auto .input { border-color: #8ea9dc; background: #f6f9ff; }
-.review-panel .field--manual .input { border-color: #c6d2df; background: #fff; }
+.review-panel .field--auto .input { border-color: #8ea9dc; background-color: #f6f9ff; }
+.review-panel .field--manual .input { border-color: #c6d2df; background-color: #fff; }
 .review-panel .field--auto .field__label::after { content: ' · PDF自動'; color: #3b65ae; font-size: 10px; font-weight: 600; }
 .review-panel .field--manual .field__label::after { content: ' · 手入力'; color: #687b91; font-size: 10px; font-weight: 600; }
 .progress-copy #progress-text { max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
@@ -347,7 +347,7 @@
   .upload-zone-card{padding:14px}
   .upload-zone-card #drop-zone{display:none}
   .mobile-file-picker-wrap{display:flex;flex-direction:column;align-items:stretch;gap:10px}
-  .mobile-file-picker{width:100%;min-height:50px;border-radius:12px;font-size:14px}
+  .mobile-file-picker{width:100%;min-height:50px;border-radius:var(--radius-sm);font-size:14px}
   .mobile-file-picker .icon{width:19px;height:19px}
   .mobile-file-picker-wrap p{margin:0;text-align:center;font-size:11px;line-height:1.65;color:var(--color-muted)}
 }

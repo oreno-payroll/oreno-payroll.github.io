@@ -13,5 +13,5 @@ assert.doesNotMatch(src,/syncIncome|inspectIncomeConsistency|toPublicIncomeRecor
 assert.match(src,/confirmAuthoritativeWrite/);
 assert.doesNotMatch(backup+ui,/payroll-income-(?:publish|cutover)/);
 assert.match(ui,/id="cloud-cleanup-check"/);
-assert.match(ui,/id="legacy-cleanup-check"/);
+assert.doesNotMatch(ui,/id="legacy-cleanup-check"/);
 console.log('PASS: Finance income fields, sync, manual republish and cleanup controls coexist');

@@ -18,7 +18,7 @@ MAX_TOTAL = 128 * 1024 * 1024
 MAX_ARCHIVE = MAX_TOTAL + 4 * 1024 * 1024
 MAX_COUNT = 1000
 NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\Z')
-TEXT = re.compile(r'\.(html|css|js|mjs|json|svg|txt|map)$', re.I)
+TEXT = re.compile(r'\.(html|css|js|mjs|json|webmanifest|svg|txt|map)$', re.I)
 
 
 def check(ok):

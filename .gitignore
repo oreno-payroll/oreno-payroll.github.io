@@ -35,9 +35,12 @@
 !/public/**/*.css
 !/public/release-notes.json
 
-# Only these two reviewed favicon assets are allowed; all other images remain ignored.
+# Only these reviewed application icon assets are allowed; all other images remain ignored.
 !/public/favicon.ico
 !/public/apple-touch-icon.png
+!/public/icon-192.png
+!/public/icon-512.png
+!/public/manifest.webmanifest
 
 # PDF閲覧用Service Workerだけは、JavaScriptを明示的にGit管理する。
 # ビルド成果物ではなく public/view/ にある原本ソース。

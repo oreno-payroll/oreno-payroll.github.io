@@ -5,7 +5,9 @@
   <script src="../frame-guard.js"></script>
 <script src="../theme.js"></script><title>設定 | Payroll</title>
   <link rel="icon" type="image/x-icon" href="../favicon.ico">
-  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png"><link rel="stylesheet" href="../styles/ress.css"><link rel="stylesheet" href="../styles/style.css"><link rel="stylesheet" href="../styles/vault.css?v=20261122-ui-consistency-v1"><script type="module" src="../backup.js"></script><script type="module" src="../release-history.js"></script>
+  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png">
+  <meta name="theme-color" content="#f5f7fb">
+  <link rel="manifest" href="../manifest.webmanifest"><link rel="stylesheet" href="../styles/ress.css"><link rel="stylesheet" href="../styles/style.css"><link rel="stylesheet" href="../styles/vault.css?v=20261122-ui-consistency-v1"><script type="module" src="../backup.js"></script><script type="module" src="../release-history.js"></script>
   <link rel="stylesheet" href="../styles/cloud.css"><link rel="stylesheet" href="../styles/theme.css"></head><body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <symbol id="icon-ledger" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18M12 8h5M12 12h5M12 16h4"/></symbol>
@@ -129,7 +131,7 @@
           <span class="password-field"><input id="restore-password" type="password" autocomplete="off" maxlength="512" placeholder="パスワード"><button type="button" class="password-visibility" data-toggle-password="restore-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span>
         </div>
         <button type="button" id="verify-button" class="btn btn--secondary backup-verify" disabled>ファイルを検証</button>
-        <p id="restore-preview" class="vault-info" aria-live="polite">.payroll / .zip</p>
+        <p id="restore-preview" class="vault-info" aria-live="polite">バックアップファイルを選択してください。</p>
         <div class="backup-card__footer backup-restore-actions" data-personal-restore-stage hidden>
           <h4>不足している明細を追加復元</h4>
           <p class="vault-info">現在の明細を上書き・削除せず、重複や判断できない明細を除外します。</p>
@@ -167,7 +169,7 @@
         <div class="backup-file-control"><label for="ye-restore-file" class="vault-file-label">バックアップファイル</label><input id="ye-restore-file" class="vault-file-input" type="file" accept=".payroll,application/octet-stream"></div>
         <div class="backup-secret-fields"><label for="ye-restore-password">復元パスワード</label><span class="password-field"><input id="ye-restore-password" type="password" maxlength="512" autocomplete="off"><button type="button" class="password-visibility" data-toggle-password="ye-restore-password" aria-label="パスワードを表示" aria-pressed="false">表示</button></span></div>
         <button type="button" class="btn btn--secondary backup-verify" id="ye-restore-verify">ファイルを検証</button>
-        <p class="vault-info" id="ye-restore-preview" aria-live="polite">暗号化バックアップを選択してください。</p>
+        <p class="vault-info" id="ye-restore-preview" aria-live="polite">バックアップファイルを選択してください。</p>
         <details id="ye-restore-people" class="ye-restore-people" hidden><summary id="ye-restore-people-summary">従業員別の復元内容</summary><ul id="ye-restore-people-list"></ul></details>
         <button type="button" id="ye-restore-recheck" class="btn btn--secondary" hidden disabled>OneDriveの復元状態を確認</button>
         <div id="ye-restore-diagnosis" class="vault-info ye-restore-diagnosis" role="status" aria-live="polite" hidden></div>
@@ -192,12 +194,11 @@
              <p id="backup-cloud-diagnostic" class="settings-redirect" role="note" hidden></p>
             <div class="settings-action-row"><button type="button" id="backup-cloud-reconnect" class="btn btn--secondary" hidden>Microsoftに再接続</button><button type="button" id="backup-cloud-login" class="btn btn--secondary" disabled>Microsoftに接続</button><button type="button" id="backup-cloud-logout" class="btn btn--danger-outline" hidden disabled>サインアウト</button></div>
           </div>
-          <details class="backup-cloud-settings__form" id="backup-cloud-advanced" open>
-            <summary>Microsoft接続の詳細設定</summary>
+          <div class="backup-cloud-settings__form" id="backup-cloud-advanced">
             <div class="backup-cloud-settings__fields"><label for="backup-cloud-client-id">Microsoft Entra Client ID</label>
             <div class="backup-cloud-settings__input"><input id="backup-cloud-client-id" type="text" autocomplete="off" spellcheck="false" inputmode="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"><button type="button" id="backup-cloud-save" class="btn btn--secondary">保存</button></div>
             <p class="settings-redirect">リダイレクトURI <code id="backup-cloud-redirect-uri"></code></p></div>
-          </details>
+          </div>
         </div>
         <div class="settings-remember-browser" aria-labelledby="remember-browser-title">
           <strong id="remember-browser-title">このブラウザを記憶</strong>
@@ -263,30 +264,14 @@
         <p class="settings-note">最新版を読み直し、明細・原本・鍵変更の状態を確認してから作業を再開してください。</p>
         </details>
       </section>
-      <section class="settings-details-column settings-legacy" aria-labelledby="settings-legacy-title">
-        <h3 id="settings-legacy-title">旧データの整理・移行</h3>
-        <details class="settings-recovery-details"><summary>以前のバージョンのデータを確認する</summary>
-        <div class="settings-legacy-subsection" aria-labelledby="settings-local-legacy-title">
-          <h4 id="settings-local-legacy-title">旧ブラウザ保存データ</h4>
-          <p class="settings-legacy-caption">削除前にOneDriveの明細とPDF原本を照合し、一致しない場合は削除を中断します。</p>
-          <div class="settings-legacy-actions">
-            <button type="button" id="legacy-cleanup-check" class="btn btn--secondary">旧データを検査</button>
-            <button type="button" id="migrate-legacy-cloud" class="btn btn--secondary">旧データを確認・移行</button>
-            <button type="button" id="legacy-cleanup-delete" class="btn btn--danger-outline">旧データを削除</button>
-          </div>
-          <p id="migrate-legacy-cloud-status" class="vault-status" role="status" aria-live="polite"></p>
-          <p id="legacy-cleanup-status" class="vault-status" role="status" aria-live="polite"></p>
+      <section class="settings-details-column settings-legacy" aria-labelledby="settings-cloud-legacy-title">
+        <h3 id="settings-cloud-legacy-title">OneDriveの旧暗号データ</h3>
+        <p class="settings-note">現在のデータを照合して、旧暗号データをごみ箱へ移動します。</p>
+        <div class="settings-action-row">
+          <button type="button" id="cloud-cleanup-check" class="btn btn--secondary">削除対象を確認</button>
+          <button type="button" id="cloud-cleanup-delete" class="btn btn--danger-outline" hidden disabled>旧暗号データをごみ箱へ移動</button>
         </div>
-        <div class="settings-legacy-subsection" aria-labelledby="settings-cloud-legacy-title">
-          <h4 id="settings-cloud-legacy-title">OneDriveの旧暗号データ</h4>
-          <p class="settings-legacy-caption">現在のデータを照合して、旧暗号データをごみ箱へ移動します。</p>
-          <div class="settings-legacy-actions">
-            <button type="button" id="cloud-cleanup-check" class="btn btn--secondary">削除対象を確認</button>
-            <button type="button" id="cloud-cleanup-delete" class="btn btn--danger-outline" hidden disabled>旧暗号データをごみ箱へ移動</button>
-          </div>
-          <p id="cloud-cleanup-status" class="vault-status" role="status" aria-live="polite"></p>
-        </div>
-        </details>
+        <p id="cloud-cleanup-status" class="vault-status" role="status" aria-live="polite"></p>
       </section>
       <section class="settings-details-column settings-detached-originals" aria-labelledby="settings-detached-title">
         <h3 id="settings-detached-title">明細に紐付いていないPDF原本</h3>

@@ -28,9 +28,9 @@
   --state-success-bg: #e9f5f1;
   --shadow-card: 0 4px 24px rgba(25, 41, 72, .035);
   --shadow-focus: 0 0 0 3px rgba(49, 91, 212, .18);
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235e6d84' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --radius-sm: 9px;
   --radius-md: 14px;
-  --radius-lg: 20px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -121,7 +121,7 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 .card {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
 }
 .select {
@@ -134,7 +134,7 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
   color: var(--color-text);
   font-size: 13px;
   font-weight: 700;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235e6d84' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: var(--select-chevron);
   background-repeat: no-repeat;
   background-position: right 11px center;
 }
@@ -193,6 +193,15 @@ h1, h2, h3 { line-height: 1.35; letter-spacing: -.025em; }
 .input:focus, .textarea:focus { outline: 0; border-color: var(--color-primary); box-shadow: var(--shadow-focus); }
 .input::placeholder, .textarea::placeholder { color: #a1adbe; }
 .input:disabled { background: #f4f6f9; color: var(--color-muted); }
+/* Input-styled native selects share the same single chevron as .select. */
+select.input, select.input:disabled {
+  -webkit-appearance: none; appearance: none;
+  padding-right: 38px;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 16px 16px;
+}
 .textarea { resize: vertical; min-height: 95px; }
 .form-help { font-size: 11px; color: var(--color-muted); }
 .inline-link { display: inline-flex; gap: 5px; align-items: center; font-weight: 750; color: var(--color-primary); }

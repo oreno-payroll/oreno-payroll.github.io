@@ -26,6 +26,7 @@ interface Msal {
  getActiveAccount():Account|null;
  setActiveAccount(account:Account):void;
  loginRedirect(request:{scopes:string[];prompt?:string}):Promise<void>;
+ ssoSilent(request:{scopes:string[]}):Promise<Token>;
  acquireTokenSilent(request:{scopes:string[];account:Account;forceRefresh?:boolean}):Promise<Token>;
  acquireTokenRedirect(request:{scopes:string[];account:Account}):Promise<void>;
  logoutRedirect(request?:{postLogoutRedirectUri?:string}):Promise<void>;
@@ -107,7 +108,7 @@ function account(app:Msal):Account|undefined {
  const accounts=app.getAllAccounts();
  return pickPayrollAccount(accounts,previousAccountId(clientId()),app.getActiveAccount(),null);
 }
-async function getMsal():Promise<Msal> {
+async function getMsal(allowSessionRestore=true):Promise<Msal> {
  const id=clientId(),startAuthEpoch=authEpoch();
  if(msal&&msalClientId===id)return msal;
  if(msalClientId!==id){msal=undefined;msalClientId=undefined;}
@@ -125,7 +126,26 @@ async function getMsal():Promise<Msal> {
   const result=await app.handleRedirectPromise();
   if(clientId()!==id||authEpoch()!==startAuthEpoch)throw new MicrosoftSignInRequiredError();
   const intent=consumeRedirectIntent(id);
-  const selected=selectPayrollAccountAfterRedirect(app.getAllAccounts(),previousAccountId(id),app.getActiveAccount(),result?.account??null,intent);
+  const pinned=previousAccountId(id);
+  let selected=selectPayrollAccountAfterRedirect(app.getAllAccounts(),pinned,app.getActiveAccount(),result?.account??null,intent);
+  // One attempt per initialization, shared by all callers through pending.
+  // Never restore an unknown account, or interfere with an explicit OAuth redirect.
+  if(!selected&&pinned&&!result&&!intent&&allowSessionRestore&&!offline()&&tabLocks.check()){
+   const startLockEpoch=tabLocks.epoch();
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   try{
+    // MSAL v5 uses the existing dedicated redirect bridge; no top-level redirect.
+    const restored=await Promise.race([
+     app.ssoSilent({scopes:SCOPES}),
+     new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),8_000);}),
+    ]);
+    if(restored?.accessToken&&restored.account?.homeAccountId===pinned&&
+       app.getAllAccounts().some(user=>user.homeAccountId===pinned))selected=restored.account;
+   }catch{/* Interaction required, blocked cookies or network failure: use the existing manual gate. */}
+   finally{if(timer!==undefined)clearTimeout(timer);}
+   requireCurrentLockEpoch(startLockEpoch);
+   if(previousAccountId(id)!==pinned)throw new MicrosoftSignInRequiredError();
+  }
   if(clientId()!==id||authEpoch()!==startAuthEpoch)throw new MicrosoftSignInRequiredError('Microsoftの接続設定が変更されました。再接続してください。');
   if(selected){
    // A missing or changed pin cannot prove that a restored tab belongs to the same user.
@@ -799,7 +819,7 @@ export async function signOutMicrosoftAccount(onRedirectReady?:()=>void):Promise
   clearSharedWorkerKeys:()=>clearAllKeys(),
   clearRememberedBrowserKeys:()=>forgetAllRememberedBrowserKeys(),
   logoutMicrosoft:async()=>{
-   const app=await getMsal();
+   const app=await getMsal(false);
    // getMsal may pin an account during initialization: remove that pin as well.
    try{localStorage.removeItem(rememberedAccountKey(clientId()));}catch{}
    // Disable the edit-page navigation warning only after local keys are erased.

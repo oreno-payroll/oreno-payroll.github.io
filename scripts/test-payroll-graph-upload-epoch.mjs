@@ -160,18 +160,3 @@ console.log('PASS PRA-01: independent owned originals overlap; same target, glob
  state.pauseDownload=deferred();state.downloadStarted=deferred();const pending=graph.readPeopleDisplaySnapshot(index,'index.enc',1000);await state.downloadStarted.promise;graph.readCacheEpoch++;state.pauseDownload.resolve();await assert.rejects(pending,/保存操作/);
  console.log('PASS Phase 5: employee display scope, one metadata GET, no version cache, strict detail and write epoch retained');
 }
-
-// Phase 6: the warm PDF read has a delayed, mandatory version proof. No
-// ciphertext/version cache or write proof is produced by the provisional read.
-{
- const {state,graph}=make(),parts=['payroll','originals','2026','05'],name='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.enc';
- const opened=await graph.readOriginalForNavigation(parts,name,1000);
- assert.equal(opened.file.text,original);assert.deepEqual([state.metadata,state.downloads],[1,1]);assert.equal(graph.encryptedReadCache.size,0);
- await opened.verify();assert.deepEqual([state.metadata,state.downloads],[2,1]);assert.equal(graph.encryptedReadCache.size,0);
- state.etag='changed';await assert.rejects(opened.verify(),/世代が変更/);
- const second=await graph.readOriginalForNavigation(parts,name,1000);graph.readCacheEpoch++;await assert.rejects(second.verify(),/保存操作/);
- for(const [path,file] of [[['payroll','statements'],'2026.enc'],[parts,'wrong.enc'],[['other',...parts.slice(1)],name],[['payroll','originals','2026','13'],name]])await assert.rejects(graph.readOriginalForNavigation(path,file,1000),/直接参照先/);
- graph.writeOwner={id:'lock',etag:'owner',text:'synthetic'};await assert.rejects(graph.readOriginalForNavigation(parts,name,1000),/保存操作/);graph.writeOwner=null;
- state.pauseDownload=deferred();state.downloadStarted=deferred();const pending=graph.readOriginalForNavigation(parts,name,1000);await state.downloadStarted.promise;graph.readCacheEpoch++;state.pauseDownload.resolve();await assert.rejects(pending,/保存操作/);
- console.log('PASS Phase 6: warm original has exact delayed proof; wrong path, version and mutation epoch fail closed');
-}

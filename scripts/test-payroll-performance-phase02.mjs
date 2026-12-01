@@ -46,7 +46,7 @@ const parent=['payroll','versions','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','year-
 let currentAccess={path:parent,key:{},salt:'synthetic-salt',graph};
 let navigationEpoch='fixture-epoch',navigationCache=null,navigationAuthorized=true;
 const navigationVault={yearEndAccess:async()=>{calls.access++;return currentAccess;},
- readPeopleNavigation:async path=>navigationCache?.path===path.join('/')?structuredClone(navigationCache.data):null,
+ previewPeopleNavigation:async()=>navigationCache?.path===currentAccess.path.join('/')?structuredClone(navigationCache.data):null,
  rememberPeopleNavigation:async(path,data,epoch)=>{if(epoch===navigationEpoch)navigationCache={path:path.join('/'),data:structuredClone(data)};}};
 const sandbox={
  crypto:webcrypto,Blob,TextDecoder,TextEncoder,Uint8Array,Number,Set,Map,Date,Error,JSON,Buffer,Promise,structuredClone,
@@ -90,11 +90,11 @@ assert.equal(count(calls.body,'/index.enc'),1,'employee index remains freshly do
 assert.ok(reusedMs<initialMs,`mocked 24ms downloads must improve: ${initialMs.toFixed(1)}ms → ${reusedMs.toFixed(1)}ms`);
 console.log(`[Synthetic Graph] directory (3 people): profile ciphertext 3 → 0, metadata 0 → 3, elapsed ${initialMs.toFixed(1)}ms → ${reusedMs.toFixed(1)}ms`);
 // Navigation cache is separate from the ordinary fresh repository API. A new
-// page can display the validated directory after the live root scope check.
+// screen can display the validated directory from the same unlocked SPA vault.
 const warmRepo=new api.YearEndRepository();reset();await warmRepo.people(true);
 assert.equal(count(calls.body,'/profile.enc'),3);
 reset();const fromNavigation=await new api.YearEndRepository().people(true);
-assert.equal(fromNavigation.length,3);assert.equal(calls.access,1);
+assert.equal(fromNavigation.length,3);assert.equal(calls.access,0);
 assert.equal(calls.body.length,0);assert.equal(calls.meta.length,0);
 fromNavigation[0].displayName='UNSAVED SYNTHETIC EDIT';
 assert.notEqual((await new api.YearEndRepository().people(true))[0].displayName,fromNavigation[0].displayName);
@@ -222,15 +222,15 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
  const oldAccess=navigationVault.yearEndAccess;
  navigationCache={path:parent.join('/'),data:first.map(p=>({...p}))};
  navigationVault.previewPeopleNavigation=async()=>structuredClone(navigationCache.data);
- let previewed=false,rootCalls=0;
+ let rootCalls=0;
  navigationVault.yearEndAccess=async()=>{rootCalls++;throw Error('synthetic live root failure');};
- const cachedRepo=new api.YearEndRepository();assert.equal((await cachedRepo.people(true,false,undefined,list=>{assert.equal(list.length,3);previewed=true;})).length,3);assert.equal(previewed,true);assert.equal(rootCalls,0);
+ const cachedRepo=new api.YearEndRepository();assert.equal((await cachedRepo.people(true,false)).length,3);assert.equal(rootCalls,0);
  await assert.rejects(cachedRepo.year(id,2026),/live root failure/);await assert.rejects(cachedRepo.people(true,true),/live root failure/);assert.equal(rootCalls,2);
- navigationVault.yearEndAccess=oldAccess;delete navigationVault.previewPeopleNavigation;
- navigationAuthorized=false;let paints=0;
+ navigationVault.yearEndAccess=oldAccess;navigationVault.previewPeopleNavigation=async()=>navigationCache?.path===currentAccess.path.join('/')?structuredClone(navigationCache.data):null;
+ navigationAuthorized=false;
  navigationVault.previewPeopleNavigation=async()=>structuredClone(navigationCache.data);
- await assert.rejects(new api.YearEndRepository().people(true,false,undefined,()=>paints++),/接続状態/);
- assert.equal(paints,0);navigationAuthorized=true;delete navigationVault.previewPeopleNavigation;
+ await assert.rejects(new api.YearEndRepository().people(true,false),/接続状態/);
+ navigationAuthorized=true;navigationVault.previewPeopleNavigation=async()=>navigationCache?.path===currentAccess.path.join('/')?structuredClone(navigationCache.data):null;
  console.log('PASS Phase 6: cached directory is immediately selectable; detail and explicit refresh still require live root; unauthorized cache refused');
 }
 // Parallel profile/index reads and live verified index reuse. The index may

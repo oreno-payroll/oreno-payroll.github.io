@@ -7,7 +7,7 @@ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const strip=s=>stripTypeScriptTypes(s.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,''),{mode:'strip'});
 const loc=new URL('https://example.test/edit/index.html?id=7&fy=2025&hintYear=2024');
 const window={location:loc,history:{state:null,replaceState(_state,_unused,url){loc.href=url;}}};
-const routes=runInNewContext(strip(read('src/ui/navigationParams.ts'))+'\n({readNavigationParams,replaceNavigationParams,migrateLegacyNavigation})',{URL,URLSearchParams,window});
+const routes=runInNewContext(strip(read('src/ui/navigationParams.ts'))+'\n({readNavigationParams,replaceNavigationParams,migrateLegacyNavigation,activateScreenLocation,navigationLocation,resolveScreenHref,replaceScreenFragment})',{URL,URLSearchParams,window});
 const editKeys=['id','mode','year','fy','hintYear'];
 let params=routes.readNavigationParams(loc,editKeys);
 assert.equal(params.get('id'),'7');assert.equal(params.get('fy'),'2025');assert.equal(params.get('hintYear'),'2024');
@@ -34,28 +34,42 @@ assert.match(main,/pdf: await getOriginalForVerifiedEdit\(record\.id, recordSign
 assert.match(edit,/pdf:await getOriginalForVerifiedEdit/);
 assert.doesNotMatch(view,/(?:document|reader)\.title\s*=\s*(?:record|payload)\.fileName/);
 assert.ok(view.indexOf("params.delete('handoff')")<view.indexOf('await receiveYearEndPdf'));
-console.log('PASS: fragment routes, legacy migration, untrusted query ticket rejection, fixed title and verified UI path');
+// Normal SPA route metadata is not written into the displayed address.
+loc.href='https://example.test/payroll/index.html';
+window.history.state={payrollRouteIndex:3,payrollRoute:'/payroll/edit/index.html?id=9&fy=2025'};
+window.history.replaceState=(state,_unused,url)=>{window.history.state=state;if(url)loc.href=url;};
+routes.activateScreenLocation(new URL('https://example.test/payroll/edit/index.html?id=9&fy=2025'),3);
+params=routes.readNavigationParams(loc,editKeys);assert.equal(params.get('id'),'9');
+routes.migrateLegacyNavigation(params,editKeys);
+assert.equal(loc.href,'https://example.test/payroll/index.html');
+assert.equal(window.history.state.payrollRoute,'/payroll/edit/index.html#id=9&fy=2025');
+assert.equal(routes.resolveScreenHref('../view/index.html#id=9'),'https://example.test/payroll/view/index.html#id=9');
+window.history.state={payrollRouteIndex:2,payrollRoute:'/payroll/backup/index.html'};
+routes.replaceNavigationParams(new URLSearchParams({id:'8'}),editKeys);
+assert.equal(window.history.state.payrollRoute,'/payroll/backup/index.html','old async screen cannot overwrite destination history');
+routes.activateScreenLocation(new URL('https://example.test/payroll/backup/index.html'),2);
+routes.replaceScreenFragment('#employers');assert.equal(loc.href,'https://example.test/payroll/index.html');
+assert.equal(routes.navigationLocation().hash,'#employers');assert.equal(window.history.state.payrollRoute,'/payroll/backup/index.html#employers');
+assert.equal(routes.resolveScreenHref('../release-notes.json'),'https://example.test/payroll/release-notes.json');
+console.log('PASS: fragment routes, legacy migration, untrusted query ticket rejection, fixed address and verified UI path');
 const pdf=new Blob(['%PDF-1.7 synthetic-only'],{type:'application/pdf'});
 const rec={id:7,savedAt:'2026-01-01',revision:1,fileName:'synthetic-only.pdf',form:{targetMonth:'2026-01'},pages:1,pdfSize:pdf.size,pdfType:pdf.type,fileHash:'a'.repeat(64),warningsAcknowledged:true,originalId:'fixture-one',originalMonth:'2026-01'};
-let before,after,reads,downloads,failAt;
+let cached,remote,reads,downloads,failLookup,failOriginal;
 const vault={
- async pdfNavigationCandidate(){return null;},
- async refresh(opts){assert.equal(opts.forceFresh,true);assert.equal(opts.reuseVerifiedYears,true);assert.equal(opts.bulkYearMetadata,true);reads++;if(failAt===reads)throw Error('fixture network failure');return structuredClone(reads===1?before:after);},
- records(){throw Error('single viewer must not use a stale in-memory snapshot');},
- async original(record){downloads++;assert.equal(record.id,7);return pdf;},
+ pdfDisplayRecord(){return cached;},
+ async refresh(opts){assert.equal(opts.forceFresh,true);assert.equal(opts.reuseVerifiedYears,true);assert.equal(opts.bulkYearMetadata,true);reads++;if(failLookup)throw Error('fixture network failure');return structuredClone(remote);},
+ async readDisplayOriginal(record){downloads++;assert.equal(record.id,7);if(failOriginal)throw Error('fixture original failure');return pdf;},
 };
 const api=runInNewContext(strip(read('src/storage/payrollStore.ts'))+'\n({getOriginalForVerifiedEdit,getRecord,recordSignature})',{cloudVault:async()=>vault,Blob,structuredClone,beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}})});
 const signature=api.recordSignature(rec);
-const setup=(a,b,fail=0)=>{before=a;after=b;reads=downloads=0;failAt=fail;};
+const setup=(a,b)=>{cached=a;remote=b;reads=downloads=0;failLookup=failOriginal=false;};
 for(const get of [()=>api.getOriginalForVerifiedEdit(7,signature),()=>api.getRecord(7)]){
- setup([rec],[rec]);const got=await get();assert.equal(got instanceof Blob?got:got.pdf,pdf);assert.equal(reads,2);assert.equal(downloads,1);
- for(const changed of [[],[{...rec,revision:2}],[{...rec,originalId:'fixture-two'}],[{...rec,originalMonth:'2026-02'}]]){
-  setup([rec],changed);await assert.rejects(get,/PDF取得中に明細が更新/);assert.equal(reads,2);assert.equal(downloads,1);
- }
- setup([rec],[rec],2);await assert.rejects(get,/network failure/);assert.equal(downloads,1);
- setup([rec],[rec],1);await assert.rejects(get,/network failure/);assert.equal(downloads,0);
+ setup(rec,[]);failLookup=true;const got=await get();assert.equal(got instanceof Blob?got:got.pdf,pdf);assert.equal(reads,0);assert.equal(downloads,1);
+ setup(undefined,[rec]);await get();assert.equal(reads,1);assert.equal(downloads,1);
+ setup(undefined,[rec]);failLookup=true;await assert.rejects(get,/network failure/);assert.equal(downloads,0);
+ setup(rec,[]);failOriginal=true;await assert.rejects(get,/original failure/);assert.equal(reads,0);assert.equal(downloads,1);
 }
-setup([],[]);await assert.rejects(api.getOriginalForVerifiedEdit(7,signature),/更新/);assert.equal(downloads,0);
-setup([],[]);assert.equal(await api.getRecord(7),undefined);assert.equal(downloads,0);
-setup([{...rec,revision:2}],[rec]);await assert.rejects(api.getOriginalForVerifiedEdit(7,signature),/更新/);assert.equal(downloads,0);
-console.log('PASS: stale/deleted records, changed original reference, and network failures never release PDF');
+setup(undefined,[]);await assert.rejects(api.getOriginalForVerifiedEdit(7,signature),/更新/);assert.equal(downloads,0);
+setup(undefined,[]);assert.equal(await api.getRecord(7),undefined);assert.equal(downloads,0);
+setup({...rec,revision:2},[rec]);await assert.rejects(api.getOriginalForVerifiedEdit(7,signature),/更新/);assert.equal(downloads,0);
+console.log('PASS: cached reference uses no inventory, cold lookup uses one, missing or mismatched record and original failure reject');

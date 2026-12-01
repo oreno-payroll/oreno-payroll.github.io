@@ -1,3 +1,4 @@
+import {resolveScreenHref} from './ui/navigationParams';
 /** Read-only settings feature, deliberately independent of auth and cloud storage. */
 const labels={features:'新機能',ux:'UI・UXの改善',fixes:'不具合修正',security:'セキュリティ・信頼性の向上',internal:'性能・内部処理の改善'} as const;
 type Release={version:string;title:string;summary:string;date?:string;dateKind?:'published'|'merged';sections:Partial<Record<keyof typeof labels,string[]>>;stats?:{files:number;additions:number;deletions:number};link?:string};
@@ -12,12 +13,14 @@ function isRelease(value:unknown):value is Release {
 function element<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string,cls?:string):HTMLElementTagNameMap[K]{
  const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;
 }
+export function mountReleaseHistory(signal?:AbortSignal):void{
 const trigger=document.querySelector<HTMLButtonElement>('#settings-version');
 const dialog=document.querySelector<HTMLDialogElement>('#release-history-dialog');
 const content=document.querySelector<HTMLElement>('#release-history-content');
 const close=document.querySelector<HTMLButtonElement>('#release-history-close');
 if(trigger&&dialog&&content&&close){
  let request:AbortController|undefined;
+ signal?.addEventListener('abort',()=>request?.abort(),{once:true});
  const show=async()=>{
   if(dialog.open)return;
   content.replaceChildren(element('p','履歴を読み込み中…'));
@@ -25,7 +28,7 @@ if(trigger&&dialog&&content&&close){
   close.focus();
   request?.abort();const controller=new AbortController();request=controller;
   try{
-   const response=await fetch(new URL('../release-notes.json',document.baseURI),{signal:controller.signal,credentials:'same-origin',redirect:'error',cache:'no-cache'});
+   const response=await fetch(new URL(resolveScreenHref('../release-notes.json'),document.baseURI),{signal:controller.signal,credentials:'same-origin',redirect:'error',cache:'no-cache'});
    if(!response.ok)throw new Error('history unavailable');
    const notes:unknown=await response.json();
    if(!Array.isArray(notes)||!notes.length||!notes.every(isRelease))throw new Error('invalid history');
@@ -62,4 +65,4 @@ if(trigger&&dialog&&content&&close){
  dialog.addEventListener('close',()=>{if(dialog.open)return;request?.abort();trigger.focus({preventScroll:true});});
 }
 
-export {};
+}

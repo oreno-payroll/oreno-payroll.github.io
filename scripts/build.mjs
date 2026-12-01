@@ -5,6 +5,7 @@
  * Live Serverはdist/を公開ルートにする。
  */
 import * as esbuild from "esbuild";
+import { legacyEntryHtml, legacyScreenEntries } from "./spa-entries.mjs";
 import { writeChangelog } from "./generate-changelog.mjs";
 import { watch } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -33,6 +34,9 @@ const options = {
   outdir: distDir,
   entryNames: "[name]",
   bundle: true,
+  splitting: true,
+  loader: { ".html": "text", ".css": "text" },
+  chunkNames: "payroll-shared-[hash]",
   format: "esm",
   platform: "browser",
   target: "es2022",
@@ -60,6 +64,11 @@ writeChangelog();
 await fs.rm(distDir, { recursive: true, force: true });
 await fs.mkdir(distDir, { recursive: true });
 await fs.cp(publicDir, distDir, { recursive: true, force: true });
+async function syncLegacyEntries(){
+  const html=legacyEntryHtml(await fs.readFile(path.join(publicDir,'index.html'),'utf8'));
+  for(const rel of legacyScreenEntries)await fs.writeFile(path.join(distDir,rel),html,'utf8');
+}
+await syncLegacyEntries();
 await fs.copyFile(
   path.join(root, "node_modules/pdfjs-dist/build/pdf.worker.min.mjs"),
   path.join(distDir, "pdf.worker.min.mjs"),
@@ -113,6 +122,7 @@ if (!watchMode) {
       if (!filename) {
         writeChangelog();
         await fs.cp(publicDir, distDir, { recursive: true, force: true });
+        await syncLegacyEntries();
         console.log("[dev] public/ を同期しました。");
         return;
       }
@@ -125,12 +135,17 @@ if (!watchMode) {
 
       try {
         const info = await fs.stat(src);
-        if (info.isDirectory()) {
+        if (legacyScreenEntries.includes(rel)) {
+          // esbuild watches the template import. Never expose the old page as
+          // a separate app while syncing the reviewed source template.
+          await syncLegacyEntries();
+        } else if (info.isDirectory()) {
           await fs.cp(src, dest, { recursive: true, force: true });
         } else {
           await fs.mkdir(path.dirname(dest), { recursive: true });
           await fs.copyFile(src, dest);
         }
+        if(rel==="index.html"||info.isDirectory())await syncLegacyEntries();
         console.log(`[dev] public/${rel} を反映しました。`);
       } catch (error) {
         if (error?.code === "ENOENT") {

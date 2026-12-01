@@ -140,7 +140,7 @@ class FakeGraph {
  assert.match(auth,/expiresAt-60_000/);
  assert.match(auth,/tokenPending/);
  assert.match(auth,/tokenCache=undefined;tokenPending=undefined/);
- assert.match(store,/dashboardStartup:true/);
+ assert.match(store,/vault\.loadDisplayYears\(/);
  assert.match(home,/onProgress:message=>/);
  assert.match(home,/aria-busy/);
  console.log('PASS: expiring in-memory token cache, progress UI, no persistent salary storage');

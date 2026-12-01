@@ -9,7 +9,7 @@ import { observePdfSender } from './cloud/perf';
 import {readNavigationParams,replaceNavigationParams,migrateLegacyNavigation} from './ui/navigationParams';
 import { capturePdfHandoffAuthorization,captureOperationAuthorization } from './cloud/auth';
 /** 給与ダッシュボード：OneDrive暗号化保管庫の解析JSONから集計する。 */
-import { deleteRecords, getOriginalForVerifiedEdit, getOriginalForBatchExport, loadRecordSummaries, summaryCacheInfo, recordSignature, type SavedPayrollRecord, type SavedPayrollSummary } from './storage/payrollStore';
+import { deleteRecords, getOriginalForVerifiedEdit, getOriginalForBatchExport, loadRecordSummaries, assertSummaryDisplayCurrent, recordSignature, type SavedPayrollRecord, type SavedPayrollSummary } from './storage/payrollStore';
 import {PayrollPartialSuccessError} from './storage/operationError';
 import {incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
 import {mutationEpoch,authEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
@@ -26,6 +26,10 @@ import {employerDisplayName,legacyEmployers,type LegacyEmployer} from './ui/empl
 import type {EmployerEntry} from './storage/employerDirectory';
 import {SALARY_FORECAST_LABELS} from './storage/employerForecast';
 
+import {registerPage,type ScreenScope} from './ui/spa';
+import './edit'; // Register the frequently used editor with the canonical application build.
+
+function mountScreen(scope:ScreenScope):void{
 type Job = 'main' | 'side';
 type PeriodMode = 'fiscal' | 'calendar';
 
@@ -79,6 +83,8 @@ function editPeriodQuery(): string {
   return new URLSearchParams({mode:periodMode,year:yearSelect.value,bonus:bonusToggle.checked?'1':'0',forecast:forecastToggle.checked?'1':'0',kind:statementKind}).toString();
 }
 let saved: SavedPayrollSummary[] = [];
+let registeredYears:string[]=[];
+let displayedYear=initialYear??currentPeriodYear();
 let employerDirectory:EmployerEntry[]=[];
 let legacyDirectory:LegacyEmployer[]=[];
 function employerName(record:SavedPayrollSummary):string{return employerDisplayName(employerDirectory,record.employerId,record.form.job,legacyDirectory);}
@@ -92,7 +98,7 @@ function updateDeletionControls():void{
   button.disabled=deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale;
  });
 }
-window.addEventListener('beforeunload',event=>{if(deletingRecordIds.size){event.preventDefault();event.returnValue='';}});
+scope.on(window,'beforeunload',event=>{if(deletingRecordIds.size){event.preventDefault();event.returnValue='';}});
 async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButtonElement):Promise<void>{
  if(deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale)return;
  const targets=[{id:record.id,signature:recordSignature(record)}],authorized=captureOperationAuthorization();
@@ -134,6 +140,7 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
 }
 const sideZipButton = required<HTMLButtonElement>('#download-side-zip');
 let exportingSideZip = false;
+let pendingDownloads=0;
 const initialKind=searchParams.get('kind');
 let statementKind: StatementKindFilter = initialKind==='salary'||initialKind==='bonus'?initialKind:'all';
 for(const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]')))input.checked=input.value===statementKind;
@@ -199,12 +206,12 @@ sideZipButton.addEventListener('click', async () => {
 
 function updateYearOptions(): void {
   const currentYear = currentPeriodYear();
-  const years = new Set<number>([currentYear, currentYear + 1]);
-  for (const item of saved) {
-    const year = periodMode === 'fiscal'
-      ? fiscalYearOfTargetMonth(item.form.targetMonth)
-      : calendarYearOfPaymentDate(item.form.paymentDate);
-    if (year !== null) years.add(year);
+  const years = new Set<number>([currentYear, currentYear + 1,...registeredYears.map(Number)]);
+  // Fiscal options come from the authenticated index, including empty/unloaded shards.
+  // Calendar mode has complete coverage and may contain payment years outside it.
+  if(periodMode==='calendar')for (const item of saved) {
+    const year=calendarYearOfPaymentDate(item.form.paymentDate);
+    if(year!==null)years.add(year);
   }
   const active = yearSelect.value === '' ? (initialYear ?? currentYear) : Number(yearSelect.value);
   years.add(active);
@@ -436,13 +443,13 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
     download.title = '原本PDFをダウンロード';
     download.addEventListener('click', async () => {
       if (download.disabled) return;
-      download.disabled = true;
+      download.disabled = true;pendingDownloads++;
       const noticeScope=appStatus.begin('pdf-download',record),authorized=captureOperationAuthorization();
       appStatus.show('loading','PDF原本を取得しています…',false,{scope:noticeScope});
       try {
-        // Revalidate the complete annual inventory and the displayed signature
-        // both before and after fetching the hash-verified original PDF.
+        // Fetch only the hash-verified original for the displayed statement.
         const pdf = await getOriginalForVerifiedEdit(record.id, recordSignature(record));
+        if(!authorized())return;
         const url = URL.createObjectURL(pdf);
         const anchor = document.createElement('a');
         anchor.href = url;
@@ -454,7 +461,7 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
         if(authorized())appStatus.show('success','PDFのダウンロードを開始しました',false,{scope:noticeScope});
       } catch (error) {
         if(authorized())appStatus.show('error',`PDFのダウンロードに失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
-      } finally { download.disabled = false; }
+      } finally { download.disabled = false;pendingDownloads--; }
     });
     const edit = document.createElement('a');
     edit.className = 'btn btn--icon';
@@ -559,16 +566,12 @@ function render(): void {
   updateDeletionControls();
 }
 function changeMode(mode: PeriodMode): void {
-  if (!dashboardHasView || periodMode === mode) return;
-  periodMode = mode;
-  visibleCounts.main = 50; visibleCounts.side = 50;
-  updateYearOptions();
-  persistPeriodSelection();
-  render();
+  if (!dashboardHasView || dashboardLoading || periodMode === mode) return;
+  void refreshDashboard(false,undefined,undefined,{year:displayedYear,mode,forecast:forecastToggle.checked});
 }
 fiscalModeButton.addEventListener('click', () => changeMode('fiscal'));
 calendarModeButton.addEventListener('click', () => changeMode('calendar'));
-yearSelect.addEventListener('change', () => { if(!dashboardHasView)return; visibleCounts.main = 50; visibleCounts.side = 50; persistPeriodSelection(); render(); });
+yearSelect.addEventListener('change', () => { const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);if(!dashboardHasView||dashboardLoading||year===displayedYear)return;void refreshDashboard(false,undefined,undefined,{year,mode:periodMode,forecast:forecastToggle.checked}); });
 bonusToggle.addEventListener('change', () => {if(dashboardHasView){persistPeriodSelection();render();}});
 for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))) {
   input.addEventListener('change', () => {
@@ -578,18 +581,17 @@ for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('inpu
     if (dashboardHasView) {persistPeriodSelection();render();}
   });
 }
-forecastToggle.addEventListener('change', () => { forecastPanel.open=false; if(dashboardHasView){persistPeriodSelection();render();} });
-let dashboardValidUntil=0;
+forecastToggle.addEventListener('change', () => {const forecast=forecastToggle.checked;forecastToggle.checked=!forecast;if(!dashboardHasView||dashboardLoading)return;forecastPanel.open=false;void refreshDashboard(false,undefined,undefined,{year:displayedYear,mode:periodMode,forecast}); });
 let dashboardMutationEpoch='';
 let dashboardLoading=false;
 let dashboardHasView=false;
 let dashboardStale=false;
 function updatePeriodControls():void{
- const disabled=!dashboardHasView;
+ const disabled=!dashboardHasView||dashboardLoading;
  for(const control of [yearSelect,fiscalModeButton,calendarModeButton,bonusToggle,forecastToggle,...Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))])control.disabled=disabled;
 }
-async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>): Promise<void> {
-  if(dashboardLoading||deletionBusy())return;
+async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>,selection?:{year:number;mode:PeriodMode;forecast:boolean}): Promise<void> {
+  if(dashboardLoading||deletionBusy()||(selection&&exportingSideZip))return;
   const hadView=dashboardHasView;
   dashboardLoading=true;
   if(!hadView){registrationPanel.hidden = true;renderList('main',[],'読み込み中…');renderList('side',[],'読み込み中…');}
@@ -597,7 +599,6 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   // error/partial result, and clear only this read's own progress on completion.
   const preserveNotice=['partial','error'].includes(appStatus.element.dataset.state??'');
   let readNotice=preserveNotice?undefined:appStatus.begin('home');
-  if(readNotice)appStatus.show('loading',hadView?'最新の明細を確認しています…':'明細を読み込んでいます…',false,{scope:readNotice});
   const indicator=document.getElementById('payroll-data-freshness');
   const freshness=hadView?'rechecking':'checking';
   if(indicator){indicator.textContent=dashboardFreshnessLabel(freshness);indicator.dataset.freshness=freshness;}
@@ -606,44 +607,58 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   // Keep last complete data visible while rechecking. Block cloud mutations, not local filters.
   document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{button.disabled=true;});
   updateDeletionControls();
-  const preferred=initialYear??currentPeriodYear();
+  const preferred=selection?.year??(hadView?displayedYear:initialYear??currentPeriodYear());
+  const nextMode=selection?.mode??periodMode,nextForecast=selection?.forecast??forecastToggle.checked;
+  // Payment dates are not bounded by the storage year. Calendar totals and
+  // active fiscal forecasts (latest paid salary / payment lag) may use any shard.
+  // An inactive fiscal forecast never adds an estimate.
+  const allYears=nextMode==='calendar'||(nextForecast&&preferred===currentFiscalYear());
   periodLabel.setAttribute('aria-busy','true');
   updatePeriodControls();
   sideZipButton.disabled=true;
   try {
     const accepted=completion?.kind==='success'&&confirmed?.isCurrent()?confirmed:null;
     let nextDirectory:EmployerEntry[]=accepted?.directory??[];
+    let nextYears=accepted?.years??registeredYears;
     const nextSaved = accepted?accepted.records:await loadRecordSummaries({
       onEmployerDirectory:directory=>{nextDirectory=directory;},
-      forceFresh,
-      priorityYears:[String(preferred),String(preferred-1)],
+      forceFresh:forceFresh||dashboardStale,
+      priorityYears:hadView&&!forceFresh&&!dashboardStale?[String(preferred)]:[String(preferred),String(preferred-1)],
+      allYears,onRegisteredYears:years=>{nextYears=years;},
       onProgress:message=>{
         // A successful initial unlock can reset the pre-auth notification scope.
-        if(!readNotice||['partial','error'].includes(appStatus.element.dataset.state??''))return;
+        if(!scope.active||!readNotice||['partial','error'].includes(appStatus.element.dataset.state??''))return;
         if(!hadView&&!readNotice.dismissed&&readNotice.generation!==notificationGeneration())readNotice=appStatus.begin('home');
         appStatus.show('loading',message,false,{scope:readNotice});
       },
     });
-    saved=nextSaved;employerDirectory=nextDirectory;legacyDirectory=legacyEmployers(saved,employerDirectory);
+    if(!scope.active)return;
+    const nextEpoch=accepted?.epoch??mutationEpoch();
+    if(!accepted)await assertSummaryDisplayCurrent();
+    if(!scope.active)return;
+    if(accepted&&!accepted.isCurrent()||nextEpoch!==mutationEpoch())throw new Error('明細の読み込み中にデータが更新されました。最新データを確認してください。');
+    saved=nextSaved;registeredYears=nextYears;employerDirectory=nextDirectory;legacyDirectory=legacyEmployers(saved,employerDirectory);
+    displayedYear=preferred;periodMode=nextMode;forecastToggle.checked=nextForecast;
+    if(selection){visibleCounts.main=50;visibleCounts.side=50;}
     yearSelect.disabled = false;
     bonusToggle.disabled = false;
     forecastToggle.disabled = false;
     periodLabel.removeAttribute('role');
     periodLabel.style.removeProperty('color');
     dashboardStale=false;
-    updateYearOptions();
+    updateYearOptions();yearSelect.value=String(displayedYear);
+    persistPeriodSelection();
     render();
     dashboardHasView=true;updatePeriodControls();
-    dashboardMutationEpoch=accepted?.epoch??mutationEpoch();
-    const cache=accepted?{cached:false,deadline:accepted.deadline}:await summaryCacheInfo();dashboardValidUntil=cache.deadline;
-    if(dashboardMutationEpoch!==mutationEpoch())throw new Error('明細の読み込み中にデータが更新されました。最新データを確認してください。');
-    const freshState=cache.cached?'snapshot':'verified';
+    dashboardMutationEpoch=nextEpoch;
+    const freshState='verified';
     if(indicator){indicator.textContent=dashboardFreshnessLabel(freshState);indicator.dataset.freshness=freshState;}
     const notice=takeNavigationNotice(authEpoch());
     const outcome=notice?navigationFeedback(notice):null;
     if(outcome)appStatus.show(outcome.kind,outcome.message,false,{record:false});
     else if(completion?.kind==='success')appStatus.show(completion.kind,completion.message,false,{record:false});
   } catch (error) {
+    if(!scope.active)return;
     console.error('保存済み明細を読み込めませんでした。');
     appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
     dashboardStale=dashboardHasView;
@@ -664,6 +679,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     }
     // The last verified screen is preserved for read-only use; saving is blocked.
   } finally {
+    if(scope.active){
     if(readNotice)appStatus.clear(readNotice);
     periodLabel.removeAttribute('aria-busy');
     dashboardLoading=false;updatePeriodControls();
@@ -671,17 +687,18 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     updateDeletionControls();
     if(dashboardHasView&&!dashboardStale)
       sideZipButton.disabled=exportingSideZip||selectedPeriodRecords().every(item=>item.form.job!=='side');
+    }
   }
 }
-// Back/forward cache does not imply a changed dataset. Only mutations or TTL expiry force a reload.
-window.addEventListener('pageshow', event => {
+// Back/forward cache does not imply a changed dataset. Only mutations or a failed previous read force a reload.
+scope.on(window,'pageshow', event => {
  if(event.persisted){
   if(dashboardHasView)render();
-  if(!dashboardHasView||dashboardStale||dashboardMutationEpoch!==mutationEpoch()||Date.now()>=dashboardValidUntil)void refreshDashboard(true);
+  if(!dashboardHasView||dashboardStale||dashboardMutationEpoch!==mutationEpoch())void refreshDashboard(true);
  }
 });
 // Remote changes invalidate the view without forcing a load while another tab is writing.
-window.addEventListener('storage',event=>{
+scope.on(window,'storage',event=>{
  if((event.key===NAVIGATION_MUTATION_KEY||event.key===null)&&dashboardHasView&&dashboardMutationEpoch!==mutationEpoch()){
   dashboardStale=true;
   const indicator=document.getElementById('payroll-data-freshness');
@@ -690,7 +707,7 @@ window.addEventListener('storage',event=>{
   sideZipButton.disabled=true;updateDeletionControls();
  }
 });
-window.addEventListener('focus',()=>{
+scope.on(window,'focus',()=>{
  if(dashboardHasView&&dashboardMutationEpoch!==mutationEpoch()&&!dashboardLoading&&!deletionBusy()&&!exportingSideZip)void refreshDashboard(true);
 });
 // Keep the freshness indicator and refresh beside the independent vault lock.
@@ -704,3 +721,6 @@ if(refreshActions&&!refreshActions.querySelector('#payroll-refresh-data')) {
  control.append(state,refresh);refreshActions.prepend(control);
 }
 void refreshDashboard();
+scope.blockWhile(()=>deletionBusy()||exportingSideZip||pendingDownloads>0);
+}
+registerPage('main',mountScreen);

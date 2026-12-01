@@ -31,23 +31,14 @@ assert.match(main,/capturePdfHandoffAuthorization\(\)/,'each click binds a fresh
 assert.match(view,/receivePdfHandoff\(id,ticket/,'viewer must prefer same-origin Blob transfer');
 assert.match(view,/await getRecord\(id\)/,'direct URL still supports normal auth fallback');
 assert.match(main,/pdf: await getOriginalForVerifiedEdit\(record\.id, recordSignature\(record\)\)/,'home viewing shares verified single-original path');
-// Both the speculative and fallback reads must use the authenticated original().
-const originalRead=store.slice(store.indexOf('function prepareOriginalRead('),store.indexOf('/** On a valid navigation snapshot'));
-assert.match(originalRead,/pending=perf\.measure\('pdf-original',\(\)=>vault\.original\(record\)\)/,'parallel original uses authenticated OneDrive original()');
-assert.match(originalRead,/return perf\.measure\('pdf-original',\(\)=>vault\.original\(record\)\)/,'fallback original uses authenticated OneDrive original()');
-const warmRead=store.slice(store.indexOf('async function readNavigationOriginal('),store.indexOf('/** Cold single-PDF reads'));
-assert.match(warmRead,/vault\.pdfNavigationCandidate\(id\)/);
-assert.match(warmRead,/vault\.originalForNavigation\(candidate\.record\)/);
-assert.match(warmRead,/Promise\.allSettled/);assert.match(warmRead,/observed\.value\.verify\(\)/);assert.match(warmRead,/originalProof\.status==='rejected'/);
-assert.match(warmRead,/originalReferenceSignature\(latest\)!==originalReferenceSignature\(candidate\.record\)/);
-assert.ok(warmRead.indexOf("perf.measure('pdf-after'")<warmRead.lastIndexOf('candidate.assertCurrent()'));
-for(const [start,end,record] of [['getOriginalForVerifiedEdit','getRecord','record'],['getRecord','getOriginalForBatchExport','rec']]){
- const body=store.slice(store.indexOf(`export async function ${start}(`),store.indexOf(`export async function ${end}(`));
- assert.match(body,/onOriginalCandidate:original!\.start/,'single-PDF path delegates candidate to the verified reader');
- const before=body.indexOf("perf.measure('pdf-before'"),read=body.indexOf(`await original.read(${record})`),after=body.indexOf("perf.measure('pdf-after'");
- assert.ok(before>=0&&before<read&&read<after,'both live verification boundaries surround original selection');
- assert.match(body,/originalReferenceSignature\(latest\)!==reference/,'final original reference must still agree');
-}
+// Known references go directly to the authenticated original reader; only
+// a missing reference may trigger one metadata lookup.
+const originalRead=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('/** Only for a batch export'));
+assert.match(originalRead,/vault\.pdfDisplayRecord\(id\)\?\?/);
+assert.equal((originalRead.match(/vault\.refresh\(/g)||[]).length,1);
+assert.match(originalRead,/vault\.readDisplayOriginal\(record\)/);
+assert.match(originalRead,/recordSignature\(record\)!==expectedSignature/);
+assert.doesNotMatch(originalRead,/pdf-after|originalForNavigation/);
 assert.doesNotMatch(src,/sessionStorage|localStorage|indexedDB|postMessage\(\{[^}]*token|postMessage\(\{[^}]*key/,'no auth secret or plaintext persistence in handoff');
 console.log('PASS: second tab receives only the verified PDF Blob; no fresh login, unchanged noopener, direct URL fallback');
 

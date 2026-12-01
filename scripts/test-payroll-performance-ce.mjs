@@ -1,4 +1,4 @@
-/** C+E: synthetic-only cross-page ETag reuse. Never logs in, writes OneDrive, or opens a GUI browser. */
+/** C+E: synthetic-only same-vault ETag reuse. Never logs in, writes OneDrive, or opens a GUI browser. */
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
@@ -10,14 +10,13 @@ const built=await build({stdin:{contents:[
  "export {PayrollVault} from './src/cloud/vault.ts'",
  "export {encryptJson,encryptBytes,createSalt,deriveKey} from './src/cloud/crypto.ts'",
  "export {getRecordSummary,getOriginalForVerifiedEdit,recordSignature,inspectReplacementConflicts,loadRecordSummaries} from './src/storage/payrollStore.ts'",
- "export {rememberNavigationSnapshot} from './src/cloud/snapshot.ts'",
 ].join(';'),resolveDir:base,sourcefile:'ce-test-entry.ts',loader:'ts'},
  plugins:[{name:'mock-auth',setup(ctx){
   ctx.onResolve({filter:/^\.\.\/cloud\/auth$/},()=>({namespace:'test',path:'ce-auth'}));
   ctx.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export async function cloudVault(){return globalThis.__ceVault;}',loader:'js'}));
  }}],bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent'});
 const mod=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
-const {PayrollVault,encryptJson,encryptBytes,createSalt,deriveKey,getRecordSummary,getOriginalForVerifiedEdit,recordSignature,inspectReplacementConflicts,loadRecordSummaries,rememberNavigationSnapshot}=mod;
+const {PayrollVault,encryptJson,encryptBytes,createSalt,deriveKey,getRecordSummary,getOriginalForVerifiedEdit,recordSignature,inspectReplacementConflicts,loadRecordSummaries}=mod;
 const storage=new Map();globalThis.sessionStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
 const scope='client-synthetic:identity-synthetic',pass='synthetic-password-for-ce-tests-only';
 const encoder=new TextEncoder(),pdf=encoder.encode('%PDF-1.7\nSynthetic encrypted PDF\n%%EOF');
@@ -62,21 +61,17 @@ graph.put(['payroll','originals','2026','05'],'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaa
 await first.unlock(pass);
 assert.equal((await first.refresh({forceFresh:true})).length,4);
 assert.equal(graph.calls.annual,4,'initial view authenticates each indexed year');
-const encrypted=storage.get('payroll-navigation-snapshot-v1');
-assert.ok(encrypted?.length>200,'the cross-page encrypted snapshot must exist');
-assert.doesNotMatch(encrypted,/synthetic-2026\.pdf|originalId|e-\d+|targetMonth|versions/,'metadata and salary plaintext must not leak into browser storage');
+assert.equal(storage.get('payroll-navigation-snapshot-v1'),undefined,'no persisted salary display');
 const {key:activeKey}=first.sessionKey();
-const returning=new PayrollVault(graph);returning.setNavigationScope(scope);
-assert.equal(await returning.resumeFromSnapshot(activeKey,salt),true);
+const returning=first;
 globalThis.__ceVault=returning;
 graph.reset();
 assert.deepEqual(await returning.readEmployerDirectory(true),[employer]);
 let dashboardDirectory;
 assert.equal((await loadRecordSummaries({onEmployerDirectory:value=>{dashboardDirectory=value;}})).length,4);
 assert.deepEqual(dashboardDirectory,[employer]);
-assert.equal(returning.isShowingSnapshot(),true);
-assert.deepEqual({...graph.calls},{index:0,annual:0,inventory:0,metadata:0,original:0,write:0},'initial employer and real dashboard storage path reuse the authenticated snapshot');
-console.log('PASS: initial directory and dashboard callback share the existing encrypted snapshot');
+assert.deepEqual({...graph.calls},{index:0,annual:0,inventory:0,metadata:0,original:0,write:0},'initial employer and real dashboard storage path reuse authenticated SPA memory');
+console.log('PASS: initial directory and dashboard callback share existing SPA memory');
 const selectedId=2026;
 graph.reset();
 let directory;
@@ -100,8 +95,8 @@ const sig=recordSignature(summary);
 graph.reset();
 const bytes=await getOriginalForVerifiedEdit(selectedId,sig);
 assert.equal(bytes.size,pdf.length);
-assert.deepEqual({...graph.calls},{index:2,annual:0,inventory:2,metadata:0,original:1,write:0},'C: before + after require fresh global metadata without N reads');
-console.log('PASS C+E: encrypted cross-page metadata reduces 4-year edit to 1 index + 1 listing, PDF verification to 2 listings');
+assert.deepEqual({...graph.calls},{index:0,annual:0,inventory:0,metadata:0,original:1,write:0},'C: displayed original needs no annual metadata');
+console.log('PASS C+E: same-vault metadata reduces 4-year edit to 1 index + 1 listing, PDF viewing to zero listings');
 
 // Untrusted hints cannot suppress source validation, redirect physical storage,
 // hide cross-year duplicates, or choose an incorrect edit target.
@@ -143,13 +138,14 @@ graph.onOriginal=async()=>{
  graph.put(['payroll','statements'],'2026.enc',await encryptJson('year',remoteDoc([updated]),seedKey,salt));
 };
 graph.reset();
-await assert.rejects(getOriginalForVerifiedEdit(selectedId,currentSig),/PDF取得中に明細が更新|明細が別の画面で更新/);
+assert.equal((await getOriginalForVerifiedEdit(selectedId,currentSig)).size,pdf.length);
 graph.onOriginal=null;
 assert.equal(raced,true);
-assert.equal(graph.calls.annual,1,'changed source year after PDF retrieval gets re-fetched');
+assert.equal(graph.calls.annual,0,'read-only view does not re-fetch updated annual data');
+assert.equal(graph.calls.inventory,0);assert.equal(graph.calls.index,0);
 assert.equal(graph.calls.original,1);
 assert.equal(graph.calls.write,0);
-console.log('PASS C: remote update during PDF transfer is caught AFTER decryption and SHA-256 validation');
+console.log('PASS C: remote metadata update does not block authenticated read-only PDF');
 
 // If a Graph children listing is incomplete, the editor must not return
 // a stale cached record even if the encrypted tab snapshot is still valid.
@@ -177,17 +173,15 @@ graph.put(['payroll'],'index.enc',await encryptJson('index',{...index,generation
 await assert.rejects(getRecordSummary(selectedId,'2026'),/保存世代/);
 console.log('PASS C+E: contradictory inventory and generation fail closed; confirmed unrelated absence permits edit display only');
 
-// Older browser snapshots without verified ETags may be used for display only;
-// an explicit edit always re-downloads all annual JSON instead of trusting them.
+// A new vault always authenticates the live root and all required annual files.
 graph.put(['payroll'],'index.enc',await encryptJson('index',index,seedKey,salt));
-await rememberNavigationSnapshot(scope,salt,activeKey,{index,years:[...originalRows].map(([year,records])=>[year,remoteDoc(records)])});
 const legacy=new PayrollVault(graph);legacy.setNavigationScope(scope);
-assert.equal(await legacy.resumeFromSnapshot(activeKey,salt),true);
+await legacy.unlockWithKey(activeKey,salt);
 globalThis.__ceVault=legacy;
 graph.reset();
 assert.ok(await getRecordSummary(selectedId,'2026'));
-assert.equal(graph.calls.annual,4,'old snapshots cannot skip decrypting annual JSON');
-console.log('PASS E: legacy snapshots have a safe full-read fallback');
+assert.equal(graph.calls.annual,4,'new instance cannot skip decrypting annual JSON');
+console.log('PASS E: fresh vault has a safe full-read fallback');
 
 const main=readFileSync(new URL('../src/main.ts',import.meta.url),'utf8');
 const edit=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');

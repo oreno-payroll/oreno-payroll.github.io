@@ -286,7 +286,7 @@ select.input, select.input:disabled {
 @media(max-height:400px){.operation-dialog{padding:12px;max-height:calc(100dvh - 16px);}.operation-dialog__header{margin-bottom:6px;}.operation-dialog__actions{margin-top:6px;gap:6px;}}
 @media(max-width:480px) and (min-height:401px){.operation-dialog{padding:16px;}}
 @media(max-width:480px){.operation-dialog__actions .btn{flex:1 1 120px;}}
-.app-status__message{min-width:0;flex:1;overflow-wrap:anywhere}
+.app-status__message{min-width:0;flex:1;overflow-wrap:anywhere;pointer-events:auto;user-select:text;cursor:text}
 .app-status__dismiss{flex:none;align-self:flex-start;display:grid;place-items:center;min-width:28px;min-height:28px;border:0;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:20px;line-height:1;cursor:pointer;pointer-events:auto}
 .app-status__dismiss[hidden]{display:none!important}
 

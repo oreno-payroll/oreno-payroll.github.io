@@ -5,6 +5,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
+import {legacyEntryHtml,legacyScreenEntries} from './spa-entries.mjs';
 import {findSensitiveContent} from './audit-rules.mjs';
 
 const project=fileURLToPath(new URL('../',import.meta.url));
@@ -55,7 +56,7 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     if(!tracked.has('public/'+rel)||!approvedPublic(rel)){
       throw new Error(`未追跡または不許可の公開元ファイル: public/${rel}`);
     }
-    expected.set(rel,{origin:path.join(publicDir,rel),kind:'copy'});
+    expected.set(rel,legacyScreenEntries.includes(rel)?{kind:'legacy-entry',origin:path.join(publicDir,'index.html')}:{origin:path.join(publicDir,rel),kind:'copy'});
   }
   const worker='pdf.worker.min.mjs';
   expected.set(worker,{origin:path.join(npmPdf,'build',worker),kind:'copy'});
@@ -69,6 +70,23 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     if(expected.has(f))throw new Error(`生成物パスの重複: ${f}`);
     expected.set(f,{kind:'generated'});
   }
+  let appOutputs=[];
+  if(verifyBundles){
+    const {build}=await import('esbuild');
+    const entryPoints=readdirSync(path.join(root,'src'))
+      .filter(x=>x.endsWith('.ts')&&!x.endsWith('.d.ts'))
+      .map(x=>path.join(root,'src',x));
+    const outputs=await build({entryPoints,outdir:dist,entryNames:'[name]',bundle:true,splitting:true,chunkNames:'payroll-shared-[hash]',
+      format:'esm',platform:'browser',target:'es2022',loader:{'.html':'text','.css':'text'},logLevel:'silent',write:false});
+    appOutputs=outputs.outputFiles;
+    for(const output of appOutputs){
+      const rel=path.relative(dist,output.path).split(path.sep).join('/');
+      if(!expected.has(rel)){
+        if(!/^payroll-shared-[A-Z0-9]+\.js$/.test(rel))throw Error(`想定外の生成パス: ${rel}`);
+        expected.set(rel,{kind:'generated'});
+      }
+    }
+  }
   const actual=walk(dist);
   const observed=new Set(actual);
   const problems=[];
@@ -80,6 +98,8 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     if(bytes.length>30*1024*1024)problems.push(`異常に大きな配信ファイル: ${rel}`);
     if(rule.kind==='copy'){
       if(sha(bytes)!==sha(readFileSync(rule.origin)))problems.push(`ソースと異なる配信ファイル: ${rel}`);
+    }else if(rule.kind==='legacy-entry'){
+      if(sha(bytes)!==sha(Buffer.from(legacyEntryHtml(utf8(readFileSync(rule.origin))))))problems.push(`共通SPA入口と異なる配信ファイル: ${rel}`);
     }else if(bytes.length<20)problems.push(`生成されたコードが短すぎます: ${rel}`);
     // Third-party MSAL contains numeric protocol constants resembling phone numbers.
     // Its bytes are verified by deterministic npm-based recompilation below.
@@ -96,17 +116,12 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
   // Compile again from the exact npm dependencies and source entries. A correctly
   // named (or large) JavaScript file is NOT sufficient; its bytes must match.
   if(verifyBundles){
-    const {build}=await import('esbuild');
-    const entryPoints=readdirSync(path.join(root,'src'))
-      .filter(x=>x.endsWith('.ts')&&!x.endsWith('.d.ts'))
-      .map(x=>path.join(root,'src',x));
-    const outputs=await build({entryPoints,outdir:dist,entryNames:'[name]',bundle:true,
-      format:'esm',platform:'browser',target:'es2022',logLevel:'silent',write:false});
-    for(const output of outputs.outputFiles){
+    for(const output of appOutputs){
       const rel=path.relative(dist,output.path).split(path.sep).join('/');
       if(!observed.has(rel)||sha(readFileSync(path.join(dist,rel)))!==sha(output.contents))
         problems.push(`ソースの再ビルドと異なるアプリJS: ${rel}`);
     }
+    const {build}=await import('esbuild');
     for(const [entry,rel] of [
       ['scripts/msal-entry.mjs','vendor/msal/msal-browser.bundle.js'],
       ['scripts/msal-redirect-bridge.mjs','auth/redirect-bridge.js'],

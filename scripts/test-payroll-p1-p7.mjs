@@ -35,7 +35,7 @@ class FakeGraph{
  }
  async write(parts,name,text,prior,limit){assert.ok(!parts.includes('income'),'retired income write');const p=this.path(parts,name),old=this.files.get(p);if(prior?old?.etag!==prior.etag:!!old)throw new GraphError(412,'conflict');if(this.fault?.(p,old))throw new Error('synthetic write interruption');const size=enc.encode(text).length;assert.ok(size<=limit);this.writes.push(p);if(this.discard?.(p,old))return;const row={id:p,etag:'e'+(++this.revision),text,size};this.files.set(p,row);if(!prior)return {id:row.id,etag:row.etag,size,name};}
 }
-async function setup(){const graph=new FakeGraph();let vault=new PayrollVault(graph);await vault.unlock('synthetic-integrity-passphrase',true);const {key,salt}=vault.sessionKey();globalThis.__p1p7Vault=vault;return {graph,key,get vault(){return vault;},async reopen(){vault.lock();vault=new PayrollVault(graph);await vault.unlockWithKey(key,salt);await vault.refresh({forceFresh:true});globalThis.__p1p7Vault=vault;return vault;}};}
+async function setup(){const graph=new FakeGraph();let vault=new PayrollVault(graph);await vault.unlock('synthetic-integrity-passphrase',true);const {key,salt}=vault.sessionKey();globalThis.__p1p7Vault=vault;return {graph,key,get vault(){return vault;},async reopen(refresh=true){vault.lock();vault=new PayrollVault(graph);await vault.unlockWithKey(key,salt);if(refresh)await vault.refresh({forceFresh:true});globalThis.__p1p7Vault=vault;return vault;}};}
 async function removeFixtureHash(ctx,id){
  const path='payroll/statements/2026.enc',file=ctx.graph.files.get(path),doc=await decryptJson('year',file.text,ctx.key);
  delete doc.records.find(r=>r.id===id).fileHash;
@@ -568,15 +568,29 @@ async function assignmentFixture(){
   const rec=await sample(800+i,A,month);rec.form.paymentDate=month+'-27';
   await saveRecordsSkippingDuplicates([rec]);
  }
+ // Start from a real partial display, not an already hydrated write inventory.
+ await ctx.reopen(false);ctx.vault.setNavigationScope('synthetic:partial-upload');
+ assert.equal((await ctx.vault.loadDisplayYears(['2026'])).records.length,1);
+ assert.equal(ctx.vault.records().length,0);
+ const untouched=['2024','2025'].map(year=>[year,{...ctx.graph.files.get(`payroll/statements/${year}.enc`)}]);
+ ctx.graph.fault=path=>path==='payroll/index.enc'; // Existing-year save must not attempt an auxiliary write.
  const counts={refresh:0,read:0,listFolder:0,metadata:0,write:0};
  for(const method of ['read','listFolder','metadata','write']){
   const original=ctx.graph[method].bind(ctx.graph);ctx.graph[method]=async(...args)=>{counts[method]++;return original(...args);};
  }
  const refresh=ctx.vault.refresh.bind(ctx.vault);ctx.vault.refresh=async(...args)=>{counts.refresh++;return refresh(...args);};
  const rec=await sample(804,A,'2026-05');rec.form.paymentDate='2026-05-27';
+ const beforeWrites=ctx.graph.writes.length;
+ const indexBefore=await decryptJson('index',ctx.graph.files.get('payroll/index.enc').text,ctx.key);
  assert.equal((await saveRecordsSkippingDuplicates([rec])).saved,1);
  assert.equal(ctx.vault.records().length,4);
- assert.equal(counts.write,2);
+ for(const [year,file] of untouched)assert.deepEqual(ctx.graph.files.get(`payroll/statements/${year}.enc`),file,'unloaded annual file must not be changed');
+ assert.equal(counts.write,2,'one original and one annual; no display-only index write');
+ const paths=ctx.graph.writes.slice(beforeWrites);
+ assert.equal(paths.filter(p=>/^payroll\/originals\/2026\/05\/[^/]+\.enc$/.test(p)).length,1);
+ assert.equal(paths.filter(p=>p==='payroll/statements/2026.enc').length,1);
+ assert.equal(paths.filter(p=>p==='payroll/index.enc').length,0);
+ assert.deepEqual(await decryptJson('index',ctx.graph.files.get('payroll/index.enc').text,ctx.key),indexBefore,'existing index must remain unchanged');
  assert.ok(counts.refresh<=8,'ordinary upload must not repeat consecutive full-year checks');
  assert.ok(counts.read<=26,'unchanged annual bodies must not be downloaded again');
  assert.ok(counts.listFolder<=24,'one redundant inventory request was removed');

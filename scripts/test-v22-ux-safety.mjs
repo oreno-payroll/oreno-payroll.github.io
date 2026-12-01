@@ -15,7 +15,7 @@ assert.match(edit,/一覧・収入情報から除外する明細：\$\{conflicts
 assert.match(edit,/employerDisplayName\(employerDirectory,c\.employerId,c\.period\.split/);
 assert.match(upload,/describeUploadDuplicates\(result\.skipped/);
 assert.match(upload,/saveDuplicates\.hidden=false/);
-assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?window\.location\.assign\('\.\.\/index\.html'\)/);
+assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?navigatePage\('\.\.\/index\.html'\)/);
 assert.match(upload,/leavingAfterSave && saveFeedback\.classList\.contains\('is-complete'\)/);
 for(const id of ['save-duplicates','save-duplicate-list','save-duplicate-title']) assert.match(html,new RegExp(`id="${id}"`));
 assert.match(dashboard,/\.details-list > div\.has-missing-data,\s*\.job-card__footer\.has-missing-data\s*\{\s*align-items:\s*flex-start/);

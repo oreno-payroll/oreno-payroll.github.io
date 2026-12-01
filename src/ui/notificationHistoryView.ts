@@ -1,6 +1,6 @@
 import {notificationHistory,noticeSummary,subscribeNotificationHistory,type ResultKind} from './notificationHistory.ts';
 const labels:Record<ResultKind,string>={success:'成功',warning:'警告',partial:'一部完了',error:'エラー'};
-export function mountNotificationHistory(root:Document=document):void{
+export function mountNotificationHistory(root:Document=document,signal?:AbortSignal):void{
  const list=root.getElementById('notification-list'),empty=root.getElementById('notification-empty'),omitted=root.getElementById('notification-omitted'),filter=root.getElementById('notification-filter') as HTMLSelectElement|null;
  if(!list||!empty||!omitted||!filter)return;
  const format=new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -14,5 +14,5 @@ export function mountNotificationHistory(root:Document=document):void{
    li.dataset.kind=entry.kind;head.className='notification-history__meta';kind.textContent=labels[entry.kind];time.dateTime=new Date(entry.at).toISOString();time.textContent=format.format(entry.at);text.textContent=noticeSummary(entry);head.append(kind,time);li.append(head,text);return li;
   });list!.replaceChildren(...nodes);
  }
- filter.addEventListener('change',render);subscribeNotificationHistory(render);render();
+ filter.addEventListener('change',render,{signal});const unsubscribe=subscribeNotificationHistory(render);signal?.addEventListener('abort',unsubscribe,{once:true});render();
 }

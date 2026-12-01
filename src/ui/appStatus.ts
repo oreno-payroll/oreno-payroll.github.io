@@ -9,6 +9,12 @@ export function createAppStatus(existing?: HTMLElement | null, code:NoticeCode='
  if(!existing)document.body.append(element);
  const controller=makeStatus(element,code);controllers.set(element,controller);return controller;
 }
+/** Remove viewport subscriptions before the screen DOM is discarded. */
+export function disposeAppStatuses(root:ParentNode):void{
+ for(const element of Array.from(root.querySelectorAll<HTMLElement>('.app-status'))){
+  controllers.get(element)?.dispose();controllers.delete(element);
+ }
+}
 function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  element.classList.add('app-status');
  element.setAttribute('role','status');element.setAttribute('aria-live','polite');element.setAttribute('aria-atomic','true');
@@ -19,9 +25,10 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
  // leave the complete sticky save surface accessible.
  const win=element.ownerDocument?.defaultView;
  const saveSurface=element.ownerDocument?.querySelector<HTMLElement>('body.payroll-upload-viewport .upload-page .save-bar, body.payroll-edit-viewport .edit-page .vault-bottom');
- let scheduled=false;
+ let scheduled=false,disposed=false;
+ let observer:ResizeObserver|undefined;
  const position=()=>{
-  if(!win||element.hidden)return;
+  if(disposed||!win||element.hidden)return;
   const viewport=win.visualViewport;
   const margin=win.innerWidth<=680?12:14;
   const top=(viewport?.offsetTop??0)+margin;
@@ -41,14 +48,14 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
   if(scrollable)messageNode.setAttribute('tabindex','0');else messageNode.removeAttribute('tabindex');
  };
  const schedule=()=>{
-  if(!win||element.hidden||scheduled)return;
+  if(disposed||!win||element.hidden||scheduled)return;
   scheduled=true;win.requestAnimationFrame(()=>{scheduled=false;position();});
  };
  if(win){
   win.addEventListener('resize',schedule);
   if(saveSurface){
    win.addEventListener('scroll',schedule,{passive:true});
-   if(typeof ResizeObserver!=='undefined')new ResizeObserver(schedule).observe(saveSurface);
+   if(typeof ResizeObserver!=='undefined'){observer=new ResizeObserver(schedule);observer.observe(saveSurface);}
   }
   win.visualViewport?.addEventListener('resize',schedule);win.visualViewport?.addEventListener('scroll',schedule);
  }
@@ -70,7 +77,7 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
   if(item.kind!=='loading'&&!item.sticky)timer=setTimeout(()=>{if(current===version)hide();},item.kind==='warning'?9000:3500);
  }
  function reset(){latestScope=undefined;loadingDismissed=false;loadingActive=false;hide();}
- subscribeNotificationReset(reset);
+ const unsubscribe=subscribeNotificationReset(reset);
  const clear=(scope?:Scope)=>{if(scope){scope.dismissed=true;if(shown?.scope!==scope)return;}loadingDismissed=false;loadingActive=false;hide();};
  dismiss.addEventListener('click',()=>{
   if(shown?.kind==='loading'){if(shown.scope)shown.scope.dismissed=true;else loadingDismissed=true;}
@@ -82,7 +89,7 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
   const scope:Scope={generation:notificationGeneration(),code,target,dismissed:false};latestScope=scope;return scope;
  }
  function show(kind:AppStatusKind,message:string,persistent=false,options:{scope?:Scope;code?:NoticeCode;record?:boolean;reason?:NoticeReason}={}) {
-  if(!notificationAllowed())return;
+  if(disposed||!notificationAllowed())return;
   const scope=options.scope;
   if(scope&&scope.generation!==notificationGeneration())return;
   const outdated=!!scope&&!!latestScope&&scope!==latestScope;
@@ -104,5 +111,10 @@ function makeStatus(element:HTMLElement,defaultCode:NoticeCode){
   if(outdated)return;
   paint(item);
  }
- return {element,clear,begin,show,locked(){reset();paint({kind:'error',message:'保管庫がロックされました。このPDFは閉じてください。',sticky:true});},info:(message:string)=>show('info',message),warning:(message:string,persistent=false)=>show('warning',message,persistent),partial:(message:string)=>show('partial',message),loading:(message:string)=>show('loading',message),success:(message:string)=>show('success',message),error:(message:string)=>show('error',message)};
+ function dispose(){
+  if(disposed)return;disposed=true;reset();unsubscribe?.();observer?.disconnect();
+  win?.removeEventListener('resize',schedule);win?.removeEventListener('scroll',schedule);
+  win?.visualViewport?.removeEventListener('resize',schedule);win?.visualViewport?.removeEventListener('scroll',schedule);
+ }
+ return {element,clear,begin,show,dispose,locked(){reset();paint({kind:'error',message:'保管庫がロックされました。このPDFは閉じてください。',sticky:true});},info:(message:string)=>show('info',message),warning:(message:string,persistent=false)=>show('warning',message,persistent),partial:(message:string)=>show('partial',message),loading:(message:string)=>show('loading',message),success:(message:string)=>show('success',message),error:(message:string)=>show('error',message)};
 }

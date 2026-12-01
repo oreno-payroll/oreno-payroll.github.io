@@ -245,21 +245,20 @@ export class YearEndRepository {
    });
   }catch{return null;}
  }
- async people(useNavigation=false,forceFresh=false,onProgress?:(done:number,total:number)=>void,
-  onPreview?:(list:DirectoryPerson[])=>void):Promise<DirectoryPerson[]>{
+ async people(useNavigation=false,forceFresh=false,onProgress?:(done:number,total:number)=>void):Promise<DirectoryPerson[]>{
   const perf=yearEndPerf('yearend-people');let success=false;
   try{
   const vault=useNavigation?await cloudVault():null;
   const epoch=useNavigation?mutationEpoch():'',authorized=useNavigation?captureOperationAuthorization():()=>true;
   const guard=()=>authorized()&&(!useNavigation||epoch===mutationEpoch());
-  // Authenticated, unexpired navigation snapshots are display-only. Selection
+  // The unlocked SPA vault owns the previously authenticated directory. Selection
   // loads live root/profile/year; mutations independently verify the live root
-  // and expected name/state under lock. Explicit refresh bypasses the snapshot.
+  // and expected name/state under lock. Explicit refresh bypasses the memory view.
   let preview:DirectoryPerson[]|null=null;
   if(vault&&!forceFresh&&typeof vault.previewPeopleNavigation==='function'){
    preview=this.decodePeopleNavigation(await vault.previewPeopleNavigation());
    if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
-   if(preview){onPreview?.(preview);if(!guard())throw new Error('接続状態が変更されました。読み直してください。');success=true;return preview;}
+   if(preview){success=true;return preview;}
   }
   // Only on a cache miss: start the requested index from the authenticated
   // navigation path while the live root is checked. Never publish this result
@@ -271,11 +270,6 @@ export class YearEndRepository {
   catch(error){await pending;throw error;}
   const observed=await pending;
   if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
-  if(vault&&!forceFresh){
-   const list=this.decodePeopleNavigation(await vault.readPeopleNavigation(a.path));
-   if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
-   if(list){success=true;return list;}
-  }
   const useObserved=observed&&hint&&this.sameAccess(a,hint);
   if(useObserved&&'error' in observed)throw observed.error;
   const idx=useObserved&&'value' in observed?observed.value:await perf.measure('yearend-index',()=>forceFresh?this.readIndex(a):vault?this.peopleDisplayIndex(a):this.displayIndex(a));
@@ -309,7 +303,7 @@ export class YearEndRepository {
   const list=result.map(profile=>{if(!profile)throw new Error('従業員一覧の取得が完了しませんでした。');return profile;}).sort((x,y)=>x.createdAt.localeCompare(y.createdAt));
   if(vault){
    if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
-   await vault.rememberPeopleNavigation(a.path,list,epoch);
+   await vault.rememberPeopleNavigation(a.path,list,epoch,a.key,a.salt);
    if(!guard())throw new Error('接続状態が変更されました。読み直してください。');
   }
   success=true;return list;

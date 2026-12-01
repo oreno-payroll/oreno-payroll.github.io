@@ -111,8 +111,8 @@ export function notificationAllowed():boolean{
  return true;
 }
 export function notificationGeneration():number{return generation;}
-export function subscribeNotificationReset(fn:()=>void):void{resets.add(fn);}
-export function subscribeNotificationHistory(fn:()=>void):void{listeners.add(fn);}
+export function subscribeNotificationReset(fn:()=>void):()=>void{resets.add(fn);return ()=>{resets.delete(fn);};}
+export function subscribeNotificationHistory(fn:()=>void):()=>void{listeners.add(fn);return ()=>{listeners.delete(fn);};}
 export function recordNotification(code:NoticeCode,kind:ResultKind,reason?:NoticeReason):void{
  if(!notificationAllowed()||!kinds.includes(kind))return;
  const fixed=reason??(code==='edit-income-partial'||code==='delete-income-partial'?'finance':undefined);

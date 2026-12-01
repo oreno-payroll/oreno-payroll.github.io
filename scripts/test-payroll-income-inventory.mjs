@@ -63,7 +63,7 @@ const sandbox={
  structuredClone,performance,
  envelopeSalt:()=> 'synthetic-salt',parseEnvelope:()=>({salt:'synthetic-salt'}),
  encryptJson:async(_,data)=>JSON.stringify(data),decryptJson:async(_,value)=>JSON.parse(value),
- SNAPSHOT_TTL_MS:600_000,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},rememberNavigationSnapshot:async()=>{},restoredNavigationSnapshot:async()=>null,
+ mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},
  isCollision:error=>error?.message==='ETag collision',
  fiscalYearOfTargetMonth:month=>Number(month.slice(0,4)),isValidPayrollSemantics:()=>true,
   payrollPeriodKey:r=>r.form.paymentDate,toPublicIncomeRecord:undefined,validEmployerId:value=>value===undefined||/^emp_[0-9a-f]{32}$/.test(value),

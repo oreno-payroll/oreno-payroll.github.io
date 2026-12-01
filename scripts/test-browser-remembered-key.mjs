@@ -144,7 +144,8 @@ assert.doesNotMatch(auth,/ui\.remember\.checked|rememberTabUnlock|restoredTabUnl
 assert.match(auth,/readRememberedBrowserKey\(scope\)/);
 assert.match(auth,/await candidate\.unlockWithKey\(stored\.key,stored\.salt\)/,'a fresh remote index must be decrypted');
 assert.match(auth,/tabLocks\.canAutoResumePersistent\(\)/);
-assert.match(auth,/await candidate\.unlockWithKey\(stored\.key,stored\.salt\)[\s\S]*?candidate\.rememberedKeyGeneration\(\)!==stored\.generation[\s\S]*?await candidate\.resumeFromSnapshot\(session\.key,session\.salt,true\)/,'live decrypt and generation check precede display restore');
+assert.match(auth,/await candidate\.unlockWithKey\(stored\.key,stored\.salt\)[\s\S]*?candidate\.rememberedKeyGeneration\(\)!==stored\.generation[\s\S]*?await rememberKey\(scope,session\.key,session\.salt,workerGeneration\)/,'live decrypt and generation check precede remembered session key');
+assert.doesNotMatch(auth,/resumeFromSnapshot/,'legacy display restore removed');
 assert.match(auth,/if\(previousVault\)throw new Error\('以前に記憶したPayroll保管庫の索引が見つかりません/,'remote 404 with a remembered key must not create a replacement vault');
 assert.match(auth,/tabLocks\.permitPersistentAutoResume\(startEpoch\)/);
 assert.match(auth,/tabLocks\.broadcast\(\)/,'manual lock remains global');

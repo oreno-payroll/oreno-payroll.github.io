@@ -8,7 +8,7 @@ import {isValidPayrollSemantics} from '../storage/payrollSemantics';
 import {isValidPayrollZeroResolution} from '../storage/payrollZeroResolution';
 import {validEmployerId} from '../storage/employerIdentity';
 import {validateEmployerDirectory,employerDirectorySignature,employerAssignmentSignature,mergeEmployerDirectories,type EmployerEntry} from '../storage/employerDirectory';
-import {rememberNavigationSnapshot,restoredNavigationSnapshot,clearNavigationSnapshot,invalidateNavigationSnapshot,SNAPSHOT_TTL_MS,mutationEpoch} from './snapshot';
+import {clearNavigationSnapshot,invalidateNavigationSnapshot,mutationEpoch} from './snapshot';
 import {MAX_RECORDS,MAX_TOTAL_PDF_BYTES} from '../storage/storageLimits';
 import {PayrollPartialSuccessError} from '../storage/operationError';
 import type {PayrollSaveProgress,PayrollSavePhase} from '../ui/operationFeedback';
@@ -147,7 +147,8 @@ function validateIndex(value:Index):Index {
  if((value as {format?:string}|null)?.format==='payroll-index-v1')throw new Error('旧形式の保管庫です。直接参照へ切り替え済みの保管庫を使用してください。');
  if(!value||value.format!=='payroll-index-v2'||!Array.isArray(value.years)||value.years.length>300||!value.years.every(v=>typeof v==='string'&&/^(19|20|21)\d{2}$/.test(v)))throw new Error('Payroll索引の形式が不正です。');
  // The cutover release wrote an empty legacy field. Accept it, but never write it again.
- const {incomeYears,...normalized}=value as Index&{incomeYears?:unknown};
+ // Ignore retired advisory information from pre-release clients. No migration write.
+ const {incomeYears,displayYearProof: _retiredProof,...normalized}=value as Index&{incomeYears?:unknown;displayYearProof?:unknown};
  if(incomeYears!==undefined&&(!Array.isArray(incomeYears)||incomeYears.length!==0))throw new Error('Payroll索引の形式が不正です。');
  value=normalized;
  if(value.generation!==undefined&&!/^[0-9a-f-]{36}$/i.test(value.generation))throw new Error('保存世代が不正です。');
@@ -213,6 +214,12 @@ export class PayrollVault {
  private index=emptyIndex();
  private verifiedIndex:{key:CryptoKey;salt:string;file:VerifiedFileVersion;index:Index}|null=null;
  private shards=new Map<string,AnnualDocument>();
+ // Display-only coverage: never install partial documents in the authoritative
+ // inventory used by records(), writes, backup, migration and Finance export.
+ private displayYears?:{key:CryptoKey;salt:string;epoch:string;scope:string;index:Index;docs:Map<string,AnnualDocument>};
+ private displayRequest=0;
+ // Read-only year-end directory, owned by this unlocked SPA vault only.
+ private peopleDisplay?:{key:CryptoKey;salt:string;scope:string;epoch:string;path:string[];data:unknown};
  // Verified ciphertext identity. Only after a full decrypt+schema validation can the
  // corresponding annual document be reused behind a fresh Graph metadata check.
  private shardVersions=new Map<string,{id:string;etag:string;size?:number}>();
@@ -234,89 +241,16 @@ export class PayrollVault {
  private firstReadEpoch='';
  private rotationId:string|null=null;
  private snapshotScope='';
- private reusedSnapshot=false;
- private snapshotDeadline=0;
- private snapshotEpoch='';
- // A complete, live display read can propose the same PDF as a restored tab cache.
- // This is only a candidate for the final read-only verification, not write proof.
- private livePdfDisplay?:{scope:string;key:CryptoKey;epoch:string;deadline:number;index:Index;docs:Map<string,AnnualDocument>;versions:Map<string,VerifiedFileVersion>};
- navigationDeadline():number{return this.snapshotDeadline;}
- setNavigationScope(scope:string):void {if(scope!==this.snapshotScope)this.livePdfDisplay=undefined;this.snapshotScope=scope;}
- isShowingSnapshot():boolean{return this.reusedSnapshot;}
- /** Display-only cache; rejected if the index, year list or record schema differs. */
- async resumeFromSnapshot(key:CryptoKey,salt:string,requireLiveIndex=false):Promise<boolean> {
-  this.livePdfDisplay=undefined;
-  if(!this.snapshotScope)return false;
-  const epoch=mutationEpoch(),live=requireLiveIndex?this.verifiedIndex:null;
-  if(requireLiveIndex&&(!live||live.key!==key||live.salt!==salt||this.key!==key||this.salt!==salt||this.firstReadEpoch!==epoch||Date.now()>=this.firstDashboardIndexUntil||this.reusedSnapshot))return false;
-  const cached=await restoredNavigationSnapshot(this.snapshotScope,salt,key);
-  if(epoch!==mutationEpoch())return false;
-  if(!cached?.data||typeof cached.data!=='object')return false;
-  try {
-   const value=cached.data as {index:Index;years:Array<[string,AnnualDocument]>};
-   const index=validateIndex(value.index);
-   if(index.rotation||!Array.isArray(value.years)||value.years.length!==index.years.length)return false;
-   const docs=new Map<string,AnnualDocument>();
-   for(const row of value.years){
-    if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||docs.has(row[0])||!index.years.includes(row[0]))return false;
-    docs.set(row[0],validateDoc(row[1],row[0]));
-   }
-   if(docs.size!==index.years.length)return false;
-   // Authenticated navigation data is only a candidate: readIndex must still
-   // compare a fresh remote ID, ETag and size before accepting the same index.
-   const proof=(value as {indexVersion?:unknown}).indexVersion;
-   let version:VerifiedFileVersion|undefined;
-   if(proof&&typeof proof==='object'&&!Array.isArray(proof)){
-    const v=proof as Partial<VerifiedFileVersion>;
-    if(typeof v.id==='string'&&v.id.length>0&&v.id.length<=512&&typeof v.etag==='string'&&v.etag.length>0&&v.etag.length<=512&&Number.isSafeInteger(v.size)&&v.size!>0&&v.size!<=MAX_INDEX)
-     version={id:v.id,etag:v.etag,size:v.size};
-   }
-   // Persistent-key fallback still decrypts the current remote root first.
-   // Only the exact same authenticated root can authorize this display cache.
-   // A failed cache match leaves the live unlock observation untouched.
-   if(requireLiveIndex&&(!live||this.verifiedIndex!==live||this.key!==key||this.salt!==salt||
-      this.firstReadEpoch!==epoch||Date.now()>=this.firstDashboardIndexUntil||!version||
-      version.id!==live.file.id||version.etag!==live.file.etag||version.size!==live.file.size||!same(index,live.index)))return false;
-   this.legacyDigests.clear();this.verifiedIndex=live??(version?{key,salt,file:version,index:copy(index)}:null);
-   this.key=key;this.salt=salt;this.index=index;this.shards=docs;
-   // This metadata is inside the authenticated, encrypted, account-scoped
-   // navigation snapshot. NEVER trust it without a NEW remote index and
-   // ETag inventory check before using it for an edit or a PDF download.
-   const claimed=(value as {versions?:unknown}).versions;
-   const versions=new Map<string,{id:string;etag:string;size?:number}>();
-   let validVersions=Array.isArray(claimed)&&claimed.length===index.years.length;
-   if(validVersions)for(const entry of claimed as unknown[]){
-    if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||
-       !index.years.includes(entry[0])||versions.has(entry[0])||
-       !entry[1]||typeof entry[1]!=='object'||Array.isArray(entry[1])){validVersions=false;break;}
-    const meta=entry[1] as {id?:unknown;etag?:unknown;size?:unknown};
-    if(typeof meta.id!=='string'||!meta.id||meta.id.length>512||
-       typeof meta.etag!=='string'||!meta.etag||meta.etag.length>512||
-       (meta.size!==undefined&&(!Number.isSafeInteger(meta.size)||
-       (meta.size as number)<1||(meta.size as number)>MAX_YEAR))){validVersions=false;break;}
-    versions.set(entry[0],{id:meta.id,etag:meta.etag,size:meta.size as number|undefined});
-   }
-   if(validVersions&&versions.size===index.years.length){
-    this.shardVersions=versions;this.shardKey=key;this.shardSalt=salt;this.shardGeneration=index.generation;
-   }else{
-    // Legacy or malformed snapshots may still be displayed, but are never
-    // allowed to skip a cryptographically authenticated annual-file read.
-    this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;
-   }
-   this.reusedSnapshot=true;this.snapshotEpoch=epoch;this.snapshotDeadline=cached.expires;this.firstDashboardIndexUntil=0;
-   return true;
-  }catch{clearNavigationSnapshot();return false;}
- }
-
+ setNavigationScope(scope:string):void {if(this.snapshotScope&&scope!==this.snapshotScope)this.lock();this.snapshotScope=scope;}
  private storagePath(segment:string,...rest:string[]):string[]{return this.pathFor(this.index,segment,...rest);}
  private pathFor(index:Index,segment:string,...rest:string[]):string[]{return index.generation?['payroll','versions',index.generation,segment,...rest]:['payroll',segment,...rest];}
  private ensureRotationAllowed(index:Index):void{if(index.rotation?.id && index.rotation.id!==this.rotationId)throw new InterruptedRotationError();}
  constructor(readonly graph:PayrollGraph){}
  isUnlocked():boolean{return this.key!==null;}
- lock():void{this.livePdfDisplay=undefined;this.legacyDigests.clear();this.detachedProofs=new WeakMap();this.detachedInspectionHints=new WeakMap();this.lockedDetachedInventories=new WeakSet();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;this.reusedSnapshot=false;this.snapshotDeadline=0;clearNavigationSnapshot();}
+ lock():void{this.displayYears=undefined;this.peopleDisplay=undefined;this.displayRequest++;this.legacyDigests.clear();this.detachedProofs=new WeakMap();this.detachedInspectionHints=new WeakMap();this.lockedDetachedInventories=new WeakSet();this.verifiedIndex=null;this.key=null;this.salt='';this.index=emptyIndex();this.shards.clear();this.shardVersions.clear();this.shardKey=null;this.shardSalt='';this.shardGeneration=undefined;this.firstDashboardIndexUntil=0;this.rotationId=null;clearNavigationSnapshot();}
  private unlocked():CryptoKey{if(!this.key)throw new Error('OneDriveの給与保管庫を解除してください。');return this.key;}
  async unlock(passphrase:string, createIfMissing=false):Promise<boolean> {
-  this.livePdfDisplay=undefined;
+  this.displayYears=undefined;this.peopleDisplay=undefined;this.displayRequest++;
   const initialEpoch=this.snapshotScope?mutationEpoch():'';
   const derive=(salt:string):Promise<CryptoKey>=>deriveKey(passphrase,salt);
   let file:RemoteFile|null;
@@ -354,7 +288,7 @@ export class PayrollVault {
  /** ページ移動後、SharedWorkerのメモリにある非抽出CryptoKeyで再開する。
   * 認証済みOneDriveの現在の索引を必ず復号して、アカウント/鍵の取り違えを拒否する。 */
  async unlockWithKey(key:CryptoKey,salt:string):Promise<void> {
-  this.livePdfDisplay=undefined;
+  this.displayYears=undefined;this.peopleDisplay=undefined;this.displayRequest++;
   const initialEpoch=this.snapshotScope?mutationEpoch():'';
   let file:RemoteFile|null;
   try {file=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);}
@@ -389,61 +323,45 @@ export class PayrollVault {
  }
  /** Read-only access hint; callers must validate live root before consuming any result. */
  previewYearEndAccess():{path:string[];key:CryptoKey;salt:string;graph:PayrollGraph}|null {
-  return this.hasNavigationPreview()?{path:this.pathFor(this.index,'year-end-assist'),key:this.unlocked(),salt:this.salt,graph:this.graph}:null;
+  return this.currentDisplayYears()?{path:this.pathFor(this.index,'year-end-assist'),key:this.unlocked(),salt:this.salt,graph:this.graph}:null;
  }
- /** Display-only preview from an already authenticated dashboard navigation
-  * snapshot. No write permission and no claim of current remote generation. */
+ /** A directory already read in this SPA can be displayed without another
+  * root/profile read. Detail and mutation callers still verify live data. */
  async previewPeopleNavigation():Promise<unknown>{
-  if(!this.snapshotScope||!this.reusedSnapshot||this.snapshotEpoch!==mutationEpoch()||Date.now()>=this.snapshotDeadline)return null;
-  const key=this.unlocked(),salt=this.salt,epoch=this.snapshotEpoch,path=this.pathFor(this.index,'year-end-assist');
-  const data=await this.readPeopleNavigation(path);
-  if(this.key!==key||this.salt!==salt||!this.reusedSnapshot||epoch!==mutationEpoch()||Date.now()>=this.snapshotDeadline)return null;
-  return data;
+  const value=this.peopleDisplay;
+  if(!value)return null;
+  if(!this.key||this.index.rotation||value.key!==this.key||value.salt!==this.salt||value.scope!==this.snapshotScope||
+     value.epoch!==mutationEpoch()||!same(value.path,this.pathFor(this.index,'year-end-assist'))){
+   this.peopleDisplay=undefined;return null;
+  }
+  return copy(value.data);
  }
- /** Display-only record and directory from an authenticated, unexpired navigation snapshot.
+ /** Display-only record and directory from authenticated SPA memory.
   * No network or write authorization is implied by this result. */
  previewRecordNavigation(id:number):{record:CloudRecord;directory:EmployerEntry[]}|null {
-  if(!this.hasNavigationPreview())return null;
-  const record=this.records(id)[0];
-  return record?{record,directory:this.dashboardEmployerDirectory()}:null;
+  const display=this.currentDisplayYears();
+  if(display){const record=this.recordsFromDocuments(display.docs,id)[0];if(record)return {record,directory:validateEmployerDirectory(display.index.employers??[])};}
+  return null;
  }
- /** PDF display only: a complete authenticated navigation snapshot may propose
-  * the exact original without an extra root request. The caller must still
-  * verify the live root and every indexed year AFTER verifying the original,
-  * before exposing it. The candidate never authorizes a write. */
- async pdfNavigationCandidate(id:number):Promise<{record:CloudRecord;assertCurrent:()=>void}|null>{
-  const navigation=this.hasNavigationPreview(),live=this.livePdfDisplay,prior=this.verifiedIndex;
-  const liveDisplay=typeof this.graph.readOriginalForNavigation==='function'&&live&&
-   live.scope===this.snapshotScope&&live.key===this.key&&live.epoch===mutationEpoch()&&Date.now()<live.deadline&&
-   live.index===this.index&&live.docs===this.shards&&live.versions===this.shardVersions&&!this.index.rotation;
-  if(!navigation&&!liveDisplay)return null;
-  if(!prior||prior.key!==this.key||prior.salt!==this.salt||!same(prior.index,this.index)||
-     this.shardKey!==this.key||this.shardSalt!==this.salt||this.shardGeneration!==this.index.generation||
-     !this.index.years.every(year=>this.shards.has(year)&&Number.isSafeInteger(this.shardVersions.get(year)?.size)&&this.shardVersions.get(year)!.size!>0))return null;
-  const record=this.records(id)[0];
-  if(!record?.fileHash)return null;
-  const key=this.unlocked(),salt=this.salt,generation=this.index.generation,scope=this.snapshotScope,epoch=navigation?this.snapshotEpoch:live!.epoch;
-  const assertCurrent=()=>{if(this.unlocked()!==key||this.salt!==salt||this.snapshotScope!==scope||this.index.generation!==generation||epoch!==mutationEpoch())
-   throw new Error('PDFの照合中に保管庫が変更されました。再確認してください。');};
-  assertCurrent();
-  if(Date.now()>=(navigation?this.snapshotDeadline:live!.deadline))return null;
-  return {record,assertCurrent};
+ /** Read-only reference from authenticated in-memory documents. */
+ pdfDisplayRecord(id:number):CloudRecord|undefined {
+  if(!this.key||this.index.rotation)return undefined;
+  const display=this.currentDisplayYears();
+  const displayed=display&&this.recordsFromDocuments(display.docs,id)[0];
+  if(displayed)return displayed;
+  const available=this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===this.index.generation;
+  return available?this.records(id)[0]:undefined;
  }
- private hasNavigationPreview():boolean {
-  return Boolean(this.key&&this.snapshotScope&&this.reusedSnapshot&&this.snapshotEpoch===mutationEpoch()&&Date.now()<this.snapshotDeadline&&!this.index.rotation);
- }
- /** Provisional duplicate selection only. The locked strict inventory must
-  * revalidate all relevant records before any business write. */
+ /** Only complete current display coverage can propose an upload baseline.
+  * The locked strict inventory still revalidates all relevant records. */
  previewUploadBaseline():CloudRecord[]|null {
-  return this.hasNavigationPreview()?this.records():null;
+  const display=this.currentDisplayYears();
+  return display&&display.index.years.every(year=>display.docs.has(year))?this.recordsFromDocuments(display.docs):null;
  }
- /** Read-only employee list cache; the caller must first validate the live root generation. */
- async readPeopleNavigation(path:string[]):Promise<unknown>{
-  if(!this.snapshotScope)return null;
-  return (await restoredNavigationSnapshot(`${this.snapshotScope}:${path.join('/')}`,this.salt,this.unlocked(),'people'))?.data??null;
- }
- async rememberPeopleNavigation(path:string[],data:unknown,epoch:string):Promise<void>{
-  if(this.snapshotScope)await rememberNavigationSnapshot(`${this.snapshotScope}:${path.join('/')}`,this.salt,this.unlocked(),data,'people',epoch);
+ /** Publish only a complete, authenticated directory for the current vault. */
+ async rememberPeopleNavigation(path:string[],data:unknown,epoch:string,key:CryptoKey,salt:string):Promise<void>{
+  if(!this.key||this.key!==key||this.salt!==salt||!this.snapshotScope||this.index.rotation||epoch!==mutationEpoch()||!same(path,this.pathFor(this.index,'year-end-assist')))return;
+  this.peopleDisplay={key:this.key,salt:this.salt,scope:this.snapshotScope,epoch,path:[...path],data:copy(data)};
  }
  /** Strict inventory: unknown files abort rotation rather than silently losing data. */
  private async listYearEndFiles(index:Index):Promise<Array<{kind:'assist-index'|'assist-profile'|'assist-year'|'assist-original';path:string[];name:string;etag:string;size:number;relative:string[]}>> {
@@ -485,7 +403,7 @@ export class PayrollVault {
  private takeInitialReadIndex():{index:Index;file:VerifiedFileVersion}|null {
   const until=this.firstDashboardIndexUntil;this.firstDashboardIndexUntil=0;
   const prior=this.verifiedIndex;
-  if(!prior||this.reusedSnapshot||Date.now()>=until||prior.key!==this.unlocked()||prior.salt!==this.salt||
+  if(!prior||Date.now()>=until||prior.key!==this.unlocked()||prior.salt!==this.salt||
      (this.snapshotScope&&this.firstReadEpoch!==mutationEpoch()))return null;
   this.ensureRotationAllowed(prior.index);
   return {index:copy(prior.index),file:{...prior.file}};
@@ -517,8 +435,9 @@ export class PayrollVault {
  }
  /** Authoritative completion boundary.
   * Full live inventory plus a closing root check; no derived-file access. */
- private async confirmAuthoritativeWrite(check:(records:CloudRecord[])=>void,receiptRoot?:IndexObservation):Promise<CloudRecord[]>{
-  const key=this.unlocked(),salt=this.salt,epoch=mutationEpoch(),scope=this.snapshotScope;
+ private async confirmAuthoritativeWrite(check:(records:CloudRecord[])=>void,receiptRoot?:IndexObservation,onConfirmed?:(records:CloudRecord[],epoch:string)=>void):Promise<CloudRecord[]>{
+  const key=this.unlocked(),salt=this.salt,scope=this.snapshotScope;
+  const epoch=mutationEpoch();
   let observed:{index:Index;file:VerifiedFileVersion}|undefined;
   const records=await this.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,rememberNavigation:false,onVerifiedIndex:value=>{observed=value;}},receiptRoot);
   const docs=this.shards,versions=this.shardVersions;
@@ -527,18 +446,29 @@ export class PayrollVault {
    throw new Error('保存後に保管庫が変更されました。最新データを確認してください。');
   check(records);
   await this.graph.markUploadCheckpoint?.();
-  // Publish only after the full inventory, closing root and caller-specific
-  // checks succeed. No extra Graph read or persistent cache is introduced.
-  if(scope&&this.snapshotScope===scope&&this.key===key&&this.salt===salt&&epoch===mutationEpoch()&&docs===this.shards&&versions===this.shardVersions&&same(this.index,latest.index)&&!latest.index.rotation)
-   await rememberNavigationSnapshot(scope,salt,key,{index:latest.index,years:[...docs],versions:[...versions],indexVersion:latest.file},'dashboard',epoch);
+  if(this.key!==key||this.salt!==salt||scope!==this.snapshotScope)throw new Error('保存後に保管庫が変更されました。最新データを確認してください。');
+  // Publish the verified result into the existing SPA display coverage, not
+  // an encrypted page-navigation handoff. Keep it separate from the mutable
+  // authoritative inventory. A pending display load must not replace it.
+  const current=this.snapshotScope===scope&&this.key===key&&this.salt===salt&&epoch===mutationEpoch()&&docs===this.shards&&versions===this.shardVersions&&same(this.index,latest.index)&&!latest.index.rotation;
+  if(current&&scope){
+   this.displayRequest++;
+   this.displayYears={key,salt,scope,epoch,index:copy(latest.index),docs:copy(docs)};
+   clearNavigationSnapshot();
+  }
+  if(current)onConfirmed?.(records,epoch);
   return records;
  }
- /** Display-only directory from the same verified dashboard snapshot. Never use for mutations. */
+ /** Directory from the verified authoritative index. Never use for mutations. */
  dashboardEmployerDirectory():EmployerEntry[] {this.unlocked();return validateEmployerDirectory(this.index.employers??[]);}
- /** Initial display may use the authenticated tab snapshot; edits and explicit refresh remain live. */
+ /** Initial display may use authenticated SPA memory; edits and explicit refresh remain live. */
  async readEmployerDirectory(initialDisplay=false):Promise<EmployerEntry[]> {
-  if(initialDisplay&&this.hasNavigationPreview())return this.dashboardEmployerDirectory();
-  const {index}=(initialDisplay?this.takeInitialReadIndex():null)??await this.readIndex();
+  if(initialDisplay){
+   const display=this.currentDisplayYears();
+   if(display)return validateEmployerDirectory(display.index.employers??[]);
+   return (await this.loadDisplayYears([])).directory;
+  }
+  const {index}=await this.readIndex();
   return validateEmployerDirectory(index.employers??[]);
  }
  /** Full expected directory + root ETag protect against concurrent changes.
@@ -559,7 +489,7 @@ export class PayrollVault {
    catch(error){if(isCollision(error))continue;throw error;}
    const verified=await this.readIndex();
    if(employerDirectorySignature(verified.index.employers??[])!==target)throw new Error('勤務先一覧の保存結果が一致しません。最新データを確認してください。');
-   // Do not reuse an old startup index or navigation snapshot after mutation.
+   // Do not reuse an old startup index or display memory after mutation.
    this.index=verified.index;this.firstDashboardIndexUntil=0;invalidateNavigationSnapshot();
    return validateEmployerDirectory(verified.index.employers??[]);
   }
@@ -720,10 +650,10 @@ export class PayrollVault {
     if(latest.file.etag!==indexFile.etag||latest.file.id!==indexFile.id||latest.file.size!==indexFile.size||this.unlocked()!==key||this.salt!==salt)
       throw new Error('監査中に索引または認証状態が変更されました。再確認してください。');
     // Only the scoped locked upload adopts this complete strict inventory.
-    // No partial documents or navigation snapshot are published.
+    // No partial documents or complete display coverage are published.
     if(adoptForUpload){
       this.index=index;this.shards=docs;this.shardVersions=versions;
-      this.shardKey=key;this.shardSalt=salt;this.shardGeneration=index.generation;this.reusedSnapshot=false;
+      this.shardKey=key;this.shardSalt=salt;this.shardGeneration=index.generation;
     }
     const report:DetachedOriginalReport={
       generation:index.generation??'',indexEtag:indexFile.etag,years:yearEtags,
@@ -987,7 +917,7 @@ export class PayrollVault {
   }
   await this.confirmAuthoritativeWrite(records=>{
    if(records.length!==ids.size||records.some(r=>!ids.has(r.id)||canonicalJson(r)!==canonicalJson(ids.get(r.id))))throw new Error('復旧後の明細が一致しません。');
-  });
+  },undefined);
   return restored;
   });
  }
@@ -1009,6 +939,58 @@ export class PayrollVault {
     throw new Error(`${year}年度の暗号明細を読み取れません（${storage}）。${reason}`,{cause:error});
   }
  }
+ private currentDisplayYears(){
+  const value=this.displayYears;
+  return value&&value.key===this.key&&value.salt===this.salt&&value.scope===this.snapshotScope&&
+   value.epoch===mutationEpoch()&&value.index.generation===this.index.generation&&!this.index.rotation?value:undefined;
+ }
+ private recordsFromDocuments(docs:ReadonlyMap<string,AnnualDocument>,recordId?:number):CloudRecord[]{
+  const byId=new Map<number,CloudRecord>();
+  for(const doc of docs.values())for(const record of doc.records){
+   if(recordId!==undefined&&record.id!==recordId)continue;
+   const prior=byId.get(record.id);
+   if(!prior||(record.revision??0)>(prior.revision??0))byId.set(record.id,record);
+  }
+  return [...byId.values()].map(copy);
+ }
+ hasDisplayYears():boolean{return this.currentDisplayYears()!==undefined;}
+ /** Read-only coverage. Missing indexed files are errors, not empty years.
+  * Calendar/forecast callers can request full coverage without changing the write inventory.
+  * No background prefetch, persistent cache or remote write. */
+ async loadDisplayYears(requested:readonly string[],allYears=false,forceFresh=false,onProgress?:(loaded:number,total:number,year:string)=>void,onReadStart?:()=>void):Promise<{records:CloudRecord[];years:string[];directory:EmployerEntry[]}>{
+  const key=this.unlocked(),salt=this.salt,epoch=mutationEpoch(),scope=this.snapshotScope,request=++this.displayRequest;
+  const prior=forceFresh?undefined:this.currentDisplayYears();
+  const assertCurrent=()=>{
+   if(request!==this.displayRequest||this.key!==key||this.salt!==salt||this.snapshotScope!==scope||epoch!==mutationEpoch())
+    throw new Error('明細の読み込み中に保管庫が変更されました。最新データを確認してください。');
+  };
+  const initial=prior?undefined:!forceFresh?this.takeInitialReadIndex():null;
+  if(!prior&&!initial)onReadStart?.();
+  const index=prior?.index??(initial??await this.readIndex()).index;
+  assertCurrent();this.ensureRotationAllowed(index);
+  if(index.generation!==this.index.generation)throw new Error('保管庫の保存世代が変更されました。再読み込みしてください。');
+  const docs=new Map(prior?.docs);
+  const selected=allYears?index.years:requested.filter(year=>index.years.includes(year));
+  const wanted=[...new Set(selected)].filter(year=>!docs.has(year));
+  if(wanted.length&&(prior||initial))onReadStart?.();
+  let cursor=0,loaded=0,failed=false,firstError:unknown;
+  const worker=async()=>{
+   try{
+    while(!failed&&cursor<wanted.length){
+     const year=wanted[cursor++];
+     const {doc,file}=await this.readYear(year,index,undefined,true);
+     assertCurrent();
+     if(!file)throw new Error(`${year}年の明細ファイルがありません。`);
+     docs.set(year,doc);loaded++;if(!failed)onProgress?.(loaded,wanted.length,year);
+    }
+   }catch(error){if(!failed){failed=true;firstError=error;}}
+  };
+  await Promise.all(Array.from({length:Math.min(4,wanted.length)},()=>worker()));
+  assertCurrent();
+  if(failed)throw firstError;
+  this.displayYears={key,salt,scope,epoch,index,docs};
+  return {records:this.recordsFromDocuments(docs),years:[...index.years],directory:validateEmployerDirectory(index.employers??[])};
+ }
  /**
   * Read-only dashboard startup can reuse the just-verified index once (max 15 seconds).
   * Normal refresh and every write path always read the remote index/ETags afresh.
@@ -1027,9 +1009,9 @@ export class PayrollVault {
   /** Cold edit display only; the live unlock observation is single-use. */
   initialEditRead?:boolean;
   priorityYears?:readonly string[];
-  /** Do not serialize display-only snapshots at intermediate operation boundaries. */
+  /** Do not publish display coverage at intermediate operation boundaries. */
   rememberNavigation?:boolean;
-  /** Single-original verification retains all live ETag checks, but returns only the requested record. */
+  /** A direct lookup returns only the requested record. */
   recordId?:number;
   /** Writes and recovery require a complete inventory. */
   requireComplete?:boolean;
@@ -1038,18 +1020,11 @@ export class PayrollVault {
   onProgress?:(loaded:number,total:number,year:string)=>void;
   /** Only requested by fresh edit/preflight readers; delivered from this exact index. */
   onEmployerDirectory?:(directory:EmployerEntry[])=>void;
-  /** Single-PDF only: authenticated prior record hint after live root check. Never a verified lookup result. */
-  onOriginalCandidate?:(record:CloudRecord)=>void;
   /** Internal observation for the exact completed refresh, not a later cache read. */
   onVerifiedIndex?:(observation:{index:Index;file:VerifiedFileVersion})=>void;
  },receiptRoot?:IndexObservation):Promise<CloudRecord[]> {
-  if(options?.dashboardStartup && !options.onEmployerDirectory && !options.forceFresh && this.reusedSnapshot && this.snapshotEpoch===mutationEpoch() && Date.now()<this.snapshotDeadline){return this.records();}
-  this.livePdfDisplay=undefined;
-  const readScope=this.snapshotScope;
   const readEpoch=this.snapshotScope?mutationEpoch():'';
-  const fromNavigation=this.reusedSnapshot&&this.snapshotEpoch===readEpoch&&Date.now()<this.snapshotDeadline;
-  const navigationIndexVersion=this.verifiedIndex?.file;
-  this.reusedSnapshot=false;
+  const displayRequest=this.displayRequest,scope=this.snapshotScope;
   // A final single-year receipt carries the exact pre-write root into the
   // closing inventory. It is never a display/cache-derived observation.
   if(receiptRoot&&(!this.verifiedIndex||this.verifiedIndex.key!==this.unlocked()||this.verifiedIndex.salt!==this.salt||!same(receiptRoot,{index:this.verifiedIndex.index,file:this.verifiedIndex.file})))
@@ -1073,14 +1048,8 @@ export class PayrollVault {
   // Capture the prior verified snapshot before workers await remote metadata.
   const priorDocs=mayReuse?new Map(this.shards):new Map<string,AnnualDocument>();
   const priorVersions=mayReuse?new Map(this.shardVersions):new Map<string,{id:string;etag:string;size?:number}>();
-  if(options?.onOriginalCandidate&&options.recordId!==undefined&&!options.requireComplete&&mayReuse&&
-     this.unlocked()===readKey&&this.salt===readSalt&&(!this.snapshotScope||readEpoch===mutationEpoch())&&
-     years.every(year=>priorDocs.has(year)&&priorVersions.has(year))){
-   const candidate=this.records(options.recordId)[0];
-   if(candidate)options.onOriginalCandidate(candidate);
-  }
-  // Read-only edit/PDF checks retain EVERY indexed
-  // year at EACH consistency boundary. A fresh paginated Graph folder inventory
+  // Explicit metadata lookups and write/export checks retain EVERY indexed
+  // year at each required consistency boundary. A fresh paginated Graph folder inventory
   // replaces N individual metadata GETs; changed years are decrypted again.
   // A missing, duplicate, malformed, or oversized indexed item fails closed.
   // Read-only and batch-save snapshots require fresh live metadata at each boundary.
@@ -1197,24 +1166,17 @@ export class PayrollVault {
     return matching.length?[copy(matching[0])]:[];
    }
   }
-  // A warm edit or explicit dashboard refresh need not re-encrypt an unchanged
-  // authenticated navigation snapshot. Keep its original expiry.
-  const completeEdit=options?.recordId!==undefined&&options.requireComplete===true;
-  const unchangedNavigation=(completeEdit||options?.dashboardStartup===true)&&fromNavigation&&mayReuse&&same(index,this.index)&&
-   navigationIndexVersion?.id===verifiedIndex.file.id&&navigationIndexVersion.etag===verifiedIndex.file.etag&&Number.isSafeInteger(navigationIndexVersion.size)&&navigationIndexVersion.size!>0&&navigationIndexVersion.size===verifiedIndex.file.size&&
-   versions.size===priorVersions.size&&[...versions].every(([year,version])=>{
-    const prior=priorVersions.get(year);return prior?.id===version.id&&prior.etag===version.etag&&Number.isSafeInteger(prior.size)&&prior.size!>0&&prior.size===version.size;
-   })&&Date.now()<this.snapshotDeadline;
-  // Atomic handover: a failed load cannot replace the last complete in-memory snapshot.
+  // Full authoritative inventory remains separate from read-only SPA coverage.
+  // Publish only a complete, still-current result, never intermediate writes.
+  if(this.unlocked()!==readKey||this.salt!==readSalt||scope!==this.snapshotScope)
+   throw new Error('明細の読み込み中に保管庫が変更されました。最新データを確認してください。');
   this.index=index;this.shards=docs;this.shardVersions=versions;
-  this.shardKey=this.unlocked();this.shardSalt=this.salt;this.shardGeneration=index.generation;
-  if(!unchangedNavigation)this.snapshotDeadline=Date.now()+SNAPSHOT_TTL_MS;
-  const editSnapshot=options?.onEmployerDirectory?{records:this.records(options.recordId),key:this.unlocked(),salt:this.salt}:undefined;
-  if((options?.recordId===undefined||completeEdit)&&!unchangedNavigation&&options?.rememberNavigation!==false&&this.snapshotScope&&!index.rotation)await rememberNavigationSnapshot(this.snapshotScope,this.salt,this.unlocked(),{index,years:[...docs],versions:[...versions],indexVersion:{id:verifiedIndex.file.id,etag:verifiedIndex.file.etag,size:verifiedIndex.file.size}},'dashboard',readEpoch);
-  if(options?.dashboardStartup&&this.snapshotScope&&readEpoch!==mutationEpoch())throw new Error('明細の読み込み中にデータが更新されました。最新データを確認してください。');
-  if((completeEdit||options?.dashboardStartup===true)&&readScope&&this.snapshotScope===readScope&&
-     this.key===readKey&&this.salt===readSalt&&readEpoch===mutationEpoch()&&this.index===index&&this.shards===docs&&this.shardVersions===versions&&!index.rotation)
-   this.livePdfDisplay={scope:readScope,key:readKey,epoch:readEpoch,deadline:this.snapshotDeadline,index,docs,versions};
+  this.shardKey=readKey;this.shardSalt=readSalt;this.shardGeneration=index.generation;
+  const editSnapshot=options?.onEmployerDirectory?{records:this.records(options.recordId),key:readKey,salt:readSalt}:undefined;
+  if(scope&&displayRequest===this.displayRequest&&readEpoch===mutationEpoch()&&options?.rememberNavigation!==false&&!index.rotation){
+   this.displayRequest++;
+   this.displayYears={key:readKey,salt:readSalt,scope,epoch:readEpoch,index:copy(index),docs:copy(docs)};
+  }
   if(editSnapshot){
    if(this.unlocked()!==editSnapshot.key||this.salt!==editSnapshot.salt||(this.snapshotScope&&readEpoch!==mutationEpoch()))
     throw new Error('明細の読み込み中に保管庫が変更されました。最新データを確認してください。');
@@ -1225,15 +1187,9 @@ export class PayrollVault {
   return this.records(options?.recordId);
  }
  records(recordId?:number):CloudRecord[] {
-  const byId=new Map<number,CloudRecord>();
   // 年度移動が途中で止まった場合、同じIDはリビジョンが大きい方を採用。
-  for(const doc of this.shards.values())for(const record of doc.records){
-   if(recordId!==undefined&&record.id!==recordId)continue;
-   const prior=byId.get(record.id);
-   if(!prior||(record.revision??0)>(prior.revision??0))byId.set(record.id,copy(record));
-  }
   // move時の墓標は別年度の明細を削除しない。
-  return [...byId.values()];
+  return this.recordsFromDocuments(this.shards,recordId);
  }
  private async commit(year:string,changed:AnnualDocument,checkRemote?:(remote:AnnualDocument)=>void,checkIndex?:(index:Index)=>void,knownExistingYear=false,reuseVerifiedTarget=false,confirmReceipt=false):Promise<IndexObservation|undefined> {
   const existingYearChecked=knownExistingYear&&this.index.years.includes(year)||await this.prepareYearForWrite(year);
@@ -1572,7 +1528,7 @@ export class PayrollVault {
   try {
    onProgress?.('変更中の編集を停止しています…');
    await this.graph.write(['payroll'],'index.enc',lockedText,root,MAX_INDEX);
-   this.rotationId=gen;locked=true;this.index=lockedIndex;
+   this.peopleDisplay=undefined;this.rotationId=gen;locked=true;this.index=lockedIndex;
    const lockedRemote=await this.graph.read(['payroll'],'index.enc',MAX_INDEX);
    if(!lockedRemote||!same(validateIndex(await decryptJson<Index>('index',lockedRemote.text,oldKey)),lockedIndex))throw new Error('変更ロックの確認に失敗しました。');
    const lockedOrphans=await this.inspectOrphanYears();
@@ -1884,15 +1840,16 @@ export class PayrollVault {
   const {bytes,file}=await this.readOriginalBytes(record);
   return {data:await this.verifiedOriginalBlob(record,bytes),file};
  }
- /** Warm viewer only: final original metadata and annual checks may overlap.
-  * The caller must await verify() and the live full inventory before release. */
- async originalForNavigation(record:CloudRecord):Promise<{pdf:Blob;verify:()=>Promise<void>}>{
-  if(typeof this.graph.readOriginalForNavigation!=='function')return {pdf:await this.original(record),verify:async()=>{}};
-  const [year,mm]=record.originalMonth.split('-');
-  const observed=await this.graph.readOriginalForNavigation(this.storagePath('originals',year,mm),`${record.originalId}.enc`,MAX_ORIGINAL);
-  if(!observed)throw new Error('暗号化PDF原本が見つかりません。');
-  const pdf=await this.verifiedOriginalBlob(record,await this.decodeOriginalBytes(record,observed.file));
-  return {pdf,verify:observed.verify};
+ /** Read-only original: retain authenticated bytes and the current vault
+  * identity, without re-reading annual documents or requiring fresh payroll data. */
+ async readDisplayOriginal(record:CloudRecord):Promise<Blob>{
+  const key=this.unlocked(),salt=this.salt,scope=this.snapshotScope,generation=this.index.generation,epoch=mutationEpoch();
+  const assertCurrent=()=>{if(this.key!==key||this.salt!==salt||this.snapshotScope!==scope||this.index.generation!==generation||this.index.rotation||mutationEpoch()!==epoch)
+   throw new Error('PDFの取得中に保管庫が変更されました。再確認してください。');};
+  assertCurrent();
+  const pdf=await this.original(record);
+  assertCurrent();
+  return pdf;
  }
  /** Duplicate detection only, not a verified original or a cloud migration. */
  async legacyOriginalDigest(record:CloudRecord):Promise<string> {
@@ -2074,7 +2031,7 @@ export class PayrollVault {
   for(const year of years){const d=copy(this.shards.get(year)!);d.records=d.records.filter(r=>r.id!==id);if(!d.deleted.includes(id))d.deleted.push(id);await this.commit(year,d,expectedMatch?remote=>{checkConflicts?.(remote.records,year);const current=remote.records.find(r=>r.id===id);if(!current||!expectedMatch(current))throw new Error('削除対象が変更されました。再確認してください。');}:undefined,undefined,this.shardVersions.has(year)&&this.index.years.includes(year));}
   await this.confirmAuthoritativeWrite(()=>{
    if([...this.shards.values()].some(d=>d.records.some(r=>r.id===id)))throw new Error('削除後に対象明細が残っています。');
-  });
+  },undefined);
   state.payrollSaved=true;
   // PDF原本は事故時の復元と監査のためOneDriveに保持。
   },state);
@@ -2226,19 +2183,18 @@ export class PayrollVault {
   const confirmed=await this.graph.withWriteLock(async()=>{
   const deferFinal=targets.length===1;
   const {checkSource,receiptRoot}=await this.removeApprovedUnderLock(targets,undefined,undefined,deferFinal);
-  const epoch=mutationEpoch(),key=this.unlocked(),salt=this.salt,scope=this.snapshotScope;
-  let view:{records:CloudRecord[];directory:EmployerEntry[];deadline:number;epoch:string;isCurrent:()=>boolean}|undefined;
-  await this.confirmAuthoritativeWrite(records=>{
-   checkSource();
-   const directory=this.dashboardEmployerDirectory(),deadline=this.navigationDeadline();
+  const key=this.unlocked(),salt=this.salt,scope=this.snapshotScope;
+  let view:{records:CloudRecord[];directory:EmployerEntry[];years:string[];epoch:string;isCurrent:()=>boolean}|undefined;
+  await this.confirmAuthoritativeWrite(()=>{checkSource();},receiptRoot,(records,epoch)=>{
+   const directory=this.dashboardEmployerDirectory();
    const index=this.index,docs=this.shards,versions=this.shardVersions;
-   // Bind the view inside the exact final check, before any asynchronous
-   // checkpoint/snapshot publication or lock release can change the scope.
+   // Bind the view after the final authoritative checkpoint,
+   // before asynchronous lock release can change the scope.
    const isCurrent=()=>this.key===key&&this.salt===salt&&this.snapshotScope===scope&&
     this.index===index&&this.shards===docs&&this.shardVersions===versions&&
-    epoch===mutationEpoch()&&Date.now()<deadline;
-   view={records,directory,deadline,epoch,isCurrent};
-  },receiptRoot);
+    epoch===mutationEpoch();
+   view={records,directory,years:[...index.years],epoch,isCurrent};
+  });
   state.payrollSaved=true;
   // Preserve encrypted originals. Explicit Settings cleanup is a separate,
   // freshly verified operation with its own remote write lock.

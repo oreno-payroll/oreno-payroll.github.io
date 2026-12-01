@@ -16,7 +16,7 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  const memoInput=node(),memoButton=node(),uiPdf=node(),yearSelect=node(),backDirectory=node(),yearRetry=node(),yearError=node(),radio=node();
  let fail=true,rendered=0,nameReads=0,nameFailure=false;
  const profile={id:"fixture",displayName:"synthetic",alias:"",yearFiles:{}};
- const ctx={noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,fileQueue:[],uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
+ const ctx={screenActive:()=>true,noticeReason,$ ,memoInput,memoButton,memoConflict:null,memoReview:node(),memoState:node(),uiPdf,yearSelect,backDirectory,yearRetry,yearError,methodChoices:{querySelectorAll:()=>[radio]},busy:false,data:null,memoDirty:false,saveRecoveryRequired:null,selected:'fixture',activeYear:2026,forecastDirty:false,bonusDirty:false,fileQueue:[],uploadAccordion:{},otherYearNames:[],loadOtherYearNames:undefined,yearContent:node(),
   person:()=>profile,captureOperationAuthorization:()=>()=>true,displayPerson:p=>p.displayName,currentName:node(),renderYearOptions(){},
   showYearPlaceholders(){yearError.hidden=true;yearRetry.hidden=true;},renderYear(){rendered++;},updateDrafts(){},say(){},
   repo:{async yearWithOtherYearNames(){if(fail)throw new Error('synthetic failure');return {data:{memo:'fixture',documents:[]},profile:{...profile},otherYearNames:async()=>{nameReads++;if(nameFailure)throw Error('synthetic name read failure');return ['合成氏名'];}};}}};
@@ -51,22 +51,22 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
 // M02: preserve the previously verified list on a failed refresh; do not confuse empty and unavailable.
 {
  const empty=node(),freshness=node(),old=[{id:'first'}],next=[{id:'second'}];let result=null,renderCount=0;
- const ctx={noticeReason,$:()=>empty,people:[],peopleLoaded:false,peopleStale:false,peopleFreshness:freshness,personList:{childElementCount:0},renderPeople(){renderCount++;},repo:{async people(_read,force,progress){progress(0,1);if(!result)throw new Error('synthetic unavailable');progress(1,1);return result;}}};
+ const ctx={screenActive:()=>true,noticeReason,$:()=>empty,people:[],peopleLoaded:false,peopleStale:false,peopleFreshness:freshness,personList:{childElementCount:0},renderPeople(){renderCount++;},repo:{async people(_read,force,progress){progress(0,1);if(!result)throw new Error('synthetic unavailable');progress(1,1);return result;}}};
  execute(section(year,'async function loadPeople(','function showYearPlaceholders()'),ctx,'globalThis.load=loadPeople;');
  await assert.rejects(ctx.load(),/synthetic unavailable/);assert.equal(ctx.peopleLoaded,false);assert.equal(ctx.peopleStale,true);assert.equal(freshness.hidden,false);assert.equal(renderCount,0);
  result=old;await ctx.load(true);assert.equal(ctx.people,old);assert.equal(ctx.peopleLoaded,true);assert.equal(ctx.peopleStale,false);assert.equal(freshness.hidden,true);
  result=null;await assert.rejects(ctx.load(true),/synthetic unavailable/);assert.equal(ctx.people,old);assert.equal(ctx.peopleStale,true);assert.equal(freshness.hidden,false);assert.match(freshness.textContent,/以前の一覧/);assert.equal(renderCount,1);
  result=next;await ctx.load(true);assert.equal(ctx.people,next);assert.equal(ctx.peopleStale,false);assert.equal(freshness.hidden,true);assert.equal(renderCount,2);
- ctx.peopleLoaded=false;ctx.people=[];ctx.repo.people=async(_read,_force,_progress,preview)=>{
-  preview(old);assert.equal(ctx.people,old);assert.equal(ctx.peopleStale,true);assert.equal(ctx.peopleLoaded,false);
-  throw Error('fixture root verification failed');
- };
+ ctx.peopleLoaded=false;ctx.people=[];const priorRenders=renderCount;
+ ctx.repo.people=async()=>old;
+ await ctx.load();assert.equal(ctx.people,old);assert.equal(ctx.peopleLoaded,true);assert.equal(ctx.peopleStale,false);assert.equal(renderCount,priorRenders+1,'authenticated memory is the final display, not a stale preview');
+ ctx.peopleLoaded=false;ctx.people=[];ctx.repo.people=async()=>{throw Error('fixture root verification failed');};
  await assert.rejects(ctx.load(),/root verification failed/);assert.equal(ctx.people.length,0);assert.equal(ctx.peopleLoaded,false);assert.equal(ctx.peopleStale,true);
 }
 // M03: run the actual directory fetch and the relevant controls from updateSaveState.
 {
  const upload=read('src/upload.ts'),employerLoad=node(),employerInput=node(),employerStatus=node();const prior=[{id:'fixture',role:'main'}];let fail=true;
- const ctx={noticeReason,employerLoading:false,employerLoadFailed:false,employerRefreshRequested:false,appStatus:{clear(){}},recordNotification(){},employerDirectory:prior,employerLoad,employerInput,employerStatus,entries:[{form:{job:'main'},employerId:'fixture'}],selectedEntry:()=>ctx.entries[0],saving:false,uploadSaveRecoveryChecking:false,selectedId:null,duplicated:()=>new Set(),reviewForm:{querySelectorAll:()=>[]},captureOperationAuthorization:()=>()=>true,defaultEmployer(){},setReviewed(){},render(){},notice(){},cloudVault:async()=>({readEmployerDirectory:async()=>{if(fail)throw new Error('fixture');return prior;}})};
+ const ctx={scope:{active:true},noticeReason,employerLoading:false,employerLoadFailed:false,employerRefreshRequested:false,appStatus:{clear(){}},recordNotification(){},employerDirectory:prior,employerLoad,employerInput,employerStatus,entries:[{form:{job:'main'},employerId:'fixture'}],selectedEntry:()=>ctx.entries[0],saving:false,uploadSaveRecoveryChecking:false,selectedId:null,duplicated:()=>new Set(),reviewForm:{querySelectorAll:()=>[]},captureOperationAuthorization:()=>()=>true,defaultEmployer(){},setReviewed(){},render(){},notice(){},cloudVault:async()=>({readEmployerDirectory:async()=>{if(fail)throw new Error('fixture');return prior;}})};
  const controls=section(upload,'function updateSaveState(): void {','  updateFilePickerState();')+'\n}';
  execute(section(upload,'async function refreshEmployerChoices(','const readResult =')+controls,ctx,'globalThis.load=refreshEmployerChoices;globalThis.sync=updateSaveState;');
  ctx.sync();assert.equal(employerLoad.hidden,true);ctx.employerRefreshRequested=true;ctx.sync();assert.equal(employerLoad.hidden,false);assert.equal(employerLoad.textContent,'勤務先一覧を更新');
@@ -81,7 +81,7 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  const list=[{id:'fixture',role:'main'}];const records=[{id:1}];
  const vault={async readEmployerDirectory(){reads++;if(fail)throw new Error('fixture');return changed?[]:list;},async refresh(options){refreshes++;if(failInventory)throw new Error('fixture inventory');options.onEmployerDirectory(list);return records;}};
  const bulkDialog={open:false,showModal(){this.open=true;}},bulkTarget={value:'',focus(){}};
- const ctx={noticeReason,busy:false,employers:undefined,legacyDirectory:[],bulkRecords:[],bulkInventoryLoaded:false,bulkAuthorized:undefined,currentOperation:null,operationResult:null,operationCancelled:false,selectSettingsOperation(code){selectedOperation=code;ctx.operationCancelled=false;result=undefined;},employerDirectoryLoad,employerDirectoryStatus,setEmployerLoadLabel(label){employerDirectoryLoad.textContent=label;},
+ const ctx={scope:{active:true},directoryReading:false,noticeReason,busy:false,employers:undefined,legacyDirectory:[],bulkRecords:[],bulkInventoryLoaded:false,bulkAuthorized:undefined,currentOperation:null,operationResult:null,operationCancelled:false,selectSettingsOperation(code){selectedOperation=code;ctx.operationCancelled=false;result=undefined;},employerDirectoryLoad,employerDirectoryStatus,setEmployerLoadLabel(label){employerDirectoryLoad.textContent=label;},
  captureOperationAuthorization:()=>()=>authorized,renderEmployerDirectory(){},updateButtons(){},finishOperation(status,message,reason){result={status,message,reason};},legacyEmployers:()=>[],employerDirectorySignature:JSON.stringify,
  tryResumeCloudVault:async()=>{silent++;return available?vault:undefined;},cloudVault:async()=>{prompt++;return vault;},
  bulkPanel:{hidden:false},bulkDialog,bulkTarget,bulkSelected:new Set(),bulkStatus:node(),renderBulkList(){}};

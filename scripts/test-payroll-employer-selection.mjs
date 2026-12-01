@@ -28,7 +28,7 @@ assert.match(src('src/upload.ts'),/currentEmployer\(directory,entry\.form\.job\)
 assert.match(src('src/upload.ts'),/entries\.every\(\(entry,i\)=>\(entry\.employerId\?\?null\)===before\[i\]\)/);
 assert.match(src('src/upload.ts'),/employerLoad\.hidden=\(employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested\)\|\|employerLoading/);
 assert.match(src('src/upload.ts'),/employerLoad\.textContent=employerLoadFailed\?'再読み込み'/);
-assert.match(src('src/upload.ts'),/catch\(error\)\{employerLoadFailed=true/);
+assert.match(src('src/upload.ts'),/catch\(error\)\{if\(!scope.active\)return false;employerLoadFailed=true/);
 assert.match(src('src/upload.ts'),/employerDirectory=fresh;employerLoadFailed=false/);
 assert.match(src('src/upload.ts'),/entry\.employerChosen=true/);assert.match(src('src/upload.ts'),/void refreshEmployerChoices\(false\)/);
 assert.match(src('src/cloud/auth.ts'),/if\(!allowPrompt\)throw new MicrosoftSignInRequiredError\(\);\s*return beginUnlock\(\);/);

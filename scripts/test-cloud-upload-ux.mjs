@@ -38,7 +38,8 @@ assert.match(annualCommit,/const writeKey=this\.unlocked\(\),writeSalt=this\.sal
 assert.doesNotMatch(html,/IndexedDBへ保存します/,'stale persistence instructions must not return');
 assert.match(upload,/saveElapsed\.textContent/);
 assert.doesNotMatch(upload,/通信応答を待っています|OneDriveの応答待ち/);
-assert.match(upload,/document\.addEventListener\('click',event=>/,'block navigation while saving');
+// SPA screen listeners are scoped so leaving and returning does not accumulate guards.
+assert.match(upload,/scope\.on\(document,'click',event=>\{\s*if\(!saving[\s\S]*?event\.preventDefault\(\);notice\('info',[^\n]+\);\s*\},true\);/,'block navigation while saving in the screen-scoped capture listener');
 assert.match(upload,/stopSaveClock\(\)/,'clear timer on completion and failure');
 assert.match(upload,/saveFeedback\.classList\.add\('is-complete'\)/);
 assert.match(upload,/saveFeedback\.classList\.add\('is-failed'\)/);

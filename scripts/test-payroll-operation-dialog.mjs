@@ -53,12 +53,13 @@ const link=find(dialog(),n=>n.tag==='a');assert.equal(link.textContent,'<synthet
 assert.equal(link.href,'./edit/index.html#id=3&mode=fiscal&year=2026&hintYear=2026');
 linkValid=false;const linkClick=new Event('click',{cancelable:true});link.dispatchEvent(linkClick);assert.equal(linkClick.defaultPrevented,true);assert.equal(await p,false);assert.equal(dialog(),undefined);
 // The file name and metadata are one native link, with text-only rendering and notes below.
-p=showOperationMessage({title:'未入力',details:['未入力の明細：1件'],links:[{label:'<synthetic>.pdf',description:'2026年2月 · 本業 · <synthetic> · 賞与',href:'./edit/index.html#id=3&mode=calendar&year=2026&hintYear=2025'}],afterLinks:['見込みの算出不足：1件'],acceptLabel:'閉じる'},yes);
+p=showOperationMessage({title:'未入力',details:['未入力の明細：1件'],links:[{label:'<synthetic>.pdf',description:'2026年2月 · 本業 · <synthetic> · 賞与',href:'./edit/index.html#id=3&mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus&hintYear=2025'}],afterLinks:['見込みの算出不足：1件'],acceptLabel:'閉じる'},yes);
 const structured=find(dialog(),n=>n.tag==='ul');assert.equal(structured.children.length,1);assert.equal(structured.children[0].children.length,1);
-const structuredLink=structured.children[0].children[0];assert.equal(structuredLink.tag,'a');assert.equal(structuredLink.href,'./edit/index.html#id=3&mode=calendar&year=2026&hintYear=2025');
+const structuredLink=structured.children[0].children[0];assert.equal(structuredLink.tag,'a');assert.equal(structuredLink.href,'./edit/index.html#id=3&mode=calendar&year=2026&bonus=0&forecast=1&kind=bonus&hintYear=2025');
 assert.equal(find(structuredLink,n=>n.className==='operation-dialog__link-label').textContent,'<synthetic>.pdf');
 assert.equal(find(structuredLink,n=>n.className==='operation-dialog__link-description').textContent,'2026年2月 · 本業 · <synthetic> · 賞与');
-assert.deepEqual(structured.parent.children.map(n=>n.tag),['p','ul','p']);button('×').click();assert.equal(await p,true);
+assert.deepEqual(structured.parent.children.map(n=>n.tag),['p','ul','p']);
+const ordinaryClick=new Event('click',{cancelable:true});Object.defineProperty(ordinaryClick,'button',{value:0});structuredLink.dispatchEvent(ordinaryClick);assert.equal(ordinaryClick.defaultPrevented,false);assert.equal(dialog(),undefined,'close the message before the SPA route handler');assert.equal(await p,true);
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 for(const file of ['src/main.ts','src/edit.ts','src/upload.ts'])assert.doesNotMatch(read(file),/window\.(?:confirm|alert)\(/);
 assert.match(read('src/main.ts'),/if\(!approved\|\|!guard\(\)\)/);
@@ -94,7 +95,7 @@ async function restoreScenario(change,approve=true){
   cloudVault:async()=>({}),inspectReplacementRestoreBaseline:async()=>({physical:'synthetic-record',directory:'[]',count:1,bytes:1}),cancelOperation(){},
   restoreButton:{addEventListener:(_event,fn)=>{click=fn;}},captureOperationAuthorization:()=>()=>valid,
   confirmOperation:(req,guard)=>{request=req;assert.equal(guard(),true);return new Promise(resolve=>{release=()=>resolve(approve&&guard());});},
-  selectSettingsOperation(code){assert.equal(code,'restore-button');},updateButtons(){},info(){},finishOperation(){},recordNotification(){},replaceAllRecords:async()=>{writes++;},window:{location:{assign(){nav++;}}},
+  selectSettingsOperation(code){assert.equal(code,'restore-button');},updateButtons(){},info(){},finishOperation(){},recordNotification(){},replaceAllRecords:async()=>{writes++;},navigatePage(){nav++;},window:{location:{assign(){nav++;}}},
   resetPreview(){},restorePreview:{},};
  runInNewContext(stripTypeScriptTypes(helper+'\n'+restore,{mode:'strip'}),context);
  const pending=click();await new Promise(resolve=>setImmediate(resolve));assert.equal(writes,0);assert.equal(request.tone,'danger');assert.equal(request.acceptLabel,'置き換えて復元');

@@ -29,5 +29,7 @@
   window.addEventListener('storage', (event) => {
     if (event.key === key || event.key === null) sync(read());
   });
-  document.addEventListener('DOMContentLoaded', () => sync(root.dataset.theme === 'dark' ? 'dark' : 'light'));
+  const syncScreen=()=>sync(root.dataset.theme === 'dark' ? 'dark' : 'light');
+  document.addEventListener('DOMContentLoaded', syncScreen);
+  document.addEventListener('payroll:screen-mounted',syncScreen);
 })();

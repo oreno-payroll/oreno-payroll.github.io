@@ -7,10 +7,9 @@ import {readFileSync} from 'node:fs';
 import {navigationFeedback} from '../src/ui/navigationNotice.ts';
 import {dashboardFreshnessLabel} from '../src/ui/operationFeedback.ts';
 const src=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
-for(const state of ['checking','rechecking','snapshot','verified','stale','unavailable']){
+for(const state of ['checking','rechecking','verified','stale','unavailable']){
  assert.ok(dashboardFreshnessLabel(state).length>3);
 }
-assert.match(dashboardFreshnessLabel('snapshot'),/表示専用/);
 assert.match(dashboardFreshnessLabel('stale'),/変更操作は停止/);
 assert.match(dashboardFreshnessLabel('unavailable'),/未表示/);
 const dashboard=src('src/main.ts'),upload=src('src/upload.ts'),edit=src('src/edit.ts');
@@ -44,10 +43,10 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
 // UI. A failed fresh recheck must leave the last complete screen visible but lock
 // cloud mutations until a later successful recheck.
 {
- const begin=dashboard.indexOf('let dashboardValidUntil=0;');
+ const begin=dashboard.indexOf("let dashboardMutationEpoch='';");
  const finish=dashboard.indexOf('// Back/forward cache does not imply',begin);
  assert.ok(begin>=0&&finish>begin);
- const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("window.addEventListener('beforeunload'"));
+ const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("scope.on(window,'beforeunload'"));
  const body=stripTypeScriptTypes(controls+dashboard.slice(begin,finish),{mode:'strip'})+
   '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading});';
  const indicator={textContent:'',dataset:{}};
@@ -56,30 +55,33 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodLabel={textContent:'',attributes:new Map(),style:{color:'',removeProperty(){}},
   setAttribute(k,v){this.attributes.set(k,v);},removeAttribute(k){this.attributes.delete(k);}};
  const registrationPanel={hidden:false};
- const yearSelect={disabled:false,value:'2026'},bonusToggle={disabled:false},forecastToggle={disabled:false};
+ const yearSelect={disabled:false,value:'2026'},bonusToggle={disabled:false},forecastToggle={disabled:false,checked:false};
  const sideZipButton={disabled:false},fiscalModeButton={disabled:false},calendarModeButton={disabled:false};
  const radios=[{disabled:false},{disabled:false},{disabled:false}];
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
- let tries=0,failInitial=true,renders=0;
+ let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={noticeReason,notificationGeneration:()=>generation,
+ const ctx={scope:{active:true},noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
-  deletionBusy:()=>false,renderList(){},initialYear:2026,currentPeriodYear:()=>2026,
+  deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
   saved:[],employerDirectory:[],legacyDirectory:[],legacyEmployers:()=>[],employerFilter:{disabled:true},mutatingSnapshot:null,
   document:{getElementById:()=>indicator,querySelector:()=>refresh,querySelectorAll:selector=>selector.includes("statement-kind")?radios:[button]},
   appStatus:{element:toastElement,begin(){return {generation,dismissed:false};},clear(scope){if(activeScope!==scope)return;delete toastElement.dataset.state;activeScope=undefined;notifications.push(['clear']);},dismiss(){if(activeScope)activeScope.dismissed=true;delete toastElement.dataset.state;activeScope=undefined;},show(k,m,_persistent,options){const scope=options?.scope;if(scope&&(scope.dismissed||scope.generation!==generation))return;activeScope=scope;toastElement.dataset.state=k;notifications.push([k,m]);}},
   authEpoch:()=> 'fixture-epoch',takeNavigationNotice:()=>{const n=nextNotice;nextNotice=null;return n;},navigationFeedback,
   loadRecordSummaries:async opts=>{
    if(failInitial)throw new Error('synthetic initial failure');
-   tries++;opts.onProgress?.('模擬: OneDrive読込中');
+   requested.push({years:Array.from(opts.priorityYears),all:opts.allYears});
+   if(failSelection)throw new Error('synthetic absent year');
+   opts.onRegisteredYears?.(['2023','2024','2025','2026']);
+   tries++;if(!warmRead)opts.onProgress?.('模擬: OneDrive読込中');
    if(pauseRead)await new Promise(resolve=>{releaseRead=resolve;});
    if(tries===2)throw new Error('synthetic HTTP 503');
    opts.onEmployerDirectory?.([{id:'fixture',name:tries===1?'Synthetic old':'Synthetic new',role:'side',current:true}]);
    return [{id:17,form:{job:'side'}}];
   },
   updateYearOptions(){},render(){renders++;registrationPanel.hidden=false;periodLabel.textContent='2026年度の前回確認済みデータ';},
-  mutationEpoch:()=> 'fixture-epoch',summaryCacheInfo:async()=>({cached:tries===1,deadline:Date.now()+120_000}),
+  mutationEpoch:()=> 'fixture-epoch',assertSummaryDisplayCurrent:async()=>{},
   console:{error(){}},
  };
  runInNewContext(body,ctx);
@@ -93,7 +95,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(ctx.phase5State().dashboardHasView,true);assert.equal(ctx.employerDirectory[0].name,'Synthetic old');
  assert.deepEqual(notifications.at(-1),['success','明細3件を保存しました。']);
  assert.equal(nextNotice,null,'one-time handoff consumed after successful load');
- assert.match(indicator.textContent,/表示専用/);
+ assert.equal(indicator.dataset.freshness,'verified');
  assert.equal(registrationPanel.hidden,false);assert.equal(button.disabled,false);
  const priorLabel=periodLabel.textContent;
  await ctx.phase5Refresh(true);
@@ -111,7 +113,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(ctx.phase5State().dashboardStale,false);assert.equal(ctx.employerDirectory[0].name,'Synthetic new');
  assert.equal(button.disabled,false,'successful Graph confirmation restores mutation controls');
  assert.equal(sideZipButton.disabled,false);
- assert.equal(indicator.textContent,'最新データ確認済み');
+ assert.equal(indicator.textContent,'取得済みデータ');
  await ctx.phase5Refresh(true);
  assert.deepEqual(notifications.at(-1),['partial','削除完了・原本整理未完了'],'ordinary read must preserve unresolved partial notice');
  ctx.appStatus.dismiss();
@@ -125,6 +127,24 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  ctx.appStatus.dismiss();releaseRead();await pending;assert.equal(toastElement.dataset.state,undefined);
  pauseRead=false;await ctx.phase5Refresh(true);assert.equal(toastElement.dataset.state,undefined);
  assert.equal(notifications.at(-1)[0],'clear');
+ assert.deepEqual(requested[0],{years:['2026','2025'],all:false});
+ failSelection=true;const priorRows=ctx.saved,priorRenders=renders;
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ assert.equal(ctx.displayedYear,2026);assert.equal(ctx.yearSelect.value,'2026');assert.equal(ctx.saved,priorRows);
+ assert.equal(renders,priorRenders+1,'failed selection renders only the previous complete view');
+ assert.equal(ctx.phase5State().dashboardStale,true);
+ failSelection=false;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ assert.equal(ctx.displayedYear,2024);assert.equal(ctx.yearSelect.value,'2024');assert.deepEqual(Array.from(ctx.registeredYears),['2023','2024','2025','2026']);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'calendar',forecast:false});
+ assert.equal(ctx.periodMode,'calendar');assert.equal(requested.at(-1).all,true);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal',forecast:true});
+ assert.equal(requested.at(-1).all,true);assert.equal(ctx.forecastToggle.checked,true);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:true});
+ assert.deepEqual(requested.at(-1),{years:['2024'],all:false});assert.equal(ctx.forecastToggle.checked,true);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'calendar',forecast:true});
+ assert.equal(requested.at(-1).all,true,'past calendar totals can include retroactive payments from other shards');
+ warmRead=true;const noticeCount=notifications.length;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ assert.equal(notifications.slice(noticeCount).some(([kind])=>kind==='loading'),false,'cached selection is rendered without loading toast');
 }
 
 console.log('PASS: phase 5 actual-stage UX, partial-sync truth, recheck preserving view, stale mutation lock, no new storage or network');

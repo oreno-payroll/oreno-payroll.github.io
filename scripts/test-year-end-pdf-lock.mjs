@@ -23,7 +23,7 @@ let epoch='initial';const links=[];
 const sandbox={crypto:webcrypto,Blob,URL,encodeURIComponent,BroadcastChannel:Channel,
  localStorage:{getItem:()=>epoch},setTimeout,clearTimeout,
  document:{body:{append(){}},createElement:()=>({href:'',target:'',rel:'',click(){links.push({href:this.href,rel:this.rel,target:this.target});},remove(){}})}};
-const handoff=runInNewContext(safePdf+'\n'+strip(read('src/pdf/yearEndHandoff.ts'))+'\n({openYearEndPdf,receiveYearEndPdf})',sandbox);
+const handoff=runInNewContext(safePdf+'\n'+strip(read('src/ui/navigationParams.ts'))+'\n'+strip(read('src/pdf/yearEndHandoff.ts'))+'\n({openYearEndPdf,receiveYearEndPdf})',sandbox);
 const id=webcrypto.randomUUID(),pdf=new Blob(['%PDF-1.7\nSAMPLE'],{type:'application/pdf'});
 handoff.openYearEndPdf(id,async()=>({pdf,fileName:'架空従業員.pdf'}));
 const link=links.at(-1);assert.match(link.href,/view\/index\.html#yearend=/);

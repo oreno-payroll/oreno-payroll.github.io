@@ -123,11 +123,17 @@ console.log('PASS: UI keeps safe view handoff and bulk export uses two verificat
  g.metadata=async(...args)=>{metadata++;await wait();return meta(...args);};
  g.listFolder=async parts=>{listings++;await wait();const prefix=parts.join('/')+'/';return [...g.files.entries()].filter(([p])=>p.startsWith(prefix)&&!p.slice(prefix.length).includes('/')).map(([p,r])=>({name:p.slice(prefix.length),id:r.id,etag:r.etag,size:r.size,folder:false}));};
  g.write=async(...args)=>{writes++;await wait();return write(...args);};
+ const indexBefore=await decryptJson('index',g.files.get('payroll/index.enc').text,key);
  const start=performance.now();
  await updateRecordMetadata(changed,[],signature);
  console.log('[Synthetic edit performance]',JSON.stringify({refreshes,reads,metadata,listings,writes,ms:Math.round(performance.now()-start)}));
  assert.equal(refreshes,2,'normal edit has one locked preflight and two Finance boundaries');
- assert.equal(listings,2);assert.equal(writes,1,'one annual and one Finance write, no index write');
+ assert.equal(listings,2);assert.equal(writes,1,'one annual; no display-only index write');
+ assert.equal(g.writesCount('payroll/statements/'),1);
+ assert.equal(g.writesCount('payroll/statements/2026.enc'),1);
+ assert.equal(g.writesCount('payroll/index.enc'),0);
+ assert.equal(g.writesCount('payroll/income/'),0,'retired Finance artifact must remain untouched');
+ assert.deepEqual(await decryptJson('index',g.files.get('payroll/index.enc').text,key),indexBefore,'existing index must remain unchanged');
  assert.equal(g.writesCount('payroll/originals/'),0);
  const retired=g.files.get('payroll/income/2026.enc');
  assert.equal(v.records().find(r=>r.id===2026).revision,2);

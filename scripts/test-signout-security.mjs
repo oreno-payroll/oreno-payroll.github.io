@@ -142,6 +142,6 @@ for(const options of [{workerError:true},{browserError:true},{workerError:true,b
 }
 const backupSource=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
 assert.match(backupSource,/signOutMicrosoftAccount\(\(\)=>\{logoutRedirectReady=true;\}\)/);
-assert.match(backupSource,/if\(busy&&!logoutRedirectReady\)/,'navigation warning must remain until local key deletion is complete');
+assert.match(backupSource,/if\(busy&&!directoryReading&&!logoutRedirectReady\)/,'navigation warning must remain until local key deletion is complete');
 assert.match(backupSource,/logoutRedirectReady=false;busy=false;updateButtons\(\)/,'failure reload must not trigger an unrelated busy warning');
 console.log('PASS: real auth entrypoint masks UI, revokes local keys before MSAL, and fails closed');

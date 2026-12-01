@@ -1,6 +1,7 @@
 import {mountNotificationHistory} from './ui/notificationHistoryView';
 import {noticeCode,recordNotification,noticeReason,type NoticeReason} from './ui/notificationHistory';
 import {confirmOperation,type OperationDialogRequest} from './ui/operationDialog';
+import {mountReleaseHistory} from './release-history';
 import {mountSettingsNavigation} from './ui/settingsNavigation';
 import { createAppStatus } from './ui/appStatus';
 import {microsoftDiagnostic} from './cloud/msalPolicy';
@@ -23,6 +24,9 @@ import type {CloudFolderItem} from './cloud/graph';
 import {YearEndRepository,type YearEndRestorePreview} from './yearEnd/repository';
 import {createYearEndBackup,readYearEndBackup,type YearEndBackupData} from './yearEnd/backup';
 
+import {registerPage,navigatePage,type ScreenScope} from './ui/spa';
+
+function mountScreen(scope:ScreenScope):void{
 const $ = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
   if (!element) throw new Error(`画面の要素が見つかりません: ${id}`);
@@ -74,6 +78,7 @@ let detachedPage=0;
 let preview: LoadedBackup | undefined;
 let initialSnapshot: ReplacementRestoreBaseline | undefined;
 let busy = false;
+let directoryReading=false;
 let settingsNavigation:ReturnType<typeof mountSettingsNavigation>|undefined;
 let employers:EmployerEntry[]|undefined;
 let legacyDirectory:LegacyEmployer[]=[];
@@ -573,7 +578,8 @@ restoreButton.addEventListener('click', async () => {
   try {
     await replaceAllRecords(data.records, snapshot,data.employers,authorized);finishOperation('success');
     if(authorized())recordNotification('restore-button','success');
-    window.location.assign('../index.html');
+    busy=false;updateButtons();
+    navigatePage('../index.html');
   } catch (error) {
     // 別タブで変更されていた場合も、古い復元確認を再利用できないようにする。
     resetPreview();
@@ -791,8 +797,8 @@ for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('[d
 }
 
 // データ書換中はタブを閉じる前に確認。ページ遷移ではロックと転送状況を守る。
-window.addEventListener('beforeunload',event=>{
- if(busy&&!logoutRedirectReady){event.preventDefault();event.returnValue='';}
+scope.on(window,'beforeunload',event=>{
+ if(busy&&!directoryReading&&!logoutRedirectReady){event.preventDefault();event.returnValue='';}
 });
 changeButton.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
@@ -1131,21 +1137,23 @@ async function loadEmployerDirectory(allowPrompt:boolean):Promise<void>{
  if(busy)return;
  selectSettingsOperation('employer-directory-load');
  const authorized=captureOperationAuthorization();
- busy=true;employers=undefined;legacyDirectory=[];bulkRecords=[];bulkInventoryLoaded=false;bulkAuthorized=undefined;renderEmployerDirectory();updateButtons();
+ busy=true;directoryReading=true;employers=undefined;legacyDirectory=[];bulkRecords=[];bulkInventoryLoaded=false;bulkAuthorized=undefined;renderEmployerDirectory();updateButtons();
  try{
   employerDirectoryStatus.hidden=false;employerDirectoryStatus.textContent='勤務先一覧を読み込んでいます…';
   const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
+  if(!scope.active)return;
   if(!authorized())throw new Error('認証状態が変更されました。');
   if(!vault){operationCancelled=true;setEmployerLoadLabel('保管庫を開く');employerDirectoryStatus.textContent='勤務先を管理するには保管庫を開いてください。';return;}
   // The ordinary directory is entirely in the authenticated root index.
   // Only the explicit organization action needs annual statement inventory.
   const list=await vault.readEmployerDirectory(!allowPrompt);
+  if(!scope.active)return;
   if(!authorized())throw new Error('認証状態が変更されました。');
   employers=list;bulkAuthorized=authorized;renderEmployerDirectory();
   setEmployerLoadLabel('最新データを確認');
   employerDirectoryStatus.textContent='';employerDirectoryStatus.hidden=true;if(!allowPrompt)operationCancelled=true;else finishOperation('success');
- }catch(error){setEmployerLoadLabel('再読み込み');employerDirectoryStatus.textContent='勤務先一覧を読み込めませんでした。通知履歴で原因を確認できます。';finishOperation('error','勤務先一覧を読み込めませんでした。詳細は通知履歴をご確認ください。',noticeReason(error));}
- finally{busy=false;updateButtons();}
+ }catch(error){if(!scope.active)return;setEmployerLoadLabel('再読み込み');employerDirectoryStatus.textContent='勤務先一覧を読み込めませんでした。通知履歴で原因を確認できます。';finishOperation('error','勤務先一覧を読み込めませんでした。詳細は通知履歴をご確認ください。',noticeReason(error));}
+ finally{busy=false;directoryReading=false;if(scope.active)updateButtons();}
 }
 employerDirectoryLoad.addEventListener('click',()=>{void loadEmployerDirectory(true);});
 employerDirectoryForm.addEventListener('submit',async event=>{
@@ -1241,6 +1249,10 @@ bulkSave.addEventListener('click',async()=>{
 settingsNavigation=mountSettingsNavigation($<HTMLElement>('settings-menu').closest<HTMLElement>('.settings-page')!,()=>!busy&&!document.querySelector('dialog[open]'),view=>{
  if(view==='auth')prepareAuthView();
  if(view==='employers'&&(!employers||!bulkAuthorized?.()))void loadEmployerDirectory(false);
-});
+},scope.signal);
 settingsNavigation.setBusy(busy);
-mountNotificationHistory();
+mountNotificationHistory(document,scope.signal);
+mountReleaseHistory(scope.signal);
+scope.blockWhile(()=>(busy&&!directoryReading)||Boolean(authPreparation));
+}
+registerPage('backup',mountScreen);

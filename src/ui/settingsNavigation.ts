@@ -1,10 +1,11 @@
+import {navigationLocation,replaceScreenFragment} from './navigationParams.ts';
 /** Settings categories are presentation-only; switching does not create history entries. */
 type View='employers'|'auth'|'backup'|'maintenance'|'notifications';
 const views:readonly View[]=['employers','auth','backup','maintenance','notifications'];
 function readView(value:unknown):View|undefined{
  return typeof value==='string'&&views.includes(value as View)?value as View:undefined;
 }
-export function mountSettingsNavigation(root:HTMLElement,canNavigate:()=>boolean,onOpen?:(view:View)=>void):{setBusy:(busy:boolean)=>void} {
+export function mountSettingsNavigation(root:HTMLElement,canNavigate:()=>boolean,onOpen?:(view:View)=>void,signal?:AbortSignal):{setBusy:(busy:boolean)=>void} {
  const required=<T extends HTMLElement>(selector:string):T=>{
   const node=root.querySelector<T>(selector);
   if(!node)throw new Error('設定画面の構成が不正です。');
@@ -37,10 +38,10 @@ export function mountSettingsNavigation(root:HTMLElement,canNavigate:()=>boolean
   if(busy||!canNavigate())return;
   const key=readView(button.dataset.settingsOpen);
   if(!key||key===current)return;
-  render(key);window.history.replaceState(window.history.state,'',`#${key}`);onOpen?.(key);
+  render(key);replaceScreenFragment(`#${key}`);onOpen?.(key);
  }
- window.addEventListener('pagehide',remask);
- const initial=readView(window.location.hash.slice(1))??'auth';
+ window.addEventListener('pagehide',remask,{signal});signal?.addEventListener('abort',remask,{once:true});
+ const initial=readView(navigationLocation().hash.slice(1))??'auth';
  render(initial);
  onOpen?.(initial);
  for(const button of buttons)button.addEventListener('click',()=>open(button));

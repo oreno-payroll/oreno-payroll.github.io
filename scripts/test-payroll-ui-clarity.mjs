@@ -91,7 +91,7 @@ assert.doesNotMatch(statusUI,/data-status-actions|protectedNodes|keepAnchor/);
 // Only the actual sticky phone save surface adjusts the shared notice position.
 assert.match(statusUI,/body\.payroll-upload-viewport \.upload-page \.save-bar, body\.payroll-edit-viewport \.edit-page \.vault-bottom/);
 assert.match(statusUI,/getComputedStyle\(saveSurface\)\.position==='sticky'/);
-assert.match(statusUI,/new ResizeObserver\(schedule\)\.observe\(saveSurface\)/);
+assert.match(statusUI,/new ResizeObserver\(schedule\);observer\.observe\(saveSurface\)/);
 assert.match(css,/\.upload-page \.save-bar:not\(\.is-empty\):not\(\.is-recovering\),\s*body\.payroll-edit-viewport #editor:not\(\[hidden\]\) \.vault-bottom \{\s*position:sticky/);
 assert.match(statusUI,/win\.innerHeight-bottom/);
 assert.match(sharedCSS,/\.app-status\[data-state="loading"\]::before/);

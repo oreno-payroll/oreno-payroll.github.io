@@ -7,7 +7,7 @@ import {authEpoch,sharedNavigationEpoch,NAVIGATION_MUTATION_KEY} from './cloud/s
 import { createAppStatus } from './ui/appStatus';
 import { safePdfFileName } from './storage/fileNaming';
 import {preparePdfHandoff} from './pdf/handoff';
-import {readNavigationParams,migrateLegacyNavigation} from './ui/navigationParams';
+import {readNavigationParams,migrateLegacyNavigation,resolveScreenHref} from './ui/navigationParams';
 import {capturePdfHandoffAuthorization,captureOperationAuthorization,cloudVault,tryResumeCloudVault} from './cloud/auth';
 /** 保存済みレコードの検査・編集。PDF原本と保存IDは保持する。 */
 import {deleteRecords,getRecordSummary,previewRecordSummary,getOriginalForVerifiedEdit,updateRecordMetadata,recoverRecordMetadata,inspectReplacementConflicts,recordSignature,needsEditConflictReview,PayrollEditConflictError,type ReplacementConflict,type SavedPayrollSummary} from './storage/payrollStore';
@@ -25,6 +25,9 @@ import { showInlineError, clearInlineError } from './ui/feedback';
 import {PayrollPartialSuccessError} from './storage/operationError';
 import {incompleteDeleteOriginalNotice} from './ui/deleteOutcome';
 
+import {registerPage,navigatePage,type ScreenScope} from './ui/spa';
+
+function mountScreen(scope:ScreenScope):void{
 const $ = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
   if (!element) throw new Error(`画面の要素が見つかりません: ${id}`);
@@ -50,18 +53,9 @@ const historyReview=$<HTMLElement>('edit-review-history');
 const editKeys=['id','mode','year','fy','hintYear','bonus','forecast','kind'] as const;
 const originParams = readNavigationParams(window.location,editKeys);
 migrateLegacyNavigation(originParams,editKeys);
-const originMode = originParams.get('mode') === 'calendar' ? 'calendar' : 'fiscal';
-const originYear = originParams.get('year') ?? originParams.get('fy');
-const originView=new URLSearchParams();
-for(const key of ['bonus','forecast'] as const){const v=originParams.get(key);if(v==='0'||v==='1')originView.set(key,v);}
-const originKind=originParams.get('kind');if(originKind==='all'||originKind==='salary'||originKind==='bonus')originView.set('kind',originKind);
-const homeHref = originYear && /^\d{4}$/.test(originYear) &&
-  Number(originYear) >= 1900 && Number(originYear) <= 2200
-  ? `../index.html#mode=${originMode}&year=${encodeURIComponent(originYear)}${originView.size?`&${originView}`:''}`
-  : '../index.html';
-document.querySelectorAll<HTMLAnchorElement>('a[href="../index.html"]').forEach(link => {
-  link.setAttribute('href', homeHref);
-});
+// The common router restores the home presentation route for both header and
+// operation-completion navigation. No rewriting of relative header links.
+const homeHref='../index.html';
 let record: SavedPayrollSummary | undefined;
 let saveFailure="";
 let saveNeedsReload=false;
@@ -116,24 +110,25 @@ async function refreshEmployerDirectory(allowPrompt:boolean){
  try{
   const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
   if(!vault){employerStatus.textContent='保管庫を開いて勤務先一覧を更新してください。';return;}
+  if(!scope.active)return;
   const fresh=await vault.readEmployerDirectory();
-  if(!authorized()||record!==target)return;
+  if(!scope.active||!authorized()||record!==target)return;
   const selected=employerInput.value||undefined;
   employerDirectory=fresh;
   if(!employerRoleSelectionRequired&&employerAssignmentAllowed(fresh,getValues().job,selected,target))refreshEmployerSelect(selected);
   else {refreshEmployerSelect();const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='勤務先を選択してください';placeholder.disabled=true;employerInput.prepend(placeholder);employerInput.selectedIndex=0;employerRoleSelectionRequired=true;reviewApproval=null;}
   employerStatus.textContent='';employerRefresh.hidden=true;employerObservedEpoch=epoch;
- }catch(error){if(authorized()){employerStatus.textContent='勤務先一覧を確認できませんでした。もう一度お試しください。';recordNotification('edit','error',noticeReason(error));}}
- finally{employerRefreshing=false;employerRefresh.disabled=false;updateUI();if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();}
+ }catch(error){if(scope.active&&authorized()){employerStatus.textContent='勤務先一覧を確認できませんでした。もう一度お試しください。';recordNotification('edit','error',noticeReason(error));}}
+ finally{employerRefreshing=false;if(scope.active){employerRefresh.disabled=false;updateUI();if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();}}
 }
 employerRefresh.addEventListener('click',()=>{void refreshEmployerDirectory(true);});
 function refreshEmployerOnReturn():void{
  if(document.hidden||!employerManageOpened||(employerRefresh.hidden&&employerObservedEpoch===sharedNavigationEpoch()))return;
  void refreshEmployerDirectory(false);
 }
-window.addEventListener('focus',refreshEmployerOnReturn);
-window.addEventListener('storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
-document.addEventListener('visibilitychange',refreshEmployerOnReturn);
+scope.on(window,'focus',refreshEmployerOnReturn);
+scope.on(window,'storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
+scope.on(document,'visibilitychange',refreshEmployerOnReturn);
 employerInput.addEventListener('change',()=>{clearRetryableSaveFailure();employerRoleSelectionRequired=false;reviewApproval=null;clearInlineError(errorView);updateUI();});
 function hideConditional(kind: string): void {
   form.querySelectorAll<HTMLElement>('[data-bonus-only]').forEach(el => { el.hidden = kind !== 'bonus'; });
@@ -187,8 +182,8 @@ function effectiveValues():Record<string,string>{
 }
 function clearRetryableSaveFailure():void{if(!saveNeedsReload)saveFailure="";}
 function updateUI(): void {
-  if (!record) return;
-  if(!editAuthorized()){discardUnauthorizedRecord();return;}
+  if (!scope.active||!record) return;
+  if(!editAuthorized()){verification='failed';discardUnauthorizedRecord();return;}
   const zeroCount=zeroInputTargets(getValues()).length;
   if(zeroCount===0)zeroCheckbox.checked=false;
   zeroApproval.hidden=deletionNeedsReload||zeroCount===0;
@@ -227,7 +222,7 @@ function updateUI(): void {
   diagnosticButton.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload;
   const ready=canUseRecord();
   originalLink.inert=!ready;downloadLink.inert=!ready;employerManage.inert=!ready;employerRefresh.disabled=!ready||employerRefreshing;
-  if(ready){originalLink.href=`../view/index.html#id=${encodeURIComponent(String(record.id))}`;downloadLink.href='#';}
+  if(ready){originalLink.href=resolveScreenHref(`../view/index.html#id=${encodeURIComponent(String(record.id))}`);downloadLink.href='#';}
   else {originalLink.removeAttribute('href');downloadLink.removeAttribute('href');saveButton.disabled=true;deleteButton.disabled=true;diagnosticButton.disabled=true;
    status.removeAttribute('data-routine');status.removeAttribute('data-compact');
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';
@@ -357,7 +352,7 @@ saveButton.addEventListener('click', async () => {
     if(!authorized()){saving=false;updateUI();return;}
     if(operationEpoch===authEpoch())rememberNavigationNotice({operation:'edit-saved'},operationEpoch);
     leavingAfterSave = true;
-    window.location.assign(homeHref);
+    navigatePage(homeHref);
   } catch (error) {
     leavingAfterSave = false;
     saving = false;
@@ -372,7 +367,7 @@ saveButton.addEventListener('click', async () => {
       await showOperationMessage({title:'明細編集・一部完了',details:[heading,detail],tone:'warning',acceptLabel:'閉じる'},authorized);
       if(!authorized()){saving=false;updateUI();return;}
       if(operationEpoch===authEpoch())rememberNavigationNotice({operation:error.stage==='duplicate-cleanup'?'edit-cleanup-partial':'edit-year-partial'},operationEpoch,true);
-      leavingAfterSave=true;window.location.assign(homeHref);return;
+      leavingAfterSave=true;navigatePage(homeHref);return;
     }
     appStatus.clear();
     saveNeedsReload=writeState.attempted||writeState.uncertain||writeState.completed||writeState.lock==='held'||writeState.lock==='unknown';
@@ -406,7 +401,7 @@ async function recoverEdit():Promise<void>{
   const fresh=result.record;
   if(result.status==='saved'&&attempt.fingerprint===JSON.stringify([applicablePayrollForm(effectiveValues()),employerInput.value.trim()||undefined,zeroCheckbox.checked])&&!badPayrollNumberInputs(form).length){
    if(attempt.epoch===authEpoch())rememberNavigationNotice({operation:'edit-saved'},attempt.epoch);
-   leavingAfterSave=true;window.location.assign(homeHref);return;
+   leavingAfterSave=true;navigatePage(homeHref);return;
   }
   if(result.status==='conflict'){
    if(badPayrollNumberInputs(form).length)throw new Error('編集中の数値を確認してから再確認してください。');
@@ -456,7 +451,7 @@ async function confirmRecordDeletion():Promise<void>{
     if(!authorized()){saving=false;updateUI();return;}
     if(operationEpoch===authEpoch())rememberNavigationNotice({operation:'delete-saved'},operationEpoch);
     leavingAfterSave = true;
-    window.location.assign(homeHref);
+    navigatePage(homeHref);
   } catch (error) {
     leavingAfterSave = false;
     saving = false;
@@ -468,20 +463,20 @@ async function confirmRecordDeletion():Promise<void>{
       await showOperationMessage({title:'PDF原本の整理・一部完了',details:[incompleteDeleteOriginalNotice()],tone:'warning',acceptLabel:'閉じる'},authorized);
       if(!authorized()){saving=false;updateUI();return;}
       if(operationEpoch===authEpoch())rememberNavigationNotice({operation:'delete-original-partial'},operationEpoch,true);
-      leavingAfterSave=true;window.location.assign(homeHref);return;
+      leavingAfterSave=true;navigatePage(homeHref);return;
     }
     deletionNeedsReload=true;
     showError(`削除処理を完了できませんでした。処理が一部確定した可能性があるため、最新の明細一覧を確認してください。\n${detail}`,noticeReason(error));
     updateUI();
   }
 }
-window.addEventListener('beforeunload', event => {
+scope.on(window,'beforeunload', event => {
   if (leavingAfterSave || (!hasUnsavedChanges()&&!saving&&!badPayrollNumberInputs(form).length)) return;
   event.preventDefault();
   event.returnValue = '';
 });
-window.addEventListener('pageshow',event=>{if(event.persisted)updateUI();});
-window.addEventListener('focus',()=>{if(record&&!editAuthorized())discardUnauthorizedRecord();});
+scope.on(window,'pageshow',event=>{if(event.persisted)updateUI();});
+scope.on(window,'focus',()=>{if(record&&!editAuthorized())discardUnauthorizedRecord();});
 /** Populate only on initial load or when no user draft would be overwritten. */
 function renderRecord(next:SavedPayrollSummary,directory:EmployerEntry[]):void{
  record=next;draftTouched=false;employerDirectory=directory;employerStatus.textContent='';employerRoleSelectionRequired=false;reviewApproval=null;
@@ -497,8 +492,8 @@ function renderRecord(next:SavedPayrollSummary,directory:EmployerEntry[]):void{
  }
  editor.hidden=false;updateUI();
 }
-// The original is never fetched from the display snapshot. Its own live before/after
-// verification and one-use handoff are mandatory even when initiated from a preview.
+// The original bytes are fetched and verified on demand, including from a
+// preview. The one-use handoff still binds the current vault authorization.
 const startHandoff=(event:MouseEvent)=>{if(record&&canUseRecord()){const target=record;preparePdfHandoff(originalLink,target.id,async()=>({
  fileName:target.fileName,pdf:await getOriginalForVerifiedEdit(target.id,recordSignature(target)),
 }),capturePdfHandoffAuthorization(),event,observePdfSender);}};
@@ -524,9 +519,11 @@ async function verifyRecord(id:number,yearHint?:string,initialDisplay=false):Pro
  try{
   let freshDirectory:EmployerEntry[]|undefined;
   const fresh=await getRecordSummary(id,yearHint,directory=>{freshDirectory=directory;},initialDisplay);
-  if(!editAuthorized()){discardUnauthorizedRecord();return;}
+  if(!scope.active)return;
+  if(!editAuthorized()){verification='failed';discardUnauthorizedRecord();return;}
   if(!freshDirectory)throw new Error('勤務先一覧を確認できませんでした。');
   if(!fresh){
+   verification='failed';
    if(record&&(draftTouched||hasUnsavedChanges())){verification='conflict';appStatus.warning('明細が更新されています。最新の明細を開き直してください。',true);updateUI();return;}
    record=undefined;editor.hidden=true;showError('保存済み明細が見つかりません。');return;
   }
@@ -545,28 +542,33 @@ async function verifyRecord(id:number,yearHint?:string,initialDisplay=false):Pro
   if(initialDisplay)appStatus.clear();
   else appStatus.show('success','明細を読み込みました',false,{record:false});
  }catch(error){
-  if(!editAuthorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}
+  if(!scope.active)return;
+  if(!editAuthorized()||authorizationFailure(error)){verification='failed';discardUnauthorizedRecord();return;}
   verification='failed';
   if(record){updateUI();showError('最新の明細を確認できませんでした。入力内容は保持しています。',noticeReason(error));}
   else showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));
  }
 }
-appStatus.loading('保存済み明細を読み込んでいます…');
 void (async () => {
  const rawId=originParams.get('id')??'',id=Number(rawId);
- if(originParams.getAll('id').length!==1||!/^\d+$/.test(rawId)||!Number.isSafeInteger(id)||id<=0){showError('明細IDが不正です。ホームに戻って選び直してください。');return;}
+ if(originParams.getAll('id').length!==1||!/^\d+$/.test(rawId)||!Number.isSafeInteger(id)||id<=0){verification='failed';showError('明細IDが不正です。ホームに戻って選び直してください。');return;}
  const yearHint=originParams.get('hintYear')??undefined;
  const perf=beginPerfOperation('payroll-edit-preview');let completed=false;
  try{
   await perf.measure('edit-access',()=>cloudVault());
+  if(!scope.active)return;
   const session=captureOperationAuthorization(),unlocked=capturePdfHandoffAuthorization();
   editAuthorized=()=>session()&&unlocked();
   const preview=await perf.measure('edit-preview',()=>previewRecordSummary(id));
-  if(!editAuthorized()){discardUnauthorizedRecord();return;}
+  if(!scope.active)return;
+  if(!editAuthorized()){verification='failed';discardUnauthorizedRecord();return;}
   if(preview){verification='preview';renderRecord(preview.record,preview.directory);appStatus.clear();}
   completed=true;
- }catch(error){showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));return;}
+ }catch(error){if(!scope.active)return;verification='failed';showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));return;}
  finally{perf.finish(completed);}
  recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionConfirming&&!employerRefreshing)void verifyRecord(id,yearHint);});
  if(verification!=='preview')await verifyRecord(id,yearHint,true);
 })();
+scope.blockWhile(()=>!leavingAfterSave&&(saving||deletionConfirming||pdfDownloading));
+}
+registerPage('edit',mountScreen);

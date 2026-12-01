@@ -39,6 +39,17 @@ assert.equal(unknownBonus.values.taxable,null);assert.equal(unknownBonus.values.
 // Execute the actual production render function and selector, without any real account.
 const src=readFileSync(new URL('../src/main.ts',import.meta.url),'utf8');
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+// An indexed but unloaded year must be selectable; a calendar payment year
+// outside the stored fiscal years is added only after complete coverage.
+{
+ const source=src.slice(src.indexOf('function updateYearOptions('),src.indexOf('function renderForecastExplanation('));
+ const options=[],select={value:'2026',replaceChildren(){options.length=0;},append(node){options.push(node.value);},setAttribute(){}};
+ const button={setAttribute(){}};
+ const context={currentPeriodYear:()=>2026,registeredYears:['2023','2024','2025','2026'],saved:[{form:{targetMonth:'2026-04',paymentDate:'2028-01-01'}}],periodMode:'fiscal',yearSelect:select,initialYear:2026,yearLabel:{},forecastLabel:{},forecastToggle:{closest:()=>null},fiscalModeButton:button,calendarModeButton:button,document:{createElement:()=>({})},calendarYearOfPaymentDate:date=>Number(date.slice(0,4))};
+ const updateYears=runInNewContext(stripTypeScriptTypes(source,{mode:'strip'})+'\nupdateYearOptions',context);
+ updateYears();assert.deepEqual(options,['2027','2026','2025','2024','2023']);
+ context.periodMode='calendar';updateYears();assert.deepEqual(options,['2028','2027','2026','2025','2024','2023']);
+}
 assert.ok(html.indexOf('class="period-switcher"')<html.indexOf('class="card total-card"'));
 assert.match(html,/name="statement-kind" value="all" checked/);
 for(const prefix of ['total','main','side'])for(const key of ['taxable','non-taxable'])assert.ok(html.includes(`id="${prefix}-${key}"`));

@@ -30,7 +30,7 @@ const common={validateEmployerDirectory,employerAssignmentSignature,employerDire
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),decryptJson:async(_kind,value)=>JSON.parse(value),encryptJson:async(_kind,value)=>JSON.stringify(value),decryptBytes:async()=>new Uint8Array(),
  fiscalYearOfTargetMonth:v=>Number(v.slice(0,4)),isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||(typeof v==='string'&&/^emp_[0-9a-f]{32}$/.test(v)),
  isCollision:error=>error?.message==='synthetic conditional collision',beginPerfOperation:()=>({measure:async(_,fn)=>fn(),finish(){}}),
- SNAPSHOT_TTL_MS:600_000,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},rememberNavigationSnapshot:async()=>{},restoredNavigationSnapshot:async()=>null,
+ mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},
  MAX_RECORDS:2000,MAX_TOTAL_PDF_BYTES:500e6,toPublicIncomeRecord:()=>{},PayrollPartialSuccessError:class extends Error{},setTimeout};
 const {PayrollVault}=runInNewContext(strip(read('src/storage/payrollValidation.ts'))+'\n'+strip(read('src/cloud/income.ts'))+'\n'+strip(read('src/cloud/vault.ts'))+'\n({PayrollVault})',common);
 const vault=new PayrollVault(graph);vault.key=key;vault.salt=salt;vault.index=index;
@@ -145,12 +145,13 @@ assert.match(handler,/getOriginalForVerifiedEdit\(record\.id, recordSignature\(r
 assert.doesNotMatch(handler,/\bgetRecord\(/);
 assert.match(handler,/safePdfFileName\(record\.fileName\)/);
 const store=read('src/storage/payrollStore.ts');
-const checked=store.slice(store.indexOf('export async function getOriginalForVerifiedEdit('),store.indexOf('export async function getRecord('));
-assert.equal((checked.match(/vault\.refresh\(\{forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,recordId:id(?:,onOriginalCandidate:original!\.start)?\}\)/g)||[]).length,2);
-assert.match(checked,/recordSignature\(latest\)!==expectedSignature/);
-assert.match(checked,/original\.read\(record\)/);
-assert.match(store,/vault\.original\(record\)/);
-console.log('PASS 3: dashboard uses signed, pre/post ETag-checked, SHA-256-verified original download');
+const checked=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('/** Only for a batch export'));
+assert.equal((checked.match(/vault\.refresh\(/g)||[]).length,1);
+assert.match(checked,/vault\.pdfDisplayRecord\(id\)\?\?/);
+assert.match(checked,/recordSignature\(record\)!==expectedSignature/);
+assert.match(checked,/vault\.readDisplayOriginal\(record\)/);
+assert.match(read('src/cloud/vault.ts'),/const pdf=await this\.original\(record\)/);
+console.log('PASS 3: dashboard uses signed display reference and SHA-256-verified original download');
 
 // 2 + 4: Actual YearEndRepository logic with an authenticated in-memory fake Graph.
 const yfiles=new Map(),ycall={index:0,profile:0,annual:0,writes:0},yroot=['payroll','versions','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','year-end-assist'];
@@ -369,7 +370,7 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
   try{const prior=baseRecord(2026,'2026'),save=()=>v.save({...prior,form:{...prior.form,gross:'130'}},undefined,r=>r.revision===1,undefined,undefined,()=>{});
    if(mode==='edit-generation-race'){await assert.rejects(save(),/保存世代が変更/);assert.equal(readStarted,false);continue;}
    if(mode==='delete')await v.removeBatch([{id:2026,matches:r=>r.revision===1}]);else await save();
-   assert.equal(readStarted,receiptMode!=='valid');assert.equal(trace.includes('target-probe'),false);assert.equal(trace.filter(x=>x==='root').length,receiptMode==='valid'?3:5,'receipt root bracket removes two repeated index probes');assert.equal(writes.filter(p=>p.includes('/statements/')).length,1);
+   assert.equal(readStarted,receiptMode!=='valid');assert.equal(trace.includes('target-probe'),false);assert.equal(trace.filter(x=>x==='root').length,receiptMode==='valid'?3:5,'receipt root bracket removes two repeated index probes');assert.equal(writes.filter(p=>p.includes('/statements/')).length,1);assert.equal(writes.filter(p=>p==='payroll/index.enc').length,0);assert.deepEqual(JSON.parse(files.get('payroll/index.enc').text),root);
    if(mode==='delete')assert.ok(!v.records().some(r=>r.id===2026));else assert.equal(v.records().find(r=>r.id===2026).form.gross,'130');
   }finally{graph.read=originalRead;graph.write=originalWrite;if(originalChanged)graph.readIfChanged=originalChanged;else delete graph.readIfChanged;}
  }

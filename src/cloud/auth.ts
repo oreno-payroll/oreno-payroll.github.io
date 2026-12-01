@@ -543,8 +543,8 @@ function installHomeLock(scope:string):void {
  * 別途明示的に記憶したブラウザ鍵以外は永続化しない。 */
 async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
  const id=clientId();
- const reportResume=(route:'shared-worker'|'remembered-browser',candidate:PayrollVault):void=>{
-  try{if(sessionStorage.getItem('payroll-perf-diagnostics')==='1')console.info(`[Payroll startup] key-source=${route}, snapshot=${candidate.isShowingSnapshot()?'restored':'miss'}`);}catch{/* optional diagnostics only */}
+ const reportResume=(route:'shared-worker'|'remembered-browser'):void=>{
+  try{if(sessionStorage.getItem('payroll-perf-diagnostics')==='1')console.info(`[Payroll startup] key-source=${route}`);}catch{/* optional diagnostics only */}
  };
  clearTabUnlock();
  const startEpoch=tabLocks.epoch();
@@ -555,7 +555,7 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
    const app=await getMsal();
    const user=account(app);
    if(user) {
-    // Before restoring a tab snapshot or a persistent key, validate MSAL identity.
+    // Before restoring a memory or remembered key, validate MSAL identity.
     // Network/auth failure is handled by the gate, never by a background redirect.
     await token();
     const scope=sessionScope(id,user);
@@ -567,14 +567,13 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
      try {
       const candidate=new PayrollVault(payrollGraph());
       candidate.setNavigationScope(scope);
-      if(!await candidate.resumeFromSnapshot(session.key,session.salt))
-       await candidate.unlockWithKey(session.key,session.salt);
+      await candidate.unlockWithKey(session.key,session.salt);
       requireCurrentLockEpoch(startEpoch);
       if(!tabLocks.acceptUnlock(startEpoch))throw new Error('別のタブで保管庫がロックされました。');
       vault=candidate;
       await rememberKey(scope,session.key,session.salt,workerGeneration);
       requireCurrentLockEpoch(startEpoch);
-      installHomeLock(scope);reportResume('shared-worker',candidate);
+      installHomeLock(scope);reportResume('shared-worker');
       return candidate;
      } catch(error) {
       if(!tabLocks.check())throw error;
@@ -585,8 +584,7 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
      }
     }
     // Only a separately approved, per-browser CryptoKey may unlock across restarts.
-    // Always decrypt the current OneDrive index first. An exact root match may
-    // then restore the existing tab-scoped display snapshot, never write authority.
+    // Always decrypt the current OneDrive index first; display data starts empty.
     if(!indexReadFailure&&tabLocks.canAutoResumePersistent()){
      try {
       const stored=await readRememberedBrowserKey(scope);
@@ -606,12 +604,10 @@ async function resumeOrPrompt(allowPrompt=true):Promise<PayrollVault> {
        }
        requireCurrentLockEpoch(startEpoch);
        const session=candidate.sessionKey();
-       await candidate.resumeFromSnapshot(session.key,session.salt,true);
-       requireCurrentLockEpoch(startEpoch);
        await rememberKey(scope,session.key,session.salt,workerGeneration);
        requireCurrentLockEpoch(startEpoch);
        if(!tabLocks.acceptUnlock(startEpoch))throw new Error('ロック状態が変更されました。');
-       vault=candidate;installHomeLock(scope);reportResume('remembered-browser',candidate);return candidate;
+       vault=candidate;installHomeLock(scope);reportResume('remembered-browser');return candidate;
       }
       // Browser storage was evicted or the local key was corrupt. No automatic retry.
       tabLocks.suspendPersistentAutoResume();
@@ -646,7 +642,10 @@ export function capturePdfHandoffAuthorization():()=>boolean {
 export async function cloudVault():Promise<PayrollVault> {
  if(typeof window!=='undefined'&&window.top!==window.self)throw new Error('埋め込まれたページでは保管庫を開けません。');
  if(!tabLocks.check())throw new Error('別のタブで保管庫がロックされました。再度開いてください。');
- if(vault?.isUnlocked())return vault;
+ if(vault?.isUnlocked()){
+  if(msal){const user=account(msal);if(user)installHomeLock(sessionScope(clientId(),user));}
+  return vault;
+ }
  // A silent probe cannot satisfy an interactive request if it fails.
  let failedIndexRead=false;
  if(backgroundUnlocking){

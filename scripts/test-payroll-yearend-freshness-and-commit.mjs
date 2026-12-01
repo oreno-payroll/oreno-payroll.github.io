@@ -120,7 +120,7 @@ const vaultApi=runInNewContext(strip(read('src/cloud/vault.ts'))+'\n({PayrollVau
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),
  fiscalYearOfTargetMonth:m=>Number(m.slice(0,4)),payrollPeriodKey:r=>r.form.paymentDate,
  isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||/^emp_[0-9a-f]{32}$/.test(v),toPublicIncomeRecord:()=>({}),
- clearNavigationSnapshot:()=>{},rememberNavigationSnapshot:async()=>{},restoredNavigationSnapshot:async()=>null,
+ clearNavigationSnapshot:()=>{},mutationEpoch:()=>"synthetic-epoch",
  validateEmployerDirectory:entries=>entries,
  PayrollPartialSuccessError:class extends Error{},
 });

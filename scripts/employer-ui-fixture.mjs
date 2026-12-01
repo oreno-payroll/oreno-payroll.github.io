@@ -8,7 +8,7 @@ function section(start,end){const a=backup.indexOf(start),b=backup.indexOf(end,a
 const modules=['src/storage/employerIdentity.ts','src/storage/employerForecast.ts','src/storage/employerDirectory.ts','src/ui/employerSelection.ts','src/ui/operationDialog.ts','src/ui/operationOutcome.ts','src/ui/notificationHistory.ts','src/ui/appStatus.ts'].map(path=>read(path).replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
 export function employerFixtureScript(){return stripTypeScriptTypes(modules+`
 const $=id=>document.getElementById(id);
-let busy=false;
+let busy=false,directoryReading=false;const scope={active:true};
 const filePicker=$('restore-file'),yearEndFile=$('ye-restore-file');
 const A='emp_'+'a'.repeat(32),B='emp_'+'b'.repeat(32),C='emp_'+'c'.repeat(32),D='emp_'+'d'.repeat(32);
 const makeRecord=(id,job,employerId)=>({id,employerId,fileName:'synthetic.pdf',form:{job,targetMonth:'2026-0'+id,kind:'salary',paymentDate:'2026-0'+id+'-25',gross:'1000'}});

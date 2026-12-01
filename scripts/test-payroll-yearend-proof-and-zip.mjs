@@ -96,7 +96,7 @@ const functions=section('function clearMemoConflict()', 'const yen=')+
  section('function markForecastDirty()', 'function clearDrafts()')+
  section('function renderYear()', '/** 支給日の暦年')+
  section('function forecastSelection()', 'function openBlobPdf(')+
- section(" memoInput.addEventListener('input'", " window.addEventListener('beforeunload'")+
+ section(" memoInput.addEventListener('input'", " scope.on(window,'beforeunload'")+
  'function applyDocumentResult(result){const additions=[],updates=[],excluded=[];'+documentApply+'}';
 const node=(value='')=>({value,hidden:false,disabled:false,textContent:'',dataset:{},handlers:{},querySelector(){return null;},addEventListener(name,fn){this.handlers[name]=fn;},setAttribute(){}});
 function makeEditor(loaded){
@@ -110,7 +110,7 @@ function makeEditor(loaded){
   fields:[],estimateMonths:{querySelectorAll:()=>ctx.fields},selectedMethod:()=> 'manual',setLocalError(n,v=''){n.textContent=v;},renderTaxableBreakdown(){},updateForecastSaveState(){},updateDrafts(){},
   renderEstimateMonths(){ctx.fields=ctx.data.estimates.map(e=>({...node(String(e.amount)),dataset:{override:e.month,userEdited:'false'}}));ctx.updateForecastSaveState();},syncForecastAmounts(){},
   validateForecastEditor:()=>true,salaryUpdateRequested:()=>ctx.forecastDirty,displayDate:v=>v,yen:String,captureOperationAuthorization:()=>()=>ctx.authorized,authorized:true,
-  action(_description,fn){ctx.pending=fn();},window:{addEventListener(){}},people:[],fileQueue:[],savedEdits:new Map(),pendingGroupExpanded:false,activeDraft:null,activeSavedId:null,uiPdf:node(),showSkippedResult(){}};
+  action(_description,fn){ctx.pending=fn();},scope:{on(){}},window:{addEventListener(){}},people:[],fileQueue:[],savedEdits:new Map(),pendingGroupExpanded:false,activeDraft:null,activeSavedId:null,uiPdf:node(),showSkippedResult(){}};
  runInNewContext(strip(functions)+'\nObject.assign(globalThis,{renderYear,saveForecast,reviewForecastConflict,applyDocumentResult,markForecastDirty,markBonusDirty,clearMemoConflict,updateMemoControls});renderYear();',ctx);
  return ctx;
 }

@@ -145,8 +145,8 @@ test('保存ボタンのアイコンと文言を別要素で保持', () => {
 test('未保存離脱警告: アップロードと編集の双方に設定', () => {
   const upload = readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
   const edit = readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
-  assert.match(upload, /addEventListener\("beforeunload"/);
-  assert.match(edit, /addEventListener\('beforeunload'/);
+  assert.match(upload, /scope\.on\(window,"beforeunload"/);
+  assert.match(edit, /scope\.on\(window,'beforeunload'/);
   assert.match(upload, /leavingAfterSave = true/);
   assert.match(edit, /leavingAfterSave = true/);
 });

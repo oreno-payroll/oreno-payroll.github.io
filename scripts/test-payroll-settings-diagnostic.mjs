@@ -56,11 +56,11 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
  const backup=read('src/backup.ts');
  const segment=(from,to)=>{const start=backup.indexOf(from),end=backup.indexOf(to,start+1);assert.ok(start>=0&&end>start);return backup.slice(start,end);};
  const source=stripTypeScriptTypes(segment('let authPreparation:','// Existing saved salaries')+
- segment('settingsNavigation=mountSettingsNavigation(','mountNotificationHistory();'),{mode:'strip'});
+ segment('settingsNavigation=mountSettingsNavigation(','mountNotificationHistory(document,scope.signal);'),{mode:'strip'});
  for(const initial of ['auth','notifications','maintenance','employers','backup']){
   let employerReads=0,connectionReads=0,keyReads=0,maintenanceReads=0,open;
   const forbidden=()=>assert.fail('backup category must not read any data');
-  const ctx={busy:false,settingsNavigation:undefined,employers:undefined,bulkAuthorized:undefined,
+  const ctx={scope:{signal:undefined},busy:false,settingsNavigation:undefined,employers:undefined,bulkAuthorized:undefined,
    loadRecordSummaries:forbidden,loadRecords:forbidden,cloudVault:forbidden,cloudConnectionState:forbidden,
    inspectReplacementRestoreBaseline:forbidden,yearEndRepo:{exportBackupSnapshot:forbidden},
    refreshCloudSettings:async()=>{connectionReads++;return true;},refreshBrowserKeyState:async()=>{keyReads++;},prepareIncomeMaintenance:async()=>{maintenanceReads++;},

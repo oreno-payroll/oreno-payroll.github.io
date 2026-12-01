@@ -1,4 +1,4 @@
-/** F: cross-page read-only exports reuse an authenticated encrypted annual snapshot.
+/** F: same-vault read-only exports reuse authenticated annual documents.
  * Purely synthetic: no login, no Graph network, no real PDF, no cloud writes.
  * Uses Node's TypeScript stripper rather than esbuild for this test.
  */
@@ -21,7 +21,7 @@ const record=(year,revision=1)=>({id:Number(year),revision,form:form(year),saved
  originalId,originalMonth:'2026-05',pdfSize:pdf.length,pdfType:'application/pdf',fileHash:hash,pages:1,warningsAcknowledged:true});
 const index={format:'payroll-index-v2',years:[...years]};
 const document=records=>({format:'payroll-annual-v1',records,deleted:[]});
-const files=new Map();let serial=0,snapshot=null;
+const files=new Map();let serial=0;
 const put=(path,content)=>{const text=typeof content==='string'?content:JSON.stringify(content);
  files.set(path,{id:path,etag:'etag-'+(++serial),size:encoder.encode(text).length,text});};
 put('payroll/index.enc',index);
@@ -48,8 +48,7 @@ const countIndex=()=>calls.read.filter(path=>path==='payroll/index.enc').length;
 const countPdf=()=>calls.read.filter(path=>path.includes('/originals/')).length;
 const common={crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Map,Set,WeakMap,Promise,console,performance,
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),decryptJson:async(_kind,text)=>JSON.parse(text),encryptJson:async(_kind,data)=>JSON.stringify(data),decryptBytes:async()=>pdf,
- isCollision:()=>false,SNAPSHOT_TTL_MS:600_000,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{snapshot=null},rememberNavigationSnapshot:async(s,t,k,data)=>{snapshot={s,t,k,data,expires:Date.now()+600000}},
- restoredNavigationSnapshot:async(s,t,k)=>snapshot&&snapshot.s===s&&snapshot.t===t&&snapshot.k===k&&snapshot.expires>Date.now()?snapshot:null,
+ isCollision:()=>false,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},
  fiscalYearOfTargetMonth:v=>Number(v.slice(0,4)),isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||/^emp_[0-9a-f]{32}$/.test(v),payrollPeriodKey:r=>r.form.paymentDate,
  beginPerfOperation:()=>({measure:async(_,fn)=>fn(),finish(){}}),MAX_RECORDS:2000,MAX_TOTAL_PDF_BYTES:1e9,
  PayrollPartialSuccessError:class extends Error{},toPublicIncomeRecord:()=>{throw Error('not needed')},setTimeout};
@@ -60,9 +59,8 @@ const api=runInNewContext(strip(read('src/storage/payrollStore.ts'))+'\n({loadRe
 });
 const first=new PayrollVault(graph);first.key=key;first.salt=salt;first.index=index;first.setNavigationScope(scope);
 await first.refresh({forceFresh:true});
-assert.equal(countAnnual(),4);assert.equal(snapshot?.data.versions.length,4,'CE verified ETags are embedded in the encrypted snapshot');
-const returned=new PayrollVault(graph);returned.setNavigationScope(scope);
-assert.equal(await returned.resumeFromSnapshot(key,salt),true);current=returned;
+assert.equal(countAnnual(),4);assert.equal(first.shardVersions.size,4,'ETags remain in the live vault');
+current=first;
 reset();
 const homeList=await api.loadRecordSummaries();
 assert.equal(homeList.length,4);
@@ -93,31 +91,25 @@ inventoryHook=async rows=>rows.filter(item=>item.name!=='2025.enc');reset();
 await assert.rejects(api.loadRecords(),/年度ファイルの一覧|年度メタデータ/);
 assert.equal(countPdf(),0);assert.equal(calls.write,0);inventoryHook=null;
 console.log('PASS F: incomplete annual inventory aborts before any PDF export');
-// Old pre-CE encrypted snapshots contain no proof of annual IDs / ETags; full fallback required.
-const legacy={index,years:years.map(year=>[year,document([year==='2024'?{
- ...record('2024',2),form:{...form('2024'),net:'190000'},
-}:record(year)])])};
-snapshot={s:scope,t:salt,k:key,data:legacy,expires:Date.now()+600000};
+// A new vault must read every annual document for a complete export inventory.
 const old=new PayrollVault(graph);old.setNavigationScope(scope);
-assert.equal(await old.resumeFromSnapshot(key,salt),true);current=old;reset();
+await old.unlockWithKey(key,salt);current=old;reset();
 assert.equal((await api.loadRecordSummaries()).length,4);
-assert.equal(countAnnual(),4,'legacy snapshot must NOT bypass any annual decrypt');
+assert.equal(countAnnual(),4,'fresh vault must authenticate annual documents');
 assert.equal(calls.inventory.length,0,'without verified ETags the safe per-year read path is used');
-console.log('PASS F: legacy snapshot without verified year versions falls back to full cloud reads');
-// Another account cannot reuse an account-scoped snapshot. Lock invalidates it.
-const wrong=new PayrollVault(graph);wrong.setNavigationScope('client:another-account');
-assert.equal(await wrong.resumeFromSnapshot(key,salt),false);
-old.lock();assert.equal(snapshot,null);
+console.log('PASS F: new instance has no verified annual versions');
+old.setNavigationScope('client:another-account');assert.equal(old.isUnlocked(),false);
 reset();await assert.rejects(api.loadRecords(),/解除|保管庫/);assert.equal(countPdf(),0);
 console.log('PASS F: wrong account and locked vault cannot reuse old decrypted state');
 // Mutating paths keep independent live checks, never use the read-only shortcut.
 const source=read('src/storage/payrollStore.ts');
 assert.match(source,/const old=await vault\.refresh\(\{forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true,onEmployerDirectory\}\)/);
 assert.match(source,/await vault\.refresh\(\{forceFresh:true\}\)/);
-// Two additional live checks are required for the direct PDF viewer.
-const direct=source.slice(source.indexOf('export async function getRecord('),source.indexOf('export async function getOriginalForBatchExport('));
-assert.equal(direct.match(/vault\.refresh\(\{\.\.\.freshReadOnlyOptions,recordId:id(?:,initialPdfRead:true,onOriginalCandidate:original!\.start)?\}\)/g)?.length,2);
-assert.equal(direct.match(/initialPdfRead:true/g)?.length,1,'only the pre-download direct read may reuse live unlock');
+// Single-PDF viewing does not run export-grade pre/post checks.
+const direct=source.slice(source.indexOf('async function readDisplayedOriginal('),source.indexOf('export async function getOriginalForBatchExport('));
+assert.equal((direct.match(/vault\.refresh\(/g)||[]).length,1);
+assert.match(direct,/vault\.pdfDisplayRecord\(id\)\?\?/);
+assert.match(direct,/vault\.readDisplayOriginal\(record\)/);
 assert.equal(source.match(/vault\.refresh\(freshReadOnlyOptions\)/g)?.length,3);
 assert.doesNotMatch(source.slice(source.indexOf('export async function saveRecordsSkippingDuplicates'),source.indexOf('export async function updateRecordMetadata')),/freshReadOnlyOptions/);
 console.log('PASS F: mutation paths remain separate, and no shared persistent caches, tokens or cloud writes were added');

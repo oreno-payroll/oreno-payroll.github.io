@@ -33,6 +33,9 @@ import { duplicateOwners, pdfFailureMessage, shortFileName } from "./pdf/uploadW
 import { showInlineError, clearInlineError } from "./ui/feedback";
 import {describeUploadDuplicates} from "./ui/duplicateResult";
 
+import {registerPage,navigatePage,type ScreenScope} from './ui/spa';
+
+function mountScreen(scope:ScreenScope):void{
 GlobalWorkerOptions.workerSrc = new URL("./pdf.worker.min.mjs", import.meta.url).href;
 
 type Status = "queued" | "reading" | "ready" | "no-text" | "duplicate" | "error";
@@ -109,9 +112,10 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
  const authorized=captureOperationAuthorization();
  try{
   const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
+  if(!scope.active)return false;
   if(!vault){employerStatus.textContent='保管庫を開くと勤務先を選択できます。';return false;}
   const fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
-  if(!authorized())return false;
+  if(!scope.active||!authorized())return false;
   const before=entries.map(entry=>entry.employerId??null);
   employerDirectory=fresh;employerLoadFailed=false;employerRefreshRequested=false;
   for(const entry of entries){
@@ -128,8 +132,8 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
   render();
   if(allowPrompt&&!saving&&!unchanged)notice('info','勤務先の選択が更新されました。確認して保存してください。');
   return unchanged;
- }catch(error){employerLoadFailed=true;employerStatus.textContent='勤務先一覧を確認できませんでした。もう一度読み込んでください。';if(allowPrompt&&!saving){appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
- finally{employerLoading=false;updateSaveState();}
+ }catch(error){if(!scope.active)return false;employerLoadFailed=true;employerStatus.textContent='勤務先一覧を確認できませんでした。もう一度読み込んでください。';if(allowPrompt&&!saving){appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
+ finally{employerLoading=false;if(scope.active)updateSaveState();}
 }
 const readResult = $<HTMLDivElement>("read-result");
 const validationMessage = $<HTMLParagraphElement>("validation-message");
@@ -161,7 +165,7 @@ const zeroApproval = $<HTMLElement>("zero-approval");
 const zeroCheckbox = $<HTMLInputElement>("zero-missing-amounts");
 let zeroConsentFingerprint: string | null = null;
 zeroCheckbox.checked=false; // Never restore a sensitive batch-wide approval from browser form history.
-window.addEventListener('pageshow',()=>{
+scope.on(window,'pageshow',()=>{
   const wasChecked=zeroCheckbox.checked;
   zeroCheckbox.checked=false;zeroConsentFingerprint=null;updateSaveState();
   if(wasChecked)renderFileList();
@@ -794,10 +798,10 @@ dropZone.addEventListener("drop", event => {
   addFiles(Array.from(event.dataTransfer?.files ?? []));
 });
 // ドロップエリア以外へPDFを落としても、ブラウザがPDFへ遷移しないようにする。
-document.addEventListener("dragover", event => {
+scope.on(document,"dragover", event => {
   if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
 });
-document.addEventListener("drop", event => {
+scope.on(document,"drop", event => {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
   const target = event.target;
@@ -834,9 +838,9 @@ function refreshEmployerOnReturn():void{
  if(!employerRefreshRequested&&epoch===employerObservedEpoch)return;
  void refreshEmployerChoices(false,true).then(()=>{if(!employerLoadFailed&&!employerRefreshRequested)employerObservedEpoch=epoch;if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();});
 }
-window.addEventListener('focus',refreshEmployerOnReturn);
-window.addEventListener('storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
-document.addEventListener('visibilitychange',refreshEmployerOnReturn);
+scope.on(window,'focus',refreshEmployerOnReturn);
+scope.on(window,'storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
+scope.on(document,'visibilitychange',refreshEmployerOnReturn);
 reviewForm.addEventListener("input", event => {
   const target = event.target;
   const entry = selectedEntry();
@@ -1186,7 +1190,7 @@ saveButton.addEventListener("click", async () => {
     if(skipped&&result.saved&&authorized())recordNotification('upload-saved','success');
     if(!skipped) {
       if(result.saved&&operationEpoch===authEpoch())rememberNavigationNotice({operation:'upload-saved',count:result.saved},operationEpoch);
-      window.location.assign('../index.html');
+      navigatePage('../index.html');
     }
   } catch (error) {
     leavingAfterSave = false;
@@ -1310,11 +1314,11 @@ diagnosticCopy.addEventListener("click", async () => {
 diagnosticClose.addEventListener("click",closeDiagnostic);
 diagnosticDialog.addEventListener("cancel",event=>{event.preventDefault();closeDiagnostic();});
 diagnosticDialog.addEventListener("close",()=>{if(!diagnosticDialog.open)closeDiagnostic();});
-window.addEventListener("pagehide",closeDiagnostic);
+scope.on(window,"pagehide",closeDiagnostic);
 // 一覧にあるPDFは保存前。保存成功時のみ離脱確認を抑止する。
 // beforeunloadの文言はブラウザ標準（任意の文面は表示されない）。
 // 保存中のアプリ内移動は抑止。ページを閉じる操作にもbeforeunloadで警告する。
-document.addEventListener('click',event=>{
+scope.on(document,'click',event=>{
  if(!saving || (leavingAfterSave && saveFeedback.classList.contains('is-complete')))return;
  const target=event.target;
  if(!(target instanceof Element))return;
@@ -1322,12 +1326,12 @@ document.addEventListener('click',event=>{
  if(!link)return;
  event.preventDefault();notice('info','OneDriveへ保存中です。完了後に移動してください。');
 },true);
-window.addEventListener("beforeunload", event => {
+scope.on(window,"beforeunload", event => {
   if ((!saving && entries.length === 0) || leavingAfterSave) return;
   event.preventDefault();
   event.returnValue = "";
 });
-window.addEventListener("pagehide", () => {
+scope.on(window,"pagehide", () => {
   for (const entry of entries) if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
 });
 render();
@@ -1336,3 +1340,7 @@ updateFilePickerState();
 
 // Read the directory automatically only when an existing authorized session can resume.
 void refreshEmployerChoices(false);
+scope.blockWhile(()=>!leavingAfterSave&&(saving||reading||diagnosticCopyPending));
+scope.onExit(()=>stopSaveClock());
+}
+registerPage('upload',mountScreen);

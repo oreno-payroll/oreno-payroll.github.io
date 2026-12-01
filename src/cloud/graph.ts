@@ -882,26 +882,6 @@ export class PayrollGraph {
     if(epoch!==this.readCacheEpoch||this.writeOwner)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が始まりました。再読み込みしてください。');
     return file?.text??null;
   }
-  /** PDF navigation only: separate the final remote version probe from the
-   * encrypted download so the caller can overlap it with the final live
-   * annual inventory. No write proof or ciphertext cache is created. */
-  async readOriginalForNavigation(parts:string[],name:string,limit:number):Promise<{file:RemoteFile;verify:()=>Promise<void>}|null>{
-    const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    const depth=parts[0]==='payroll'&&parts[1]==='versions'&&uuid.test(parts[2]??'')?3:1;
-    const tail=parts.slice(depth);
-    if(parts[0]!=='payroll'||tail.length!==3||tail[0]!=='originals'||!/^(19|20|21)\d{2}$/.test(tail[1])||!/^(0[1-9]|1[0-2])$/.test(tail[2])||!name.endsWith('.enc')||!uuid.test(name.slice(0,-4)))throw new Error('PDF原本の直接参照先が不正です。');
-    this.assertCurrent();
-    const epoch=this.readCacheEpoch;
-    const guard=()=>{this.assertCurrent();if(this.writeOwner||epoch!==this.readCacheEpoch)throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が始まりました。再読み込みしてください。');};
-    guard();
-    const file=await this.readEncryptedUnshared(parts,name,limit,true,undefined,undefined,true);
-    guard();if(!file)return null;
-    const version={id:file.id,etag:file.etag,size:file.size};
-    return {file,verify:async()=>{
-      guard();const latest=await this.metadata(parts,name,true);guard();
-      if(!latest||latest.id!==version.id||latest.etag!==version.etag||latest.size!==version.size)throw new GraphDiagnosticError('graph-version','暗号ファイルの取得中に保存先の世代が変更されました。再読み込みしてください。');
-    }};
-  }
   private async readEncryptedUnshared(parts:string[],name:string,limit:number,directChild=false,verified?:VerifiedFileVersion,originalStale?:()=>boolean,displaySnapshot=false,allowRootRelative=true):Promise<RemoteFile|null|undefined> {
     if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name)) throw new Error('ファイル名が不正です。');
     const owner=this.writeOwner;

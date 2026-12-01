@@ -16,6 +16,6 @@ assert.match(html, /id="file-input"[^>]*\bdisabled\b/);
 assert.match(html, /id="mobile-file-picker"[^>]*\bdisabled\b/);
 assert.match(html, /id="drop-zone"[^>]*tabindex="-1"[^>]*aria-disabled="true"/);
 assert.match(ui, /function updateFilePickerState\(\): void \{\s*if \(!uploadInitialized\) return;/);
-assert.match(ui, /render\(\);\s*uploadInitialized = true;\s*updateFilePickerState\(\);\s*\/\/[^\n]*\nvoid refreshEmployerChoices\(false\);\s*$/);
+assert.match(ui, /render\(\);\s*uploadInitialized = true;\s*updateFilePickerState\(\);\s*\/\/[^\n]*\nvoid refreshEmployerChoices\(false\);\s*scope\.blockWhile\(/);
 assert.ok(ui.indexOf('fileInput.addEventListener("change"') < ui.lastIndexOf('uploadInitialized = true;'));
 console.log('PASS: upload picker wiring and disabled startup state');

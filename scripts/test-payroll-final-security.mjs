@@ -13,8 +13,8 @@ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['en
 const rec={id:1,originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:'2026-03',pdfSize:10,fileName:'fixture.pdf',form:{targetMonth:'2026-03',paymentDate:'2026-04-01',job:'main',kind:'salary',gross:'1000',net:'800'}};
 const doc={format:'payroll-annual-v1',records:[rec],deleted:[]};
 {
- let cached=null,cleared=0;
- const {PayrollVault,validateDoc}=runInNewContext(strip(read('src/cloud/vault.ts'))+'\n({PayrollVault,validateDoc})',{crypto,structuredClone,TextEncoder,TextDecoder,parseEnvelope,decryptJson,fiscalYearOfTargetMonth,validEmployerId,isValidPayrollSemantics:()=>true,isValidPayrollZeroResolution:()=>true,mutationEpoch:()=> 'fixture',restoredNavigationSnapshot:async()=>cached,clearNavigationSnapshot(){cleared++;}});
+
+ const {PayrollVault,validateDoc}=runInNewContext(strip(read('src/cloud/vault.ts'))+'\n({PayrollVault,validateDoc})',{crypto,structuredClone,TextEncoder,TextDecoder,parseEnvelope,decryptJson,fiscalYearOfTargetMonth,validEmployerId,isValidPayrollSemantics:()=>true,isValidPayrollZeroResolution:()=>true,mutationEpoch:()=> 'fixture',clearNavigationSnapshot(){}});
  const text=await encryptJson('year',doc,key,salt);
  const vault=new PayrollVault({read:async()=>({text,id:'fixture',etag:'fixture'})});
  vault.key=key;vault.salt=salt;
@@ -24,10 +24,8 @@ const doc={format:'payroll-annual-v1',records:[rec],deleted:[]};
   const bad=structuredClone(doc);bad.records[0].form[name]=value;assert.throws(()=>validateDoc(bad,'2025'));
  }
  const legacy=structuredClone(doc);delete legacy.records[0].form.gross;assert.equal(validateDoc(legacy,'2025').records.length,1);
- vault.setNavigationScope('fixture');cached={data:{index:{format:'payroll-index-v2',years:['2026']},years:[['2026',doc]]},expires:Date.now()+1000};
- assert.equal(await vault.resumeFromSnapshot(key,salt),false);assert.equal(cleared,1);
- cached={data:{index:{format:'payroll-index-v2',years:['2025']},years:[['2025',doc]]},expires:Date.now()+1000};
- assert.equal(await vault.resumeFromSnapshot(key,salt),true);
+ vault.setNavigationScope('fixture');assert.equal(vault.previewRecordNavigation(1),null);
+ vault.setNavigationScope('other');assert.equal(vault.isUnlocked(),false);
 }
 // Same-size concurrent replacement cannot poison the encrypted read cache.
 {
@@ -53,14 +51,10 @@ const doc={format:'payroll-annual-v1',records:[rec],deleted:[]};
 {
  const storage=()=>{const map=new Map();return {map,getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};};
  const shared=storage();
- const tab=()=>{const sessionStorage=storage();const api=runInNewContext(strip(read('src/cloud/snapshot.ts'))+'\n({rememberNavigationSnapshot,restoredNavigationSnapshot,invalidateNavigationSnapshot,mutationEpoch})',{crypto,encryptJson,decryptJson,sessionStorage,localStorage:shared});return {api,sessionStorage};};
- const a=tab(),b=tab();
- for(const channel of ['dashboard','people']){await b.api.rememberNavigationSnapshot('fixture',salt,key,{fixture:channel},channel);assert.equal((await b.api.restoredNavigationSnapshot('fixture',salt,key,channel)).data.fixture,channel);}
- const old=b.api.mutationEpoch();a.api.invalidateNavigationSnapshot();
- for(const channel of ['dashboard','people'])assert.equal(await b.api.restoredNavigationSnapshot('fixture',salt,key,channel),null);
+ const tab=()=>{const sessionStorage=storage();sessionStorage.setItem('payroll-navigation-snapshot-v1','old ciphertext');sessionStorage.setItem('payroll-yearend-navigation-snapshot-v1','old people');const api=runInNewContext(strip(read('src/cloud/snapshot.ts'))+'\n({invalidateNavigationSnapshot,mutationEpoch})',{crypto,sessionStorage,localStorage:shared});return {api,sessionStorage};};
+ const a=tab(),b=tab();assert.equal(b.sessionStorage.map.size,0);
+ const old=b.api.mutationEpoch();a.api.invalidateNavigationSnapshot();assert.notEqual(b.api.mutationEpoch(),old);
  assert.equal(b.sessionStorage.map.size,0);assert.equal(shared.map.size,1);assert.match([...shared.map.values()][0],/^[\da-f-]{36}$/);
- await b.api.rememberNavigationSnapshot('fixture',salt,key,{fixture:true},'dashboard',old);assert.equal(b.sessionStorage.map.size,0);
- const saving=b.api.rememberNavigationSnapshot('fixture',salt,key,{fixture:true});a.api.invalidateNavigationSnapshot();await saving;assert.equal(b.sessionStorage.map.size,0);
 }
 {
  const source=read('src/view.ts'),start=source.indexOf('const locks=createTabLockCoordinator('),end=source.indexOf('function assertUnlocked',start);assert.ok(start>=0&&end>start);
@@ -69,4 +63,4 @@ const doc={format:'payroll-annual-v1',records:[rec],deleted:[]};
  assert.equal(document.title,'Payroll | PDF原本');assert.equal(reader.title,'PDF原本');assert.equal(reader.hidden,true);assert.equal(removed,true);assert.equal(revoked,true);
  assert.doesNotMatch(read('src/main.ts'),/console\.error\([^\n]*,\s*error\s*\)/);
 }
-console.log('PASS: real encrypted annual identity and schema, Graph generation and stream cancellation, cross-tab encrypted cache epoch, PDF lock cleanup');
+console.log('PASS: real encrypted annual identity and schema, Graph generation and stream cancellation, cross-tab mutation epoch, PDF lock cleanup');

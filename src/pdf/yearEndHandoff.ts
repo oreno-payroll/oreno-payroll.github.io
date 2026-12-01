@@ -3,6 +3,7 @@
  * Never navigate a tab directly to a bare blob: URL. */
 import type {HandoffPdf} from './handoff';
 import {requirePdfMime} from './safePdf';
+import {resolveScreenHref} from '../ui/navigationParams';
 const PREFIX='payroll-yearend-view-v1-';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const LIMIT=50_000_000;
@@ -34,7 +35,7 @@ export function openYearEndPdf(id:string,load:()=>Promise<HandoffPdf>):void{
   })();
  };
  const link=document.createElement('a');
- link.href=`../view/index.html#yearend=${encodeURIComponent(id)}&handoff=${encodeURIComponent(ticket)}`;
+ link.href=resolveScreenHref(`../view/index.html#yearend=${encodeURIComponent(id)}&handoff=${encodeURIComponent(ticket)}`);
  link.target='_blank';link.rel='noopener noreferrer';
  document.body.append(link);link.click();link.remove();
 }

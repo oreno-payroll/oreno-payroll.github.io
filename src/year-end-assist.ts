@@ -14,6 +14,9 @@ import {yearEndPdfName,yearEndVisiblePdfName,yearEndUpdatedPdfName} from './stor
 import {createYearEndPdfZip} from './yearEnd/pdfExport';
 import {calculateYear,monthOf,parseYen,yearMonth,validYear,validDate,forecastPreview,editorForecastPreview,isAutomaticSalaryMonth,isManualSalaryEstimate,sameForecastContext,bonusEstimatePreview,documentAmountWarnings,inconsistentDetectedNames,normalizeDetectedName,
  type PersonId,type PersonProfile,type YearData,type DocumentRecord,type DraftDocument,type EstimateMethod} from './yearEnd/model';
+import {registerPage,type ScreenScope} from './ui/spa';
+
+function mountScreen(scope:ScreenScope):void{
 const repo=new YearEndRepository();
 const $=<T extends HTMLElement>(id:string):T=>{const e=document.getElementById(id);if(!e)throw new Error('画面構成が不正です。');return e as T;};
 const status=$<HTMLParagraphElement>('yea-status');
@@ -48,6 +51,8 @@ let bonusDirty=false;
 let forecastBaseline:YearData|null=null;
 
 let busy=false;
+let viewReading=false;
+const screenActive=()=>scope.active;
 /** OneDriveへの明細保存操作だけを表す。PDF解析や読み込みには使わない。 */
 let savingDocuments=false;
 type QueueItem={id:number;file:File;draft:DraftDocument|null;personId:PersonId;year:number;hash:string;status:'reading'|'ready'|'duplicate'|'error';error:string;fieldErrors:Set<string>;nameCheckPending?:boolean};
@@ -375,17 +380,18 @@ function restoreForecastInput(snapshot:ForecastInputSnapshot){
 }
 function clearDrafts(){documentSaveError="";fileQueue=[];activeDraft=null;activeSavedId=null;savedEdits.clear();pendingDeletions.clear();pendingGroupExpanded=false;drafts.replaceChildren();uiPdf.value='';updateDrafts();}
 function pendingEdits(){return Boolean(fileQueue.length||pendingDeletions.size||savedEdits.size);}
-async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,code:NoticeCode='yearEnd',target?:object|string,modalStatus?:HTMLElement){
+async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,code:NoticeCode='yearEnd',target?:object|string,modalStatus?:HTMLElement,showProgress=true,readOnlyView=false){
  if(busy)return;
- busy=true;const authorized=captureOperationAuthorization(),scope=appStatus.begin(code,target);
+ busy=true;viewReading=readOnlyView;const authorized=captureOperationAuthorization(),scope=appStatus.begin(code,target);
  if(modalStatus){
   appStatus.clear();modalStatus.textContent=`${description}中…`;modalStatus.setAttribute('role','status');modalStatus.dataset.state='loading';
- }else showBusy(description,scope);
+ }else if(showProgress)showBusy(description,scope);
  updateDirectoryControls();updateYearControls();updateForecastSaveState();
  let failed=false;
  try{await fn();}
  catch(err){
   failed=true;
+  if(!screenActive())return;
   if(authorized()){
    const message=`失敗：${err instanceof Error?err.message:'通信または処理エラー'}`;
    if(modalStatus){
@@ -399,10 +405,13 @@ async function action(description:string,fn:()=>Promise<void>,_showSuccess=true,
   }
  }
  finally{
-  busy=false;if(!failed&&authorized()){if(_showSuccess)appStatus.show('success',`${description.replace(/を保存中$/,'の保存').replace(/を削除中$/,'の削除')}が完了しました`,false,{scope});else appStatus.clear(scope);}
+  busy=false;viewReading=false;
+  if(screenActive()){
+  if(!failed&&authorized()){if(_showSuccess)appStatus.show('success',`${description.replace(/を保存中$/,'の保存').replace(/を削除中$/,'の削除')}が完了しました`,false,{scope});else appStatus.clear(scope);}
   if(failed&&!selected)directory.hidden=false;
   if(selected&&data)updateDrafts(true);
   updateDirectoryControls();updateYearControls();updateForecastSaveState();
+  }
  }
 }
 /** One decision for all draft categories; never ask again for the same navigation. */
@@ -437,7 +446,7 @@ async function changeActiveYear(){
  resetSaveRecovery();activeYear=y;clearMemo();data=null;
  if(keep){for(const q of fileQueue)q.year=y;activeSavedId=null;}
  else clearDrafts();
- resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false);
+ resetForecastForm();resetBonusForm();void action('暦年データの読み込み',loadYear,false,'yearEnd',undefined,undefined,true,true);
 }
 const displayPerson=(p:PersonProfile):string=>p.alias?`${p.displayName}（${p.alias}）`:p.displayName;
 function clearMemo(){memoKey='';memoBaseline='';memoDirty=false;clearMemoConflict();memoInput.value='';memoButton.disabled=true;memoState.textContent='';}
@@ -452,7 +461,7 @@ function renderPeople(){
   const row=el('div','yea-person-row');
   const button=el('button','yea-person-option');button.type='button';
   button.append(el('span','',displayPerson(p)),el('span','yea-person-chevron','›'));
-  button.addEventListener('click',()=>{if(busy||peopleStale||selected||!people.includes(p)||personList.querySelector('.yea-person-rename'))return;void action('従業員の選択',()=>selectPerson(p.id),false);});
+  button.addEventListener('click',()=>{if(busy||peopleStale||selected||!people.includes(p)||personList.querySelector('.yea-person-rename'))return;void action('従業員の選択',()=>selectPerson(p.id),false,'yearEnd',undefined,undefined,true,true);});
   const rename=el('button','btn btn--ghost btn--small','編集');rename.type='button';rename.setAttribute('aria-label',`${displayPerson(p)}の名前を編集`);
   const remove=el('button','btn btn--ghost btn--small yea-person-delete','削除');remove.type='button';remove.setAttribute('aria-label',`${displayPerson(p)}を削除`);
   rename.addEventListener('click',()=>{
@@ -513,19 +522,16 @@ async function selectPerson(id:string){
 }
 async function loadPeople(forceFresh=false){
  const empty=$<HTMLElement>('yea-person-empty');
- let receiving=true,previewed=false;
+ let receiving=true;
  if(!peopleLoaded&&!personList.childElementCount){empty.hidden=false;empty.textContent='読み込み中…';}
  try{
   const next=await repo.people(true,forceFresh||peopleLoaded,(done,total)=>{
-   if(receiving&&!peopleLoaded&&!previewed)empty.textContent=`従業員を読み込み中… ${done}/${total}件`;
-  },list=>{
-   if(!receiving||peopleLoaded)return;
-   previewed=true;people=list;peopleStale=true;peopleFreshness.hidden=false;
-   peopleFreshness.textContent='最新の接続状態を確認しています。';renderPeople();
+   if(screenActive()&&receiving&&!peopleLoaded)empty.textContent=`従業員を読み込み中… ${done}/${total}件`;
   });
+  if(!screenActive())return;
   people=next;peopleLoaded=true;peopleStale=false;peopleFreshness.hidden=true;renderPeople();
  }catch(error){
-  if(previewed&&!peopleLoaded){people=[];renderPeople();}
+  if(!screenActive())return;
   peopleStale=true;peopleFreshness.hidden=false;peopleFreshness.textContent=peopleLoaded?'最新データを取得できませんでした。以前の一覧を表示しています。':'従業員一覧を取得できませんでした。';
   if(!peopleLoaded&&!personList.childElementCount){empty.hidden=false;empty.textContent='最新データを確認してください。';}throw error;
  }finally{receiving=false;}
@@ -563,6 +569,7 @@ async function loadYear(){
  try{
   const id=selected,year=activeYear,displayed=person(),authorized=captureOperationAuthorization();
   const view=await repo.yearWithOtherYearNames(id,year,displayed);
+  if(!screenActive())return;
   if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。読み直してください。');
   const renamed=displayPerson(displayed)!==displayPerson(view.profile);
   if(renamed)displayed.indexLabelMissing=true;
@@ -576,12 +583,14 @@ async function loadYear(){
   loadOtherYearNames=view.otherYearNames;
   if(fileQueue.some(q=>q.status==='ready')){
    await compareQueuedNames();
+   if(!screenActive())return;
    if(!authorized()||selected!==id||activeYear!==year)throw new Error('接続状態が変更されました。読み直してください。');
    updateDrafts();
   }
   if(editSnapshot)restoreForecastInput(editSnapshot);
   if(bonusSnapshot)restoreBonusInput(bonusSnapshot);
  }catch(error){
+  if(!screenActive())return;
   data=null;showYearPlaceholders();yearError.hidden=false;yearRetry.hidden=false;
   const fileEmpty=$('yea-files-empty');
   const title=fileEmpty.querySelector('strong'),help=fileEmpty.querySelector('p');
@@ -590,7 +599,7 @@ async function loadYear(){
   $('yea-workspace-count').textContent='取得失敗';$('yea-file-count').textContent='—';
   throw error;
  }finally{
-  yearContent.dataset.loading='false';updateYearControls();
+  if(screenActive()){yearContent.dataset.loading='false';updateYearControls();}
  }
 }
 function renderYear(){
@@ -830,7 +839,7 @@ function validateSavedEdit(record:DocumentRecord,edit:SavedEdit):string|null{
 async function compareQueuedNames():Promise<void>{
  const reader=loadOtherYearNames,id=selected,year=activeYear,authorized=captureOperationAuthorization();
  if(!reader)return;
- const current=()=>authorized()&&selected===id&&activeYear===year&&reader===loadOtherYearNames;
+ const current=()=>screenActive()&&authorized()&&selected===id&&activeYear===year&&reader===loadOtherYearNames;
  for(const item of fileQueue)item.nameCheckPending=true;
  try{
   const names=await reader();
@@ -1270,20 +1279,20 @@ function bind(){
  const resetCreateStatus=()=>{createStatus.textContent='';createStatus.removeAttribute('role');delete createStatus.dataset.state;};
  $<HTMLButtonElement>('yea-people-refresh').addEventListener('click',()=>{
  if(busy||selected||personList.querySelector('.yea-person-rename')||createDialog.open)return;
- void action('従業員一覧の確認',()=>loadPeople(true),false);
+ void action('従業員一覧の確認',()=>loadPeople(true),false,'yearEnd',undefined,undefined,true,true);
 });
  $<HTMLButtonElement>('yea-create-open').addEventListener('click',()=>{if(!busy&&peopleLoaded&&!peopleStale&&!selected&&!personList.querySelector('.yea-person-rename')){createName.value='';resetCreateStatus();createDialog.showModal();createName.focus();}});
  $<HTMLButtonElement>('yea-create-close').addEventListener('click',()=>{if(!busy)createDialog.close();});
  createDialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
  createDialog.addEventListener('close',()=>{createName.value='';resetCreateStatus();});
- window.addEventListener('pagehide',()=>{if(createDialog.open)createDialog.close();const form=personList.querySelector('.yea-person-rename');if(form){const row=form.previousElementSibling;if(row instanceof HTMLElement)row.hidden=false;form.remove();updateDirectoryControls();}});
+ scope.on(window,'pagehide',()=>{if(createDialog.open)createDialog.close();const form=personList.querySelector('.yea-person-rename');if(form){const row=form.previousElementSibling;if(row instanceof HTMLElement)row.hidden=false;form.remove();updateDirectoryControls();}});
  yearSelect.addEventListener('change',()=>{void changeActiveYear();});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
- yearRetry.addEventListener('click',()=>{if(!busy&&selected){if(!data)void action('暦年データの再読み込み',loadYear,false);else if(fileQueue.some(q=>q.nameCheckPending))void action('他年度の氏名照合',compareQueuedNames,false);}});
+ yearRetry.addEventListener('click',()=>{if(!busy&&selected){if(!data)void action('暦年データの再読み込み',loadYear,false,'yearEnd',undefined,undefined,true,true);else if(fileQueue.some(q=>q.nameCheckPending))void action('他年度の氏名照合',compareQueuedNames,false);}});
  memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=Boolean(memoConflict)||memoInput.value!==memoBaseline;updateMemoControls();});
  memoReview.addEventListener('click',reviewMemoConflict);
- window.addEventListener('pagehide',()=>{clearMemoConflict();updateMemoControls();});
- window.addEventListener('pageshow',updateMemoControls);
+ scope.on(window,'pagehide',()=>{clearMemoConflict();updateMemoControls();});
+ scope.on(window,'pageshow',updateMemoControls);
  memoButton.addEventListener('click',()=>{if(!selected||!data||!memoDirty||busy||saveRecoveryRequired||memoConflict)return;const id=selected,year=activeYear,text=memoInput.value,expectedMemo=memoBaseline,authorized=captureOperationAuthorization();
   void action('年別メモの暗号化保存',async()=>{
    const draft=forecastDirty?captureForecastInput():null;
@@ -1300,7 +1309,7 @@ function bind(){
    if(bonusDraft)restoreBonusInput(bonusDraft);
   },true,'ye-memo-save');
  });
- window.addEventListener('beforeunload',event=>{if(memoDirty||pendingEdits()||forecastDirty||bonusDirty){event.preventDefault();event.returnValue='';}});
+ scope.on(window,'beforeunload',event=>{if(memoDirty||pendingEdits()||forecastDirty||bonusDirty){event.preventDefault();event.returnValue='';}});
  methodChoices.addEventListener('change',event=>{
   if(!(event.target instanceof HTMLInputElement)||event.target.type!=='radio')return;
   markForecastDirty();
@@ -1442,7 +1451,12 @@ function markDirectoryStaleIfChanged():void{
  peopleFreshness.textContent='別の画面でデータが更新されました。最新データを確認してください。';
  updateDirectoryControls();
 }
-window.addEventListener('storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY||event.key===null)markDirectoryStaleIfChanged();});
-window.addEventListener('pageshow',markDirectoryStaleIfChanged);
-window.addEventListener('focus',markDirectoryStaleIfChanged);
-void action('保管庫の読み込み',async()=>{await loadPeople();},false);
+scope.on(window,'storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY||event.key===null)markDirectoryStaleIfChanged();});
+scope.on(window,'pageshow',markDirectoryStaleIfChanged);
+scope.on(window,'focus',markDirectoryStaleIfChanged);
+// The initial directory already has an inline loading state. A warm SPA
+// entry needs no duplicate progress toast; explicit operations retain theirs.
+void action('保管庫の読み込み',async()=>{await loadPeople();},false,'yearEnd',undefined,undefined,false,true);
+scope.blockWhile(()=>busy&&!viewReading);
+}
+registerPage('year-end-assist',mountScreen);

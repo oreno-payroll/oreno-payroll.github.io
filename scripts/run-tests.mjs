@@ -107,6 +107,7 @@ const tests = [
   'scripts/test-payroll-dashboard-selection.mjs',
   'scripts/test-cloud-startup.mjs',
   'scripts/test-navigation-session.mjs',
+  'scripts/test-payroll-spa.mjs',
   'scripts/test-key-rotation-backup.mjs',
   'scripts/test-readonly-diagnostics.mjs',
   'scripts/test-graph-read-retry.mjs',

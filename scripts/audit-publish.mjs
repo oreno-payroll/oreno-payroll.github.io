@@ -69,6 +69,10 @@ for (const row of indexEntries) {
     problems.push(`実行可能なファイルが許可リスト外です: ${file}`);
 }
 const staged = process.argv.includes('--staged');
+// Unstaged deletions still exist in the index. Audit that content until the
+// deletion is staged; required assets must remain present in the worktree.
+const deleted = new Set(staged ? [] : execFileSync('git', ['diff','--name-only','--diff-filter=D','-z'], {cwd:root})
+  .toString('utf8').split('\0').filter(Boolean));
 // パッチ適用時限定。未追跡の指定アセットも内容・ハッシュを検査する。
 // 通常実行および--stagedではGit登録を必須とする。CIの審査は緩めない。
 const installCheck = process.argv.includes('--install-check');
@@ -120,7 +124,7 @@ for (const file of [...tracked, ...untrackedVendor]) {
   // 通常は作業ディレクトリを検査。--stagedならコミット予定のGit indexを検査。
   let contents;
   try {
-    contents = staged
+    contents = staged || (deleted.has(file) && !required.includes(file))
       ? execFileSync('git', ['show', `:${file}`], { cwd: root, maxBuffer: 32 * 1024 * 1024 }).toString('utf8')
       : readFileSync(path.join(root, file), 'utf8');
   } catch {

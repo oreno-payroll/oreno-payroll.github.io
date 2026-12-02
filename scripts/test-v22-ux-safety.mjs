@@ -6,7 +6,7 @@ const edit=read('src/edit.ts'),upload=read('src/upload.ts'),html=read('public/up
 const dashboard=read('public/styles/dashboard.css'),theme=read('public/styles/theme.css'),css=read('public/styles/style.css');
 for(const page of ['public/upload/index.html','public/edit/index.html']){
   assert.doesNotMatch(read(page),/<nav class="breadcrumb"/,'the header already links to home');
-  assert.match(read(page),/<nav class="site-nav"[\s\S]*?<a class="site-nav__link" href="\.\.\/index\.html">ホーム<\/a>/);
+  assert.match(read(page),/<nav class="site-nav"[\s\S]*?<button class="site-nav__link" type="button" data-payroll-screen="main">ホーム<\/button>/);
 }
 assert.match(edit,/saveButton\.disabled = saving \|\| deletionConfirming \|\| employerRefreshing \|\| !changed \|\| errors\.length/);
 assert.match(edit,/if \(!record \|\| saving \|\| deletionConfirming \|\| employerRefreshing \|\| deletionNeedsReload \|\| saveNeedsReload \|\| !hasUnsavedChanges\(\)\) return/);
@@ -15,7 +15,7 @@ assert.match(edit,/一覧・収入情報から除外する明細：\$\{conflicts
 assert.match(edit,/employerDisplayName\(employerDirectory,c\.employerId,c\.period\.split/);
 assert.match(upload,/describeUploadDuplicates\(result\.skipped/);
 assert.match(upload,/saveDuplicates\.hidden=false/);
-assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?navigatePage\('\.\.\/index\.html'\)/);
+assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?navigatePage\('\.\/index\.html'\)/);
 assert.match(upload,/leavingAfterSave && saveFeedback\.classList\.contains\('is-complete'\)/);
 for(const id of ['save-duplicates','save-duplicate-list','save-duplicate-title']) assert.match(html,new RegExp(`id="${id}"`));
 assert.match(dashboard,/\.details-list > div\.has-missing-data,\s*\.job-card__footer\.has-missing-data\s*\{\s*align-items:\s*flex-start/);

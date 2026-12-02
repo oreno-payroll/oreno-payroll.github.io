@@ -247,14 +247,14 @@ console.log('PASS PR-06: real input and Repository across memo/forecast save, st
 // Extract the real worker body and run it with deterministic synthetic PDFs.
 const main=read('src/main.ts');
 const start=main.indexOf('    const originals = new Array<SavedPayrollRecord>(side.length);');
-const end=main.indexOf('    const after=await loadRecordSummaries();',start);
+const end=main.indexOf('    const archive = await createSidePdfZip(originals);',start);
 assert.ok(start>0&&end>start,'bounded ZIP worker exists');
 const source=strip('async function exportSide(side: Array<{id:number;fileName:string}>) {\n'+main.slice(start,end)+'\n return originals;\n}');
 async function simulate(failId=0){
  let inFlight=0,max=0,completed=0;
  const side=Array.from({length:8},(_,i)=>({id:i+1,fileName:`mock${i+1}.pdf`}));
  const scope={
-  sideZipStatus:{textContent:''},noticeScope:{},authorized:()=>true,appStatus:{show:()=>{}},exportMode:'calendar',exportYear:'2026',
+  sideZipStatus:{textContent:''},noticeScope:{},authorized:()=>true,exportCurrent:()=>true,appStatus:{show:()=>{}},exportMode:'calendar',exportYear:'2026',
   recordSignature:x=>String(x.id),getOriginalForBatchExport:async(id,sig)=>{
    assert.equal(sig,String(id));inFlight++;max=Math.max(max,inFlight);
    await new Promise(resolve=>setTimeout(resolve,(9-id%3)*2));inFlight--;
@@ -277,9 +277,9 @@ const failed=await simulate(3);
 assert.equal(failed.originals,null,'failed download must not return a partial ZIP payload');
 assert.match(String(failed.error),/synthetic PDF read failed/);
 assert.ok(failed.max<=2);
-assert.match(main,/const before=await loadRecordSummaries\(\)/);
-assert.match(main,/const after=await loadRecordSummaries\(\)/);
-console.log('PASS: side ZIP bounded concurrency, stable order, partial-failure suppression, final full verification gate');
+assert.doesNotMatch(main.slice(start,end),/loadRecordSummaries\(/);
+assert.match(main,/const archive = await createSidePdfZip\(originals\);\s*if\(!exportCurrent\(\)\)/);
+console.log('PASS: side ZIP bounded concurrency, stable order, partial-failure suppression, final authorization gate');
 
 // P-02/P-06/P-09: exact version reuse in a live locked context. The mock
 // readIfChanged has the same contract as Graph (undefined=exact version).

@@ -55,7 +55,7 @@ const originParams = readNavigationParams(window.location,editKeys);
 migrateLegacyNavigation(originParams,editKeys);
 // The common router restores the home presentation route for both header and
 // operation-completion navigation. No rewriting of relative header links.
-const homeHref='../index.html';
+const homeHref='./index.html';
 let record: SavedPayrollSummary | undefined;
 let saveFailure="";
 let saveNeedsReload=false;
@@ -222,7 +222,7 @@ function updateUI(): void {
   diagnosticButton.disabled=saving||employerRefreshing||deletionConfirming||deletionNeedsReload;
   const ready=canUseRecord();
   originalLink.inert=!ready;downloadLink.inert=!ready;employerManage.inert=!ready;employerRefresh.disabled=!ready||employerRefreshing;
-  if(ready){originalLink.href=resolveScreenHref(`../view/index.html#id=${encodeURIComponent(String(record.id))}`);downloadLink.href='#';}
+  if(ready){originalLink.href=resolveScreenHref(`./view/index.html#id=${encodeURIComponent(String(record.id))}`);downloadLink.href='#';}
   else {originalLink.removeAttribute('href');downloadLink.removeAttribute('href');saveButton.disabled=true;deleteButton.disabled=true;diagnosticButton.disabled=true;
    status.removeAttribute('data-routine');status.removeAttribute('data-compact');
    status.textContent=verification==='checking'?'最新の明細を確認しています… 入力はできます。':verification==='conflict'?'明細が更新されています。入力内容は保持しています。保存せず最新の明細を開き直してください。':'最新の明細を確認できませんでした。入力内容は保持しています。再確認してください。';

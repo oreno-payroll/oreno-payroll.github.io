@@ -365,7 +365,7 @@
 .save-duplicates__list li{display:flex;flex-wrap:wrap;gap:2px 9px;padding:5px 8px;border-radius:7px;background:var(--state-warning-bg);color:var(--state-warning-text);font-size:11px;line-height:1.5;min-width:0}
 .save-duplicates__list li strong{font-size:11px;color:var(--color-text);overflow-wrap:anywhere}
 .save-duplicates__list li span{overflow-wrap:anywhere}
-.save-duplicates__home{font-size:12px;font-weight:750;justify-self:start;text-decoration:underline;text-underline-offset:3px}
+.save-duplicates__home{padding:0;border:0;background:transparent;color:var(--color-primary);font-size:12px;font-weight:750;justify-self:start;text-decoration:underline;text-underline-offset:3px}
 
 /* Empty upload: one spacious, top-aligned picker; populated layout stays compact. */
 @media (min-width: 861px) {

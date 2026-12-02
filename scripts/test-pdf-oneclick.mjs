@@ -33,7 +33,7 @@ assert.match(view,/await getRecord\(id\)/,'direct URL still supports normal auth
 assert.match(main,/pdf: await getOriginalForVerifiedEdit\(record\.id, recordSignature\(record\)\)/,'home viewing shares verified single-original path');
 // Known references go directly to the authenticated original reader; only
 // a missing reference may trigger one metadata lookup.
-const originalRead=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('/** Only for a batch export'));
+const originalRead=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('export async function getOriginalForBatchExport('));
 assert.match(originalRead,/vault\.pdfDisplayRecord\(id\)\?\?/);
 assert.equal((originalRead.match(/vault\.refresh\(/g)||[]).length,1);
 assert.match(originalRead,/vault\.readDisplayOriginal\(record\)/);

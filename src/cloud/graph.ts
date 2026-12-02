@@ -317,7 +317,11 @@ export class PayrollGraph {
         if(!acquisitionSent||(creationStatus===undefined&&error instanceof GraphError&&rejectedWriteStatus(error.status))){
           if(state){state.lock='none';this.retainedOwners.delete(state);}
           if(acquisitionSent&&isCollision(error)){
-            if(recovery===0&&await this.recoverSettledOwner()){
+            const recovered=recovery===0&&await this.recoverSettledOwner();
+            // Retry only a definitive rejected lock creation, before any business write.
+            if(recovered||recovery<2){
+              if(!recovered)await pause(250*(recovery+1));
+              this.assertCurrent();
               acquisitionSent=false;creationStatus=undefined;
               if(state){state.lock='unknown';this.retainedOwners.set(state,evidence);}
               continue;

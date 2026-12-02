@@ -54,7 +54,7 @@ const vault=read('src/cloud/vault.ts');
 assert.match(vault,/yearEndAccess\(initialDisplay=false\)/);
 assert.match(vault,/listYearEndFiles\(originalIndex\)/);
 const homepage=read('public/index.html');
-assert.match(homepage,/href="\.\/year-end-assist\/index\.html"/);
+assert.match(homepage,/data-payroll-screen="year-end-assist"/);
 const ui=read('src/year-end-assist.ts');
 assert.doesNotMatch(ui,/from ['"]\.\/storage\/payrollStore/);
 assert.match(ui,/await approveYearEnd\(/);

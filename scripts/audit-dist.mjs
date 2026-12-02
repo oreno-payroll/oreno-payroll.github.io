@@ -5,7 +5,6 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {legacyEntryHtml,legacyScreenEntries} from './spa-entries.mjs';
 import {findSensitiveContent} from './audit-rules.mjs';
 
 const project=fileURLToPath(new URL('../',import.meta.url));
@@ -52,11 +51,14 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     .toString('utf8').split('\0').filter(Boolean)):new Set(requiredPublic.map(rel=>'public/'+rel));
   const approvedPublic=rel=>/^(?:[^/]+\/)*[^/]+\.(?:html|css)$/.test(rel)||
     ['release-notes.json','favicon.ico','apple-touch-icon.png','icon-192.png','icon-512.png','manifest.webmanifest','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
+  const templateFiles=new Set(['upload/index.html','edit/index.html','backup/index.html','year-end-assist/index.html']);
   for(const rel of requiredPublic){
     if(!tracked.has('public/'+rel)||!approvedPublic(rel)){
       throw new Error(`未追跡または不許可の公開元ファイル: public/${rel}`);
     }
-    expected.set(rel,legacyScreenEntries.includes(rel)?{kind:'legacy-entry',origin:path.join(publicDir,'index.html')}:{origin:path.join(publicDir,rel),kind:'copy'});
+    if(templateFiles.has(rel))continue;
+    if(rel.endsWith('.html')&&!['index.html','view/index.html','auth/redirect.html'].includes(rel))throw Error(`不許可の公開HTML: ${rel}`);
+    expected.set(rel,{origin:path.join(publicDir,rel),kind:'copy'});
   }
   const worker='pdf.worker.min.mjs';
   expected.set(worker,{origin:path.join(npmPdf,'build',worker),kind:'copy'});
@@ -98,8 +100,6 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     if(bytes.length>30*1024*1024)problems.push(`異常に大きな配信ファイル: ${rel}`);
     if(rule.kind==='copy'){
       if(sha(bytes)!==sha(readFileSync(rule.origin)))problems.push(`ソースと異なる配信ファイル: ${rel}`);
-    }else if(rule.kind==='legacy-entry'){
-      if(sha(bytes)!==sha(Buffer.from(legacyEntryHtml(utf8(readFileSync(rule.origin))))))problems.push(`共通SPA入口と異なる配信ファイル: ${rel}`);
     }else if(bytes.length<20)problems.push(`生成されたコードが短すぎます: ${rel}`);
     // Third-party MSAL contains numeric protocol constants resembling phone numbers.
     // Its bytes are verified by deterministic npm-based recompilation below.

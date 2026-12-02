@@ -2,13 +2,13 @@
 <html lang="ja"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content"><meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: https://graph.microsoft.com https://login.microsoftonline.com https://my.microsoftpersonalcontent.com https://*.sharepoint.com https://*.1drv.com https://*.onedrive.com https://*.blob.core.windows.net; frame-src 'self' blob: https://login.microsoftonline.com https://login.live.com https://account.live.com; object-src 'none'; base-uri 'self'; form-action 'self'">
-  <script src="../frame-guard.js"></script>
-<script src="../theme.js"></script><title>設定 | Payroll</title>
-  <link rel="icon" type="image/x-icon" href="../favicon.ico">
-  <link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png">
+  <script src="./frame-guard.js"></script>
+<script src="./theme.js"></script><title>設定 | Payroll</title>
+  <link rel="icon" type="image/x-icon" href="./favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
   <meta name="theme-color" content="#f5f7fb">
-  <link rel="manifest" href="../manifest.webmanifest"><link rel="stylesheet" href="../styles/ress.css"><link rel="stylesheet" href="../styles/style.css"><link rel="stylesheet" href="../styles/vault.css?v=20261122-ui-consistency-v1"><script type="module" src="../backup.js"></script>
-  <link rel="stylesheet" href="../styles/cloud.css"><link rel="stylesheet" href="../styles/theme.css"></head><body>
+  <link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./styles/ress.css"><link rel="stylesheet" href="./styles/style.css"><link rel="stylesheet" href="./styles/vault.css?v=20261122-ui-consistency-v1"><script type="module" src="./backup.js"></script>
+  <link rel="stylesheet" href="./styles/cloud.css"><link rel="stylesheet" href="./styles/theme.css"></head><body>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <symbol id="icon-ledger" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18M12 8h5M12 12h5M12 16h4"/></symbol>
 <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="m14 7-5 5 5 5"/></symbol>
@@ -16,11 +16,11 @@
 <symbol id="icon-edit" viewBox="0 0 24 24"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="m15 5 4 4M10 14l9-9 2 2-9 9-4 1z"/></symbol>
 </svg>
 <div class="app-shell"><header class="site-header">
-  <a class="brand" href="../index.html" aria-label="Payroll ホーム"><span class="brand__icon"><svg class="icon" aria-hidden="true"><use href="#icon-ledger"></use></svg></span><span class="brand__wordmark">Payroll<span class="brand__subname">給与明細管理</span></span></a>
+  <button class="brand" type="button" data-payroll-screen="main" aria-label="Payroll ホーム"><span class="brand__icon"><svg class="icon" aria-hidden="true"><use href="#icon-ledger"></use></svg></span><span class="brand__wordmark">Payroll<span class="brand__subname">給与明細管理</span></span></button>
   <nav class="site-nav" aria-label="メインナビゲーション">
-    <a class="site-nav__link" href="../index.html">ホーム</a>
-    <a class="site-nav__link" href="../year-end-assist/index.html">年末調整</a>
-    <a class="site-nav__link" href="../backup/index.html" aria-current="page">設定</a>
+    <button class="site-nav__link" type="button" data-payroll-screen="main">ホーム</button>
+    <button class="site-nav__link" type="button" data-payroll-screen="year-end-assist">年末調整</button>
+    <button class="site-nav__link" type="button" data-payroll-screen="backup" aria-current="page">設定</button>
   </nav>
   <div class="header-actions"><button type="button" class="theme-toggle" data-theme-toggle aria-label="ダークモードに切り替える" title="ダークモードに切り替える" aria-pressed="false"><svg class="icon theme-icon--moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.2 15.2A8.5 8.5 0 0 1 8.8 3.8 8.6 8.6 0 1 0 20.2 15.2Z"/></svg><svg class="icon theme-icon--sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button></div>
 </header>
@@ -279,7 +279,7 @@
         <div class="settings-action-row">
           <button type="button" id="detached-original-check" class="btn btn--secondary">本人のPDFを確認</button>
           <button type="button" id="detached-yearend-check" class="btn btn--secondary">年末調整のPDFを確認</button>
-          <a href="../upload/" class="btn btn--secondary">PDFを追加</a>
+          <button type="button" data-payroll-screen="upload" class="btn btn--secondary">PDFを追加</button>
         </div>
         <p id="detached-original-status" class="vault-status" role="status" aria-live="polite"></p>
         <ul id="detached-original-list" class="detached-original-list" aria-label="未参照PDF原本一覧"></ul>
@@ -291,4 +291,4 @@
 <dialog id="release-history-dialog" class="operation-dialog release-history" aria-labelledby="release-history-title">
   <div class="operation-dialog__header"><h2 id="release-history-title">アップデート履歴</h2><button type="button" class="btn btn--ghost btn--small btn--square operation-dialog__close" id="release-history-close" aria-label="閉じる" autofocus>×</button></div>
   <div id="release-history-content" class="operation-dialog__body release-history__content" aria-live="polite"></div>
-</dialog><script defer src="../build-info.js"></script></body></html>
+</dialog><script defer src="./build-info.js"></script></body></html>

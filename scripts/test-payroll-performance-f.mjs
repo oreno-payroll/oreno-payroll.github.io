@@ -46,7 +46,7 @@ const reset=()=>{calls.read.length=0;calls.metadata.length=0;calls.inventory.len
 const countAnnual=()=>calls.read.filter(path=>path.includes('/statements/')).length;
 const countIndex=()=>calls.read.filter(path=>path==='payroll/index.enc').length;
 const countPdf=()=>calls.read.filter(path=>path.includes('/originals/')).length;
-const common={crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Map,Set,WeakMap,Promise,console,performance,
+const common={validateEmployerDirectory:rows=>structuredClone(rows),crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Map,Set,WeakMap,Promise,console,performance,
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),decryptJson:async(_kind,text)=>JSON.parse(text),encryptJson:async(_kind,data)=>JSON.stringify(data),decryptBytes:async()=>pdf,
  isCollision:()=>false,mutationEpoch:()=>'fixture-epoch',clearNavigationSnapshot:()=>{},
  fiscalYearOfTargetMonth:v=>Number(v.slice(0,4)),isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||/^emp_[0-9a-f]{32}$/.test(v),payrollPeriodKey:r=>r.form.paymentDate,
@@ -54,7 +54,7 @@ const common={crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Arra
  PayrollPartialSuccessError:class extends Error{},toPublicIncomeRecord:()=>{throw Error('not needed')},setTimeout};
 const {PayrollVault}=runInNewContext(strip(read('src/cloud/vault.ts'))+'\n({PayrollVault})',common);
 let current;
-const api=runInNewContext(strip(read('src/storage/payrollStore.ts'))+'\n({loadRecordSummaries,loadRecords,recordSignature})',{
+const api=runInNewContext(strip(read('src/storage/payrollStore.ts'))+'\n({loadRecordSummaries,loadRecords,recordSignature,getOriginalForBatchExport})',{
  ...common,cloudVault:async()=>current,validatePayrollForm:()=>({errors:[],warnings:[]}),MAX_PDF_SIZE:50e6,
 });
 const first=new PayrollVault(graph);first.key=key;first.salt=salt;first.index=index;first.setNavigationScope(scope);
@@ -62,11 +62,13 @@ await first.refresh({forceFresh:true});
 assert.equal(countAnnual(),4);assert.equal(first.shardVersions.size,4,'ETags remain in the live vault');
 current=first;
 reset();
-const homeList=await api.loadRecordSummaries();
+const homeList=await api.loadRecordSummaries({priorityYears:['2026']});
 assert.equal(homeList.length,4);
-assert.deepEqual({index:countIndex(),annual:countAnnual(),inventory:calls.inventory.length,pdf:countPdf(),writes:calls.write},{index:1,annual:0,inventory:1,pdf:0,writes:0},
- 'F: side ZIP source check revalidates index + all annual ETags, no unchanged annual downloads');
-console.log('PASS F: home side-ZIP before/after source check reuses verified ETags after navigation');
+const target=homeList.find(row=>row.id===2026);
+assert.equal((await api.getOriginalForBatchExport(target.id,api.recordSignature(target))).size,pdf.length);
+assert.deepEqual({index:countIndex(),annual:countAnnual(),inventory:calls.inventory.length,pdf:countPdf(),writes:calls.write},{index:0,annual:0,inventory:0,pdf:1,writes:0},
+ 'F: selected ZIP original uses displayed reference without full inventory');
+console.log('PASS F: home side ZIP performs only the selected original read');
 reset();const stages=[];
 const exported=await api.loadRecords((done,total)=>stages.push(`${done}/${total}`));
 assert.equal(exported.length,4);assert.equal(stages.length,4);

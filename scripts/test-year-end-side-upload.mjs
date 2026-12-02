@@ -12,7 +12,7 @@ const css=read('public/styles/year-end-assist.css');
 const ui=read('src/year-end-assist.ts');
 const pdfSource=read('src/yearEnd/pdf.ts');
 const repo=read('src/yearEnd/repository.ts');
-assert.match(html,/href="\.\.\/styles\/upload\.css"/,'normal-mode CSS imported');
+assert.match(html,/href="\.\/styles\/upload\.css"/,'normal-mode CSS imported');
 for(const id of ['yea-upload-accordion','yea-pdf-dropzone','yea-file-count','yea-drafts','yea-review-content','yea-review-form','yea-save-all','yea-clear-all'])
  assert.ok(html.includes(`id="${id}"`),`UI requires ${id}`);
 assert.match(html,/class="yea-upload-workspace"/);

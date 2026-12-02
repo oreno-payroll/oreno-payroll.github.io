@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {legacyEntryHtml,legacyScreenEntries} from './spa-entries.mjs';
 const source=readFileSync(new URL('../src/ui/spa.ts',import.meta.url),'utf8');
 const nav=readFileSync(new URL('../src/ui/navigationParams.ts',import.meta.url),'utf8');
 const code=(nav+'\n'+source.slice(source.indexOf('export type PayrollPage'),source.indexOf('type Mount='))).replaceAll('export ','');
@@ -10,21 +9,21 @@ let consent=false,dialog=false,confirmations=0;
 const context={URL,URLSearchParams,Event,EventTarget,AbortController,window:{confirm(){confirmations++;return consent;}},document:{querySelector(){return dialog?{}:null;}}};
 const {payrollRoute,screenRouteUrl,screenHistoryRoute,homeRouteFor,rememberedHome,ScreenScope}=runInNewContext(stripTypeScriptTypes(code,{mode:'transform'})+'\n;({payrollRoute,screenRouteUrl,screenHistoryRoute,homeRouteFor,rememberedHome,ScreenScope})',context);
 const root=new URL('https://example.test/payroll/');
-for(const [relative,screen] of [['','main'],['index.html','main'],['upload/','upload'],['edit/index.html#id=1','edit'],['backup/index.html','backup'],['year-end-assist/index.html','year-end-assist'],['view/index.html',undefined],['auth/redirect.html',undefined],['../other/index.html',undefined],['https://other.test/payroll/index.html',undefined]])assert.equal(payrollRoute(root,new URL(relative,root)),screen,relative);
+for(const [relative,screen] of [['','main'],['index.html','main'],['index.html?screen=upload','upload'],['index.html?screen=edit#id=1','edit'],['index.html?screen=backup','backup'],['index.html?screen=year-end-assist','year-end-assist'],['upload/',undefined],['edit/index.html',undefined],['backup/index.html',undefined],['year-end-assist/index.html',undefined],['index.html?screen=unknown',undefined],['index.html?screen=edit&screen=backup',undefined],['view/index.html',undefined],['auth/redirect.html',undefined],['../other/index.html',undefined],['https://other.test/payroll/index.html',undefined]])assert.equal(payrollRoute(root,new URL(relative,root)),screen,relative);
 const fixed=new URL('index.html',root);
-assert.equal(screenRouteUrl(root,new URL('edit/index.html?id=7&unknown=ignored#mode=calendar&year=2026&handoff=never',root)).href,'https://example.test/payroll/edit/index.html?id=7#mode=calendar&year=2026');
-assert.equal(screenRouteUrl(root,new URL('backup/#employers',root)).href,'https://example.test/payroll/backup/index.html#employers');
-assert.equal(screenHistoryRoute(root,fixed,{payrollRoute:'/payroll/edit/index.html#id=7'}).href,'https://example.test/payroll/edit/index.html#id=7');
+assert.equal(screenRouteUrl(root,new URL('index.html?screen=edit&id=7&unknown=ignored#mode=calendar&year=2026&handoff=never',root)).href,'https://example.test/payroll/index.html?screen=edit&id=7#mode=calendar&year=2026');
+assert.equal(screenRouteUrl(root,new URL('index.html?screen=backup#employers',root)).href,'https://example.test/payroll/index.html?screen=backup#employers');
+assert.equal(screenHistoryRoute(root,fixed,{payrollRoute:'/payroll/index.html?screen=edit#id=7'}).href,'https://example.test/payroll/index.html?screen=edit#id=7');
 for(const route of ['//other.test/payroll/index.html','/other/index.html','/payroll/view/index.html','/payroll/auth/redirect.html'])assert.equal(screenHistoryRoute(root,fixed,{payrollRoute:route}),undefined);
-assert.equal(screenHistoryRoute(root,new URL('upload/index.html',root),{payrollRoute:'/payroll/backup/index.html'}),undefined);
+assert.equal(screenHistoryRoute(root,new URL('index.html?screen=upload',root),{payrollRoute:'/payroll/index.html?screen=backup'}),undefined);
 const filters='mode=calendar&year=2024&bonus=0&forecast=1&kind=salary';
-const home=homeRouteFor(root,new URL('edit/index.html#id=7&hintYear=2023&'+filters,root));
+const home=homeRouteFor(root,new URL('index.html?screen=edit#id=7&hintYear=2023&'+filters,root));
 assert.equal(home.href,new URL('index.html#'+filters,root).href);
-assert.equal(homeRouteFor(root,new URL('backup/#employers',root),home).href,home.href);
-assert.equal(homeRouteFor(root,new URL('upload/index.html',root),home).href,home.href);
-assert.equal(homeRouteFor(root,new URL('edit/index.html?id=7&fy=2025',root),home).href,new URL('index.html#fy=2025',root).href);
+assert.equal(homeRouteFor(root,new URL('index.html?screen=backup#employers',root),home).href,home.href);
+assert.equal(homeRouteFor(root,new URL('index.html?screen=upload',root),home).href,home.href);
+assert.equal(homeRouteFor(root,new URL('index.html?screen=edit&id=7&fy=2025',root),home).href,new URL('index.html#fy=2025',root).href);
 assert.equal(rememberedHome(root,{payrollHomeRoute:home.pathname+home.hash}).href,home.href);
-assert.equal(rememberedHome(root,{payrollHomeRoute:'/payroll/edit/index.html#id=7'}),undefined);
+assert.equal(rememberedHome(root,{payrollHomeRoute:'/payroll/index.html?screen=edit#id=7'}),undefined);
 assert.equal(rememberedHome(root,{payrollHomeRoute:'//other.test/payroll/index.html'}),undefined);
 assert.match(source,/void this\.go\(this\.destination\(url,page\),page,false,true\)/,'operation completion uses the same home route as header navigation');
 const scope=new ScreenScope(),target=new EventTarget();let calls=0,exits=0;
@@ -49,26 +48,37 @@ for(const path of ['index.html','upload/index.html','edit/index.html','backup/in
 assert.match(read('scripts/build.mjs'),/loader:\s*\{\s*"\.html":\s*"text"\s*,\s*"\.css":\s*"text"\s*\}/);
 assert.match(read('scripts/audit-dist.mjs'),/loader:\s*\{\s*'\.html':\s*'text'\s*,\s*'\.css':\s*'text'\s*\}/);
 assert.doesNotMatch(source,/fetch\(templateUrl|oldBody\.replaceWith/);
-assert.match(source,/replaceScreen\(oldBody,body,page,appRoot\(\)\)/);
+assert.match(source,/replaceScreen\(oldBody,body,page\)/);
 console.log('PASS: all five local templates are embedded and verified by the same build loader');
 assert.match(source,/history\.pushState\(state,'',visible\.href\)/);
 assert.match(source,/history\.replaceState\(state,'',visible\.href\)/);
-assert.match(source,/normalizeScreenLinks\(url\)/);
+assert.doesNotMatch(source,/normalizeScreenLinks|closest<HTMLAnchorElement>/);
+assert.match(source,/closest<HTMLButtonElement>\('button\[data-payroll-screen\]'\)/);
 
-// All historic entries are generated from one canonical document head.
-const entry=legacyEntryHtml(read('public/index.html'));
-assert.equal(legacyScreenEntries.length,4);
-assert.match(entry,/<body data-payroll-legacy-entry>/);
-assert.match(entry,/src="\.\.\/main\.js"/);
-assert.match(entry,/src="\.\.\/frame-guard\.js"/);
-assert.match(entry,/http-equiv="Content-Security-Policy"/);
-assert.doesNotMatch(entry,/<main\b|class="site-header"|src="\.\.\/(?:upload|edit|backup|year-end-assist)\.js"/);
-assert.match(read('scripts/build.mjs'),/await syncLegacyEntries\(\)/);
-assert.match(read('scripts/audit-dist.mjs'),/legacyEntryHtml\(utf8\(readFileSync\(rule.origin\)\)\)/);
-assert.match(source,/document.body.hasAttribute\('data-payroll-legacy-entry'\)/);
+// Former public entry templates are excluded from the published artifact.
+assert.match(read('scripts/build.mjs'),/filter:source=>!isTemplate\(source\)/);
+assert.match(read('scripts/audit-dist.mjs'),/if\(templateFiles.has\(rel\)\)continue/);
+assert.doesNotMatch(source,/data-payroll-legacy-entry/);
+for(const name of ['index.html','upload/index.html','edit/index.html','backup/index.html','year-end-assist/index.html']){
+ const html=read('public/'+name);
+ assert.doesNotMatch(html,/href="[^"\n]*(?:upload|edit|backup|year-end-assist)\/index\.html/);
+ assert.match(html,/data-payroll-screen="year-end-assist"/);
+ for(const anchor of html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>/g))assert.match(anchor[0],/target="_blank"[^>]*rel="noopener noreferrer"/,name+": only separate-tab anchors may remain");
+}
 assert.match(source,/if\(wanted.length\)activateStyles\(wanted\)/);
-console.log('PASS: thin legacy entry, canonical boot and stylesheet reuse');
+console.log('PASS: canonical navigation, unpublished templates and stylesheet reuse');
 
 assert.doesNotMatch(source,/body\.inert|oldBody\.inert|loadStyle\(|\.pause\(/);
 assert.match(source,/if\(request!==this.request\)return/);
 assert.match(read('src/main.ts'),/import ['"]\.\/edit['"]/);
+
+// The settings guard permits pending read-only preparation but still protects explicit operations.
+{
+ const backup=read('src/backup.ts');
+ const line=backup.match(/scope\.blockWhile\([^\n]+\);/)[0];
+ const settingsScope=new ScreenScope(),state={scope:settingsScope,busy:false,directoryReading:false,authPreparation:new Promise(()=>{})};
+ runInNewContext(line,state);assert.equal(settingsScope.canLeave(),true);
+ state.busy=true;assert.equal(settingsScope.canLeave(),false);state.directoryReading=true;assert.equal(settingsScope.canLeave(),true);settingsScope.close();
+ assert.match(backup,/const state=await cloudConnectionState\(\);\s*if\(!scope\.active\)return false/);
+ assert.match(backup,/const state=await currentBrowserRememberState\(\);\s*if\(!scope\.active\)return/);
+}

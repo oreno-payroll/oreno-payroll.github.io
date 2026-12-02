@@ -138,14 +138,14 @@ console.log('PASS 1: foreign-year change during commit is caught by the post-com
 
 
 // 3: Dashboard download must call the edit-style pre/post signature + SHA-256 path.
-const main=read('src/main.ts'),start=main.indexOf("download.addEventListener('click', async () =>"),end=main.indexOf("const edit = document.createElement('a')",start);
+const main=read('src/main.ts'),start=main.indexOf("download.addEventListener('click', async () =>"),end=main.indexOf("const edit = document.createElement('button')",start);
 assert.ok(start>=0&&end>start);
 const handler=main.slice(start,end);
 assert.match(handler,/getOriginalForVerifiedEdit\(record\.id, recordSignature\(record\)\)/);
 assert.doesNotMatch(handler,/\bgetRecord\(/);
 assert.match(handler,/safePdfFileName\(record\.fileName\)/);
 const store=read('src/storage/payrollStore.ts');
-const checked=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('/** Only for a batch export'));
+const checked=store.slice(store.indexOf('async function readDisplayedOriginal('),store.indexOf('export async function getOriginalForBatchExport('));
 assert.equal((checked.match(/vault\.refresh\(/g)||[]).length,1);
 assert.match(checked,/vault\.pdfDisplayRecord\(id\)\?\?/);
 assert.match(checked,/recordSignature\(record\)!==expectedSignature/);

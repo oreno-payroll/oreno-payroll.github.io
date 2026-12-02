@@ -3,8 +3,8 @@ export interface OperationDialogRequest {
  title:string;
  subject?:string;
  details:readonly string[];
- /** Local, fragment-based links for read-only informational dialogs. */
- links?:readonly {label:string;href:string;description?:string}[];
+ /** Statement edit actions for read-only informational dialogs. */
+ links?:readonly {label:string;params:string;description?:string}[];
  /** Explanations below the link list in informational dialogs. */
  afterLinks?:readonly string[];
  acceptLabel:string;
@@ -34,17 +34,18 @@ function openDialog(request:OperationDialogRequest,guard:Guard,messageOnly:boole
    const list=document.createElement('ul');list.className='operation-dialog__links';
    for(const entry of request.links){
     // Only the existing same-origin statement edit route; no external URLs or raw HTML.
-    if(!/^\.\/edit\/index\.html#id=\d+&mode=(?:fiscal|calendar)&year=\d{4}(?:&bonus=[01]&forecast=[01]&kind=(?:all|salary|bonus))?(?:&hintYear=\d{4})?$/.test(entry.href))continue;
-    const item=document.createElement('li'),link=document.createElement('a');
-    link.className='operation-dialog__link';link.href=entry.href;
+    if(!/^id=\d+&mode=(?:fiscal|calendar)&year=\d{4}(?:&bonus=[01]&forecast=[01]&kind=(?:all|salary|bonus))?(?:&hintYear=\d{4})?$/.test(entry.params))continue;
+    const item=document.createElement('li'),link=document.createElement('button');
+    link.type='button';
+    link.className='operation-dialog__link';link.dataset.payrollScreen='edit';link.dataset.payrollParams=entry.params;
     if(entry.description!==undefined){
      const content=document.createElement('span');content.className='operation-dialog__link-content';
      const label=document.createElement('span');label.className='operation-dialog__link-label';label.textContent=entry.label;
      const description=document.createElement('span');description.className='operation-dialog__link-description';description.textContent=entry.description;
      content.append(label,description);link.append(content);
     }else link.textContent=entry.label;
-    const check=(event:MouseEvent)=>{let current=false;try{current=dialog.open&&guard();}catch{/* Fail closed. */}if(!current){event.preventDefault();finish(false);return;}if(event.type==='click'&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey)finish(true);};
-    link.addEventListener('click',check);link.addEventListener('auxclick',check);
+    const check=(event:MouseEvent)=>{let current=false;try{current=dialog.open&&guard();}catch{/* Fail closed. */}if(!current){event.preventDefault();finish(false);return;}finish(true);};
+    link.addEventListener('click',check);
     item.append(link);list.append(item);
    }
    details.append(list);

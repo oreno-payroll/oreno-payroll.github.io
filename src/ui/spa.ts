@@ -1,7 +1,7 @@
 import {createAppStatus,disposeAppStatuses} from './appStatus';
 import {activateScreenLocation,navigationLocation,readNavigationParams} from './navigationParams';
 // esbuild embeds these reviewed local files as text. No runtime HTML request is
-// necessary; legacy URLs load the same canonical application.
+// necessary; only the canonical application HTML is published.
 import mainHtml from '../../public/index.html';
 import uploadHtml from '../../public/upload/index.html';
 import editHtml from '../../public/edit/index.html';
@@ -14,18 +14,24 @@ import dashboardCss from '../../public/styles/dashboard.css';
 import uploadCss from '../../public/styles/upload.css';
 import vaultCss from '../../public/styles/vault.css';
 import yearEndCss from '../../public/styles/year-end-assist.css';
-/** Same-document screen lifecycle. The existing static URLs remain valid entry points. */
+/** Same-document screen lifecycle; all screens share the canonical entry. */
 export type PayrollPage='main'|'upload'|'edit'|'backup'|'year-end-assist';
-const paths:Record<PayrollPage,string>={main:'index.html',upload:'upload/index.html',edit:'edit/index.html',backup:'backup/index.html','year-end-assist':'year-end-assist/index.html'};
+const pages:readonly PayrollPage[]=['main','upload','edit','backup','year-end-assist'];
+function routeUrl(root:URL,page:PayrollPage):URL{
+ const url=new URL('index.html',root);
+ if(page!=='main')url.searchParams.set('screen',page);
+ return url;
+}
 export function payrollRoute(root:URL,url:URL):PayrollPage|undefined{
- if(root.origin!==url.origin||!url.pathname.startsWith(root.pathname))return undefined;
- const relative=url.pathname.slice(root.pathname.length);
- return (Object.keys(paths) as PayrollPage[]).find(page=>relative===paths[page]||relative===paths[page].replace(/index\.html$/,''));
+ if(root.origin!==url.origin||!(url.pathname===root.pathname||url.pathname===new URL('index.html',root).pathname))return undefined;
+ const screens=url.searchParams.getAll('screen');
+ if(!screens.length)return 'main';
+ return screens.length===1&&pages.includes(screens[0] as PayrollPage)?screens[0] as PayrollPage:undefined;
 }
 const routeKeys:Partial<Record<PayrollPage,readonly string[]>>={main:['mode','year','fy','bonus','forecast','kind'],edit:['id','mode','year','fy','hintYear','bonus','forecast','kind']};
 export function screenRouteUrl(root:URL,url:URL):URL|undefined{
  const page=payrollRoute(root,url);if(!page)return undefined;
- const clean=new URL(paths[page],root),keys=routeKeys[page]??[];
+ const clean=routeUrl(root,page),keys=routeKeys[page]??[];
  for(const key of keys){for(const value of url.searchParams.getAll(key))if(value.length<=32)clean.searchParams.append(key,value);}
  const fragment=new URLSearchParams(url.hash.slice(1)),safe=new URLSearchParams();
  for(const key of keys)for(const value of fragment.getAll(key))if(value.length<=32)safe.append(key,value);
@@ -33,14 +39,14 @@ export function screenRouteUrl(root:URL,url:URL):URL|undefined{
  return clean;
 }
 export function screenHistoryRoute(root:URL,visible:URL,state:unknown):URL|undefined{
- if(visible.href!==new URL(paths.main,root).href||!state||typeof state!=='object')return undefined;
+ if(visible.href!==routeUrl(root,'main').href||!state||typeof state!=='object')return undefined;
  const raw=(state as {payrollRoute?:unknown}).payrollRoute;
  if(typeof raw!=='string'||raw.length>2048||!raw.startsWith('/')||raw.startsWith('//'))return undefined;
  return screenRouteUrl(root,new URL(raw,root));
 }
 /** Home presentation state is part of the existing route history, not a data cache. */
 export function homeRouteFor(root:URL,current:URL,previous?:URL):URL{
- const page=payrollRoute(root,current),home=new URL(paths.main,root);
+ const page=payrollRoute(root,current),home=routeUrl(root,'main');
  if(page==='main')return screenRouteUrl(root,current)!;
  if(page==='edit'){
   const params=readNavigationParams(current,routeKeys.main!);
@@ -104,17 +110,16 @@ function screenTemplate(page:PayrollPage):Document{
 }
 /** Only replace the screen-owned nodes. The real body, app shell and header
  * never leave the document. Inactive forms are detached to avoid duplicate IDs. */
-function replaceScreen(body:HTMLElement,incoming:HTMLElement,page:PayrollPage,root:URL):void{
+function replaceScreen(body:HTMLElement,incoming:HTMLElement,page:PayrollPage):void{
  const shell=body.querySelector<HTMLElement>(':scope > .app-shell');
  const nextShell=incoming.querySelector<HTMLElement>(':scope > .app-shell');
  const header=shell?.querySelector<HTMLElement>(':scope > .site-header');
  const nextHeader=nextShell?.querySelector<HTMLElement>(':scope > .site-header');
  const main=nextShell?.querySelector(':scope > main');
  if(!shell||!nextShell||!header||!nextHeader||!main)throw Error('共通画面の構成が不正です。');
- // The original header links were made absolute before the first URL change.
- for(const link of Array.from(header.querySelectorAll<HTMLAnchorElement>('.site-nav a[href]'))){
-  if(payrollRoute(root,new URL(link.href))===page)link.setAttribute('aria-current','page');
-  else link.removeAttribute('aria-current');
+ for(const button of Array.from(header.querySelectorAll<HTMLButtonElement>('.site-nav button[data-payroll-screen]'))){
+  if(button.dataset.payrollScreen===page)button.setAttribute('aria-current','page');
+  else button.removeAttribute('aria-current');
  }
  // Keep the existing footer node, including its layout inside the home main.
  // Its screen-specific controls must be rebuilt, not carry old callbacks.
@@ -139,7 +144,7 @@ const routeIndex='payrollRouteIndex';
 function historyIndex():number|undefined{const value=history.state?.[routeIndex];return Number.isSafeInteger(value)?value:undefined;}
 function setIndex(index:number,url:URL,replace:boolean,home?:URL){
  const state={...(replace?history.state:null),[routeIndex]:index,payrollRoute:url.pathname+url.search+url.hash,payrollHomeRoute:home?home.pathname+home.search+home.hash:undefined};
- const visible=new URL(paths.main,appRoot());
+ const visible=routeUrl(appRoot(),'main');
  if(replace)history.replaceState(state,'',visible.href);else history.pushState(state,'',visible.href);
  activateScreenLocation(url,index);
 }
@@ -147,19 +152,9 @@ function absoluteHead(){
  for(const link of Array.from(document.head.querySelectorAll<HTMLLinkElement>('link[href]'))){
   const href=link.href,name=new URL(href).pathname.split('/').pop()!;
   if(link.rel==='stylesheet'&&Object.hasOwn(screenCss,name)){
-   // The first page's native link can be reloaded when its href is rewritten
-   // for a legacy entry. Use the same synchronous sheet as later visits.
+   // Use the same synchronous sheet as later visits.
    link.replaceWith(embeddedSheet(href));
   }else link.href=href;
- }
- for(const link of Array.from(document.querySelectorAll<HTMLAnchorElement>('.site-header a[href]')))link.href=link.href;
-}
-// Relative links from the original templates must continue to resolve against
-// their original screen, not the fixed visible address. Fragment-only controls
-// and inline SVG references must keep their local-document semantics.
-function normalizeScreenLinks(url:URL){
- for(const link of Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'))){
-  const href=link.getAttribute('href');if(href&&!href.startsWith('#'))link.href=new URL(href,url).href;
  }
 }
 /** Keep the original common CSS nodes and the reviewed cascade order. The
@@ -217,7 +212,7 @@ class Router{
  constructor(page:PayrollPage,mount:Mount){
   this.page=page;this.index=historyIndex()??0;
   const physical=new URL(location.href),restored=screenHistoryRoute(appRoot(),physical,history.state);
-  const requested=restored??screenRouteUrl(appRoot(),physical)!;
+  const requested=restored??screenRouteUrl(appRoot(),physical)??routeUrl(appRoot(),'main');
   this.home=homeRouteFor(appRoot(),requested,rememberedHome(appRoot(),history.state));
   absoluteHead();
   // Reloading the fixed URL uses the root HTML. Restore the selected screen
@@ -229,7 +224,7 @@ class Router{
    // Do not display the dashboard while restoring another screen.
    const main=document.querySelector<HTMLElement>('.app-shell > main');if(main)main.hidden=true;
    void this.go(requested,payrollRoute(appRoot(),requested)!,true,true,this.index,true);
-  }else {mount(this.scope);normalizeScreenLinks(requested);this.mounted(false);}
+  }else {mount(this.scope);this.mounted(false);}
  }
  private mounted(changed:boolean){
   document.dispatchEvent(new Event('payroll:screen-mounted'));
@@ -239,13 +234,15 @@ class Router{
   }
  }
  private click=(event:MouseEvent)=>{
-  if(event.defaultPrevented||event.button!==0||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||!(event.target instanceof Element))return;
-  const a=event.target.closest<HTMLAnchorElement>('a[href]');
-  if(!a||a.hasAttribute('download')||a.target&&a.target!=='_self'||a.relList.contains('external'))return;
-  let url=screenRouteUrl(appRoot(),new URL(a.href));if(!url)return;
-  const page=payrollRoute(appRoot(),url)!;
-  event.preventDefault();
-  if(!this.moving&&page===this.page&&(url.href===navigationLocation().href||(!url.search&&!url.hash)))return;
+  if(event.defaultPrevented||event.button!==0||!(event.target instanceof Element))return;
+  const button=event.target.closest<HTMLButtonElement>('button[data-payroll-screen]');
+  if(!button||button.disabled)return;
+  const page=button.dataset.payrollScreen as PayrollPage;
+  if(!pages.includes(page))return;
+  const destination=routeUrl(appRoot(),page);
+  if(button.dataset.payrollParams)destination.hash=button.dataset.payrollParams;
+  let url=screenRouteUrl(appRoot(),destination);if(!url)return;
+  if(!this.moving&&page===this.page&&(url.href===navigationLocation().href||(!url.hash&&url.search===routeUrl(appRoot(),page).search)))return;
   url=this.destination(url,page);
   void this.go(url,page,false,false);
  };
@@ -270,7 +267,7 @@ class Router{
   const oldBody=document.body,oldScope=this.scope;
   let stage='template';
   try{
-   const templateUrl=new URL(paths[page],appRoot()),template=screenTemplate(page);
+   const templateUrl=routeUrl(appRoot(),page),template=screenTemplate(page);
    stage='module';
    if(!mounts.has(page))await import(new URL(`${page}.js`,appRoot()).href);
    if(request!==this.request)return;
@@ -289,8 +286,8 @@ class Router{
    this.home=homeRouteFor(appRoot(),url,previousHome);
    if(!pop){this.index=(historyIndex()??this.index)+1;setIndex(this.index,url,false,this.home);}else {this.index=target!;setIndex(this.index,url,true,this.home);}
    if(wanted.length)activateStyles(wanted);
-   replaceScreen(oldBody,body,page,appRoot());document.title=template.title;this.page=page;this.scope=new ScreenScope();
-   try{mount(this.scope);normalizeScreenLinks(url);this.mounted(true);window.scrollTo(0,0);}catch{
+   replaceScreen(oldBody,body,page);document.title=template.title;this.page=page;this.scope=new ScreenScope();
+   try{mount(this.scope);this.mounted(true);window.scrollTo(0,0);}catch{
     // A partly mounted form is not usable. Keep the header operable and show
     // the safe diagnostic instead of repeatedly reloading a broken screen.
     this.scope.close();disposeAppStatuses(oldBody);this.scope=new ScreenScope();
@@ -299,11 +296,11 @@ class Router{
    }
   }catch{
    if(request!==this.request)return;
-   if(initial){setIndex(this.index,new URL(paths.main,appRoot()),true);location.reload();return;}
+   if(initial){setIndex(this.index,routeUrl(appRoot(),'main'),true);location.reload();return;}
    if(!oldScope.active){location.reload();return;}
    this.restoreHistory();
-   // A completed write must still reach its original destination even if a
-   // static module failed. Ordinary navigation leaves the previous screen.
+   // A completed write may reopen the canonical entry at its destination.
+   // Ordinary navigation leaves the previous screen.
    if(approved&&!pop){location.assign(url.href);return;}
    showRouteError(page,stage);
   }finally{if(request===this.request)this.moving=false;}
@@ -313,19 +310,7 @@ class Router{
 export function registerPage(page:PayrollPage,mount:Mount){
  mounts.set(page,mount);
  if(router||typeof window==='undefined'||window.top!==window.self)return;
- if(page!=='main'&&document.body.hasAttribute('data-payroll-legacy-entry'))return;
- const requested=payrollRoute(appRoot(),new URL(location.href));
- if(page==='main'&&requested&&document.body.hasAttribute('data-payroll-legacy-entry')){
-  // Restore the canonical shell before mounting any business screen. The
-  // original physical URL remains available to Router for legacy parameters.
-  const body=document.importNode(screenTemplate('main').body,true);
-  body.querySelectorAll('script').forEach(script=>script.remove());
-  document.body.replaceChildren(...Array.from(body.childNodes));
-  document.body.className=body.className;
-  document.body.removeAttribute('data-payroll-legacy-entry');
-  normalizeScreenLinks(new URL(paths.main,appRoot()));
-  router=new Router(page,mount);
- }else if(requested===page)router=new Router(page,mount);
+ if(page==='main')router=new Router(page,mount);
 }
 /** Existing successful save/delete flows may leave despite their own busy flag. */
 export function navigatePage(href:string){if(router)router.navigate(href);else window.location.assign(href);}

@@ -60,7 +60,8 @@ assert.equal(first.shardVersions.size,4,'verified ETags stay in the live vault')
  assert.equal(v.previewUploadBaseline(),null,'partial display cannot propose a complete baseline');
  reset();await v.loadDisplayYears(['2026'],false,false,undefined,()=>readStarts++);assert.equal(readStarts,1,'memory-only display must not announce a read');assert.equal(calls.read.length+calls.list.length+calls.meta.length,0);
  const annualPath='payroll/statements/2024.enc',oldAnnual=files.get(annualPath);
- await v.refresh({forceFresh:true});put(annualPath,doc([make(2024,'2024',2)]));reset();
+ reset();await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});
+ assert.deepEqual(calls.read.filter(p=>p.includes('statements')).sort(),['payroll/statements/2023.enc','payroll/statements/2024.enc'],'only undisplayed annual bodies are read after fresh metadata verification');put(annualPath,doc([make(2024,'2024',2)]));reset();
  assert.equal((await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true})).find(r=>r.id===2024).revision,2);
  assert.equal(v.previewRecordNavigation(2024).record.revision,2);assert.equal(calls.read.filter(p=>p.includes('statements')).length,1);
  files.set(annualPath,oldAnnual);
@@ -184,14 +185,15 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
 // A background silent resume and a user-requested unlock can overlap. The
 // silent failure must not become a permanent failure of the interactive load.
 {
- const source=src('src/cloud/auth.ts'),start=source.indexOf('export async function cloudVault()'),end=source.indexOf('/** Inspect the current Microsoft account',start);
- let rejectProbe,probeCount=0,promptCount=0,allow=true;
+ const source=src('src/cloud/auth.ts'),start=source.indexOf('export async function cloudVault('),end=source.indexOf('/** Inspect the current Microsoft account',start);
+ let rejectProbe,probeCount=0,promptCount=0,allow=true,connectStarts=0;
  const fakeVault={isUnlocked:()=>true};
- const env={VaultIndexReadError:class extends Error{},vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,tabLocks:{check:()=>allow},validId:()=>true,clientId:()=> 'fixture',captureOperationAuthorization:()=>()=>allow,
+ const env={VaultIndexReadError:class extends Error{},msal:undefined,vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,tabLocks:{check:()=>allow},validId:()=>true,clientId:()=> 'fixture',captureOperationAuthorization:()=>()=>allow,
   resumeOrPrompt:async(prompt=true)=>{if(!prompt){probeCount++;return await new Promise((_,reject)=>{rejectProbe=reject;});}promptCount++;env.vault=fakeVault;return fakeVault;}};
  const functions=runInNewContext(strip(source.slice(start,end))+'\n({cloudVault,tryResumeCloudVault})',env);
- const background=functions.tryResumeCloudVault(),one=functions.cloudVault(),two=functions.cloudVault();rejectProbe(new Error('silent auth failed'));
+ const background=functions.tryResumeCloudVault(),one=functions.cloudVault(()=>connectStarts++),two=functions.cloudVault();assert.equal(connectStarts,1,'report connecting before awaiting the silent probe');rejectProbe(new Error('silent auth failed'));
  assert.equal(await background,undefined);assert.equal(await one,fakeVault);assert.equal(await two,fakeVault);assert.equal(probeCount,1);assert.equal(promptCount,1);
+ assert.equal(await functions.cloudVault(()=>connectStarts++),fakeVault);assert.equal(connectStarts,1,'warm vault does not report connecting');
  env.vault=undefined;const next=functions.tryResumeCloudVault(),blocked=functions.cloudVault();allow=false;rejectProbe(new Error('account changed'));
  await next;await assert.rejects(blocked,/ロック/);assert.equal(promptCount,1);
  console.log('PASS: interactive unlock falls back once after silent failure; lock change blocks stale caller');
@@ -203,7 +205,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
 {
  const source=src('src/cloud/auth.ts');
  const resume=source.slice(source.indexOf('async function resumeOrPrompt('),source.indexOf('/** An asynchronous confirmation'));
- const cloud=source.slice(source.indexOf('export async function cloudVault()'),source.indexOf('/** Inspect the current Microsoft account'));
+ const cloud=source.slice(source.indexOf('export async function cloudVault('),source.indexOf('/** Inspect the current Microsoft account'));
  class VaultIndexReadError extends Error{}
  class RememberedKeyMismatchError extends Error{}
  const firstKey={},secondKey={},salt='fixture';
@@ -503,7 +505,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
  assert.equal(v.pdfDisplayRecord(2023),undefined);assert.deepEqual(ids(await load(['2024'])),[2024,2025,2026]);
  reset();assert.deepEqual(ids(await load(['2023'],true)),allIds);assert.deepEqual(calls.read,['payroll/statements/2023.enc']);
  assert.equal(v.records().length,0);reset();assert.deepEqual(ids(await api.loadRecordSummaries()),allIds,'backup/export complete path still reads all indexed years');
- assert.equal(v.records().length,4);assert.equal(calls.read.filter(p=>p.includes('statements')).length,4);
+ assert.equal(v.records().length,4);assert.equal(calls.read.filter(p=>p.includes('statements')).length,0,'fresh full inventory validates displayed versions without downloading them again');
  reset();await load(['2026'],false,true);assert.deepEqual(calls.read.sort(),['payroll/index.enc','payroll/statements/2026.enc']);
  reset();epoch='round2-mutated';assert.equal(v.hasDisplayYears(),false);await load(['2025']);assert.deepEqual(calls.read.sort(),['payroll/index.enc','payroll/statements/2025.enc']);
  epoch='fixture-epoch';v.lock();assert.equal(v.hasDisplayYears(),false);assert.equal(v.pdfDisplayRecord(2025),undefined);

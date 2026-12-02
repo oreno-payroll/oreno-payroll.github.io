@@ -154,15 +154,15 @@ sideZipButton.addEventListener('click', async () => {
   const side = selectedPeriodRecords().filter(item => item.form.job === 'side');
   if (!side.length) return;
   exportingSideZip = true;
+  updatePeriodControls();
   updateDeletionControls();
-  const noticeScope=appStatus.begin('pdf-zip'),authorized=captureOperationAuthorization();
+  const noticeScope=appStatus.begin('pdf-zip'),authorized=captureOperationAuthorization(),pdfAuthorized=capturePdfHandoffAuthorization(),exportEpoch=mutationEpoch();
+  const exportCurrent=()=>scope.active&&authorized()&&pdfAuthorized()&&exportEpoch===mutationEpoch();
   appStatus.show('loading','副業PDFをまとめています…',false,{scope:noticeScope});
   sideZipButton.disabled = true;
   try {
-    // 表示には索引しか持たないため、ZIP作成の際にだけ対象PDF原本を取得する。
-    const before=await loadRecordSummaries();
-    if(side.some(item=>!before.some(rec=>rec.id===item.id&&recordSignature(rec)===recordSignature(item))))
-      throw new Error('保存済み明細が変更されました。画面を更新してから再実行してください。');
+    // Export exactly the displayed selection, not a fresh full backup inventory.
+    if(!exportCurrent())throw new Error('保管庫が変更されました。再確認してください。');
     // Two bounded workers mirror the backup reader. Never publish a partial ZIP;
     // preserve the selected order regardless of individual download completion.
     const originals = new Array<SavedPayrollRecord>(side.length);
@@ -173,6 +173,7 @@ sideZipButton.addEventListener('click', async () => {
         if(index>=side.length)return;
         const item=side[index];
         try{
+          if(!exportCurrent())throw new Error('保管庫が変更されました。再確認してください。');
           const pdf=await getOriginalForBatchExport(item.id,recordSignature(item));
           originals[index]={...item,pdf};
           completed++;
@@ -182,10 +183,9 @@ sideZipButton.addEventListener('click', async () => {
     };
     await Promise.all(Array.from({length:Math.min(2,side.length)},()=>worker()));
     if(firstFailure!==null)throw firstFailure;
-    const after=await loadRecordSummaries();
-    if(side.some(item=>!after.some(rec=>rec.id===item.id&&recordSignature(rec)===recordSignature(item))))
-      throw new Error('PDF取得中に保存済み明細が更新されました。再読み込みしてください。');
+    if(!exportCurrent())throw new Error('保管庫が変更されました。再確認してください。');
     const archive = await createSidePdfZip(originals);
+    if(!exportCurrent())throw new Error('保管庫が変更されました。再確認してください。');
     const url = URL.createObjectURL(archive);
     const a = document.createElement('a');
     a.href = url;
@@ -199,6 +199,7 @@ sideZipButton.addEventListener('click', async () => {
     if(authorized())appStatus.show('error',`副業PDFのZIP作成に失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
   } finally {
     exportingSideZip = false;
+    updatePeriodControls();
     updateDeletionControls();
     sideZipButton.disabled = dashboardLoading || dashboardStale || selectedPeriodRecords().every(item => item.form.job !== 'side');
   }
@@ -347,13 +348,13 @@ function showMissingRecords(prefix:'total'|Job,key:SummaryKey,records:readonly S
   const links=[...actual].sort((a,b)=>b.form.targetMonth.localeCompare(a.form.targetMonth)||b.form.paymentDate.localeCompare(a.form.paymentDate)).map(record=>({
     label:record.fileName,
     description:`${record.form.targetMonth.replace(/^(\d{4})-(\d{2})$/,(_,year,month)=>`${year}年${Number(month)}月`)} · ${role(record.form.job)} · ${employerName(record)} · ${kind(record.form.kind)}`,
-    href:editRecordHref(record),
+    params:editRecordParams(record),
   }));
   void showOperationMessage({title:`${prefix==='total'?'総収入':role(prefix)}：${labels[key]}の未入力`,details,links,afterLinks,acceptLabel:'閉じる'},guard);
 }
-function editRecordHref(record:SavedPayrollSummary):string {
+function editRecordParams(record:SavedPayrollSummary):string {
   const hintedYear=fiscalYearOfTargetMonth(record.form.targetMonth);
-  return `./edit/index.html#id=${encodeURIComponent(String(record.id))}&${editPeriodQuery()}${hintedYear!==null?`&hintYear=${encodeURIComponent(String(hintedYear))}`:''}`;
+  return `id=${encodeURIComponent(String(record.id))}&${editPeriodQuery()}${hintedYear!==null?`&hintYear=${encodeURIComponent(String(hintedYear))}`:''}`;
 }
 function updateSummary(prefix: 'total' | Job, result: Summary, count: number, records:readonly SavedPayrollSummary[], estimates:readonly MonthEstimate[], sideSalaryCount = count): void {
   const estimatedMissing=withEstimates(summary([]),estimates).missingCounts;
@@ -386,7 +387,7 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
     const li = document.createElement('li');
     li.className = 'empty-state';
     const strong = document.createElement('strong');
-    strong.textContent = emptyMessage??(saved.some(item=>item.form.job===job)?(selectedPeriodRecords().some(item=>item.form.job===job)?'条件に一致する明細はありません':'この期間の明細はありません'):'明細が登録されていません');
+    strong.textContent = emptyMessage??(selectedPeriodRecords().some(item=>item.form.job===job)?'条件に一致する明細はありません':'この期間の明細はありません');
     li.append(strong);
     list.append(li);
     return;
@@ -463,11 +464,13 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
         if(authorized())appStatus.show('error',`PDFのダウンロードに失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
       } finally { download.disabled = false;pendingDownloads--; }
     });
-    const edit = document.createElement('a');
+    const edit = document.createElement('button');
+    edit.type = 'button';
     edit.className = 'btn btn--icon';
     // A verified source record supplies an untrusted *priority* hint for the
     // edit page. It is never used as an authority for writes or PDF locations.
-    edit.href = editRecordHref(record);
+    edit.dataset.payrollScreen = 'edit';
+    edit.dataset.payrollParams = editRecordParams(record);
     edit.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#icon-edit"></use></svg>';
     edit.setAttribute('aria-label', `${record.fileName} の保存情報を編集`);
     edit.title = '保存情報を確認・編集';
@@ -588,11 +591,16 @@ let dashboardHasView=false;
 let dashboardStale=false;
 function updatePeriodControls():void{
  const disabled=!dashboardHasView||dashboardLoading;
- for(const control of [yearSelect,fiscalModeButton,calendarModeButton,bonusToggle,forecastToggle,...Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))])control.disabled=disabled;
+ for(const control of [yearSelect,fiscalModeButton,calendarModeButton,forecastToggle])control.disabled=disabled||exportingSideZip;
+ for(const control of [bonusToggle,...Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))])control.disabled=disabled;
+ const refreshButton=document.querySelector<HTMLButtonElement>('#payroll-refresh-data');
+ if(refreshButton)refreshButton.disabled=dashboardLoading||exportingSideZip;
 }
 async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>,selection?:{year:number;mode:PeriodMode;forecast:boolean}): Promise<void> {
-  if(dashboardLoading||deletionBusy()||(selection&&exportingSideZip))return;
+  if(dashboardLoading||deletionBusy()||exportingSideZip)return;
   const hadView=dashboardHasView;
+  const selectionAuthorized=selection&&hadView&&!forceFresh&&!dashboardStale?capturePdfHandoffAuthorization():undefined;
+  const selectionAuthEpoch=authEpoch();
   dashboardLoading=true;
   if(!hadView){registrationPanel.hidden = true;renderList('main',[],'読み込み中…');renderList('side',[],'読み込み中…');}
   // Use the same progress toast as the other pages. Do not cover a pending
@@ -602,8 +610,6 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   const indicator=document.getElementById('payroll-data-freshness');
   const freshness=hadView?'rechecking':'checking';
   if(indicator){indicator.textContent=dashboardFreshnessLabel(freshness);indicator.dataset.freshness=freshness;}
-  const refreshButton=document.querySelector<HTMLButtonElement>('#payroll-refresh-data');
-  if(refreshButton)refreshButton.disabled=true;
   // Keep last complete data visible while rechecking. Block cloud mutations, not local filters.
   document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{button.disabled=true;});
   updateDeletionControls();
@@ -661,11 +667,18 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     if(!scope.active)return;
     console.error('保存済み明細を読み込めませんでした。');
     appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
-    dashboardStale=dashboardHasView;
-    const failedState=dashboardHasView?'stale':'unavailable';
+    // A failed additional display read leaves the previous authenticated coverage intact.
+    let keepView=Boolean(selectionAuthorized?.()&&selectionAuthEpoch===authEpoch()&&!dashboardStale&&dashboardMutationEpoch===mutationEpoch());
+    if(keepView){
+      try{await assertSummaryDisplayCurrent();}catch{keepView=false;}
+      if(!scope.active)return;
+      keepView=keepView&&Boolean(selectionAuthorized?.())&&selectionAuthEpoch===authEpoch()&&!dashboardStale&&dashboardMutationEpoch===mutationEpoch();
+    }
+    dashboardStale=dashboardHasView&&!keepView;
+    const failedState=keepView?'verified':dashboardHasView?'stale':'unavailable';
     if(indicator){indicator.textContent=dashboardFreshnessLabel(failedState);indicator.dataset.freshness=failedState;}
     if(dashboardHasView){
-      // Existing figures are for reference only. Never imply the refresh succeeded.
+      // Preserve the previous selection; only invalidated data becomes read-only.
       yearSelect.disabled=false;bonusToggle.disabled=false;forecastToggle.disabled=false;
       render();
       sideZipButton.disabled=true;
@@ -677,13 +690,12 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       yearSelect.disabled = true;bonusToggle.disabled = true;forecastToggle.disabled = true;
       sideZipButton.disabled = true;
     }
-    // The last verified screen is preserved for read-only use; saving is blocked.
+    // The last verified screen stays usable unless its authorization or data was invalidated.
   } finally {
     if(scope.active){
     if(readNotice)appStatus.clear(readNotice);
     periodLabel.removeAttribute('aria-busy');
     dashboardLoading=false;updatePeriodControls();
-    if(refreshButton)refreshButton.disabled=false;
     updateDeletionControls();
     if(dashboardHasView&&!dashboardStale)
       sideZipButton.disabled=exportingSideZip||selectedPeriodRecords().every(item=>item.form.job!=='side');

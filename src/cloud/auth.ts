@@ -639,13 +639,14 @@ export function capturePdfHandoffAuthorization():()=>boolean {
   tabLocks.check() && tabLocks.epoch()===startEpoch);
 }
 
-export async function cloudVault():Promise<PayrollVault> {
+export async function cloudVault(onConnectStart?:()=>void):Promise<PayrollVault> {
  if(typeof window!=='undefined'&&window.top!==window.self)throw new Error('埋め込まれたページでは保管庫を開けません。');
  if(!tabLocks.check())throw new Error('別のタブで保管庫がロックされました。再度開いてください。');
  if(vault?.isUnlocked()){
   if(msal){const user=account(msal);if(user)installHomeLock(sessionScope(clientId(),user));}
   return vault;
  }
+ onConnectStart?.();
  // A silent probe cannot satisfy an interactive request if it fails.
  let failedIndexRead=false;
  if(backgroundUnlocking){

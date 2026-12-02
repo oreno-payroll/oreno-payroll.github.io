@@ -23,7 +23,7 @@ assert.match(backup,/operationResult:OperationResult\|null=null/);
 assert.match(backup,/finishOperation\('partial'\)/,'partial operations are marked explicitly');
 console.log('PASS: explicit success/partial/error, unknown fails closed, wording cannot change status');
 const entry=backup.slice(backup.indexOf("cloudLogin.addEventListener('click'"),backup.indexOf('let logoutRedirectReady=false;'));
-const consent=entry.indexOf('await approveSettings('),disable=entry.indexOf('cloudLogin.disabled=true'),switchAccount=entry.indexOf('chooseMicrosoftAccount()');
+const consent=entry.indexOf('await approveSettings('),disable=entry.indexOf('busy=true;updateButtons()'),switchAccount=entry.indexOf('chooseMicrosoftAccount()');
 assert.ok(consent>=0 && disable>consent && switchAccount>consent,'confirmation must precede any account switch');
 assert.match(entry,/すべてのタブをロック/);
 assert.match(entry,/未保存/);
@@ -55,7 +55,7 @@ async function saveFailureScenario(input){
  const cloudState={textContent:'',dataset:{}};
  const cloudDiagnostic={textContent:'',hidden:true};
  const context={
-  busy:false,cloudSave,cloudState,cloudDiagnostic,cloudId:{value:input},
+  busy:false,updateButtons(){cloudSave.disabled=context.busy;},cloudSave,cloudState,cloudDiagnostic,cloudId:{value:input},
   saveCloudClientId:async()=>{throw new Error('SYNTHETIC_UNSAFE_SECRET_SHOULD_NOT_RENDER');},
   location:{reload(){throw new Error('unexpected reload');}},
  };
@@ -80,7 +80,7 @@ async function switchScenario(approve){
  const events=[];let click;
  const cloudLogin={disabled:false,addEventListener:(_type,callback)=>{click=callback;}};
  const context={
-  cloudLogin,busy:false,approveSettings:async(_request,guard)=>{events.push('confirm');return approve&&guard();},
+  cloudLogin,busy:false,updateButtons(){cloudLogin.disabled=context.busy;},approveSettings:async(_request,guard)=>{events.push('confirm');return approve&&guard();},
   chooseMicrosoftAccount:async()=>{events.push('switch');},
   cloudState:{textContent:'',dataset:{}},cloudDiagnostic:{hidden:true,textContent:''},
   microsoftDiagnostic:()=>({message:'synthetic failure',code:'AUTH_INITIALIZE'}),navigator:{onLine:true},
@@ -94,6 +94,7 @@ assert.deepEqual(cancelled.events,['confirm']);
 assert.equal(cancelled.cloudLogin.disabled,false,'cancel does not lock, redirect, or disable');
 const approved=await switchScenario(true);
 assert.deepEqual(approved.events,['confirm','switch']);
+assert.equal(approved.cloudLogin.disabled,false,'completed operation restores availability');
 console.log('PASS: actual account-switch click cancels without invoking any lock/switch action');
 
 // Execute the real notification transition with explicit result objects.

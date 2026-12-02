@@ -85,7 +85,7 @@ for (const file of ['src/main.ts','src/upload.ts','src/edit.ts','src/backup.ts',
  assert.match(source,/createAppStatus\(/,file);
 }
 assert.match(sharedCSS,/\.app-status\{position:fixed;right:/);
-assert.match(edit,/<div class="edit-heading-actions"><button id="edit-recheck" class="btn btn--ghost btn--small" type="button" hidden>最新を取得<\/button><a class="btn btn--secondary btn--small edit-home"/);
+assert.match(edit,/<div class="edit-heading-actions"><button id="edit-recheck" class="btn btn--ghost btn--small" type="button" hidden>最新を取得<\/button><button class="btn btn--secondary btn--small edit-home"/);
 assert.doesNotMatch(edit.slice(edit.indexOf('<div class="vault-bottom">')),/id="edit-recheck"/);
 assert.doesNotMatch(statusUI,/data-status-actions|protectedNodes|keepAnchor/);
 // Only the actual sticky phone save surface adjusts the shared notice position.

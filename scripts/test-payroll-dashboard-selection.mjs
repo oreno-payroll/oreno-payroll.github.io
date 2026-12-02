@@ -88,12 +88,12 @@ runInNewContext(stripTypeScriptTypes(drilldown,{mode:'strip'})+'\nglobalThis.ope
 const trigger={isConnected:true};
 records[2].fileName='synthetic-statement.pdf';
 drillCtx.open('total','taxable',fiscal,[sample,unknown],trigger);
-assert.equal(request.links.length,1);assert.match(request.links[0].href,/#id=3&mode=fiscal&year=2026&hintYear=2026$/);
+assert.equal(request.links.length,1);assert.match(request.links[0].params,/^id=3&mode=fiscal&year=2026&hintYear=2026$/);
 assert.equal(request.links[0].label,'synthetic-statement.pdf');assert.match(request.links[0].description,/2026年12月 · 副業 · <synthetic> · 給与/);assert.deepEqual(Array.from(request.details),['未入力の明細：1件']);assert.match(request.afterLinks.join('\n'),/見込みの算出不足：1件/);
 assert.equal(request.afterLinks.length,1);assert.doesNotMatch(request.afterLinks.join('\n'),/0を入力/);
 assert.equal(guard(),true);trigger.isConnected=false;assert.equal(guard(),false);trigger.isConnected=true;authorized=false;assert.equal(guard(),false);authorized=true;
 drillCtx.open('main','taxable',[records[0]],[unknown],trigger);assert.equal(request.links.length,0);assert.match(request.details[0],/未入力はありません/);assert.match(request.afterLinks[0],/見込みの算出不足：1件/);
-drillCtx.open('side','nonTaxable',[records[2],records[3]],[],trigger);assert.equal(request.links.length,1);assert.match(request.links[0].href,/#id=3&/);assert.equal(request.afterLinks.length,0);
+drillCtx.open('side','nonTaxable',[records[2],records[3]],[],trigger);assert.equal(request.links.length,1);assert.match(request.links[0].params,/^id=3&/);assert.equal(request.afterLinks.length,0);
 drillCtx.dashboardStale=true;request=undefined;drillCtx.open('total','taxable',fiscal,[],trigger);assert.equal(request,undefined);
 console.log('PASS: dashboard period/income/list separation, all-period ZIP, actual and forecast taxable amounts, missing values, employer forecast and global switches');
 // Exercise the actual forecast explanation renderer, not a duplicated formatter.

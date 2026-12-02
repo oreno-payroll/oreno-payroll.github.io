@@ -28,7 +28,7 @@ if(trigger&&dialog&&content&&close){
   close.focus();
   request?.abort();const controller=new AbortController();request=controller;
   try{
-   const response=await fetch(new URL(resolveScreenHref('../release-notes.json'),document.baseURI),{signal:controller.signal,credentials:'same-origin',redirect:'error',cache:'no-cache'});
+   const response=await fetch(new URL(resolveScreenHref('./release-notes.json'),document.baseURI),{signal:controller.signal,credentials:'same-origin',redirect:'error',cache:'no-cache'});
    if(!response.ok)throw new Error('history unavailable');
    const notes:unknown=await response.json();
    if(!Array.isArray(notes)||!notes.length||!notes.every(isRelease))throw new Error('invalid history');

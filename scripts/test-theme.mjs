@@ -38,11 +38,10 @@ for (const page of pages) {
   if (page !== 'public/view/index.html') {
     const nav = header[1].match(/<nav class="site-nav"[^>]*>([\s\S]*?)<\/nav>/);
     assert.ok(nav, `${page}: shared navigation`);
-    const prefix = page === 'public/index.html' ? './' : '../';
-    const links = [...nav[1].matchAll(/<a class="site-nav__link" href="([^"]+)"(?: aria-current="page")?>([^<]+)<\/a>/g)];
-    assert.deepEqual(links.map(m=>[m[1],m[2]]), [[prefix+'index.html','ホーム'],[prefix+'year-end-assist/index.html','年末調整'],[prefix+'backup/index.html','設定']]);
+    const links = [...nav[1].matchAll(/<button class="site-nav__link" type="button" data-payroll-screen="([^"]+)"(?: aria-current="page")?>([^<]+)<\/button>/g)];
+    assert.deepEqual(links.map(m=>[m[1],m[2]]), [['main','ホーム'],['year-end-assist','年末調整'],['backup','設定']]);
     const current = links.filter(m=>m[0].includes('aria-current'));
-    const active = links.find(m=>page === 'public/'+m[1].replace(/^\.\.?\//,''));
+    const active = links.find(m=>{const route=m[1];return page===(route!=='main'?'public/'+route+'/index.html':'public/index.html');});
     assert.deepEqual(current.map(m=>m[1]), active ? [active[1]] : []);
     assert.ok(header[1].indexOf('</nav>') < header[1].indexOf('data-theme-toggle'));
     assert.doesNotMatch(header[1], /href="[^"]*upload\/|header-back/);

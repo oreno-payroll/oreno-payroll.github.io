@@ -114,11 +114,12 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
 
 // M04: exercise the actual ZIP handler, retaining original signature checks and one notification channel.
 {
- const main=read('src/main.ts');let handler,failed=false,downloads=0;const notices=[];const rec={id:1,form:{job:'side'}};
- const ctx={noticeReason,sideZipButton:{addEventListener(_name,fn){handler=fn;}},exportingSideZip:false,dashboardLoading:false,dashboardStale:false,deletionBusy:()=>false,yearSelect:{value:'2026'},periodMode:'fiscal',selectedPeriodRecords:()=>[rec],updateDeletionControls(){},captureOperationAuthorization:()=>()=>true,appStatus:{begin:()=>({}),show:(kind,m)=>notices.push([kind,m])},loadRecordSummaries:async()=>[rec],recordSignature:r=>String(r.id),getOriginalForBatchExport:async()=>{if(failed)throw new Error('fixture');return new Blob(['fixture']);},createSidePdfZip:async()=>new Blob(['fixture']),URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}},document:{createElement:()=>({click(){downloads++;},remove(){}}),body:{append(){}}},setTimeout(){}};
+ const main=read('src/main.ts');let handler,failed=false,downloads=0,valid=true,lockDuringZip=false;const notices=[];const rec={id:1,form:{job:'side'}};
+ const ctx={noticeReason,sideZipButton:{addEventListener(_name,fn){handler=fn;}},exportingSideZip:false,dashboardLoading:false,dashboardStale:false,deletionBusy:()=>false,yearSelect:{value:'2026'},periodMode:'fiscal',selectedPeriodRecords:()=>[rec],updateDeletionControls(){},updatePeriodControls(){},scope:{active:true},captureOperationAuthorization:()=>()=>valid,capturePdfHandoffAuthorization:()=>()=>valid,mutationEpoch:()=> 'fixture',appStatus:{begin:()=>({}),show:(kind,m)=>notices.push([kind,m])},loadRecordSummaries:async()=>{throw Error('unexpected full inventory');},recordSignature:r=>String(r.id),getOriginalForBatchExport:async()=>{if(failed)throw new Error('fixture');return new Blob(['fixture']);},createSidePdfZip:async()=>{if(lockDuringZip)valid=false;return new Blob(['fixture']);},URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}},document:{createElement:()=>({click(){downloads++;},remove(){}}),body:{append(){}}},setTimeout(){}};
  execute(section(main,"sideZipButton.addEventListener('click'",'function updateYearOptions()'),ctx,'');
  await handler();assert.equal(downloads,1);assert.equal(notices.filter(x=>x[0]==='success').length,1);assert.equal(notices.filter(x=>x[0]==='error').length,0);
  failed=true;notices.length=0;await handler();assert.equal(downloads,1);assert.equal(notices.filter(x=>x[0]==='success').length,0);assert.equal(notices.filter(x=>x[0]==='error').length,1);
+ failed=false;lockDuringZip=true;notices.length=0;await handler();assert.equal(downloads,1,'lock after ZIP creation must suppress download');assert.equal(notices.filter(x=>x[0]==='success').length,0);
  assert.equal(ctx.exportingSideZip,false);assert.doesNotMatch(read('public/index.html'),/id="side-zip-status"/);
 }
 // M05: actual Graph client, shared parent lookup, per-profile cache, strict path and auth checks.
@@ -157,7 +158,7 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  authorized=false;await assert.rejects(graph.read(['persons',a],'profile.enc',1000,true),/authorization revoked/);
 }
 // L01-L03: retain accessible markup, no old status selectors and the common modal shell.
-assert.match(read('public/index.html'),/href="\.\/upload\/index.html" aria-label="PDFを追加"/);
+assert.match(read('public/index.html'),/data-payroll-screen="upload" aria-label="PDFを追加"/);
 assert.doesNotMatch(read('public/styles/dashboard.css'),/\.side-zip-status|#side-zip-status/);
 assert.match(read('public/year-end-assist/index.html'),/id="yea-create-dialog" class="operation-dialog yea-create-dialog"/);
 console.log('PASS: final quality error recovery, stale list, employer retry, ZIP notification, direct Graph profile reads and shared UI contracts');

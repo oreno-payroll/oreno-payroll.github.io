@@ -1274,7 +1274,7 @@ function bind(){
    say(`${verified.length}件のPDFをZIPにまとめました。`,'success');
   },false);
  });
- $<HTMLButtonElement>('yea-back-directory').addEventListener('click',async()=>{if(busy)return;const guard=captureDetailConsent();if(!await checkDetailExit(guard)||!guard())return;resetSelection();updateDirectoryControls();say('従業員を選択してください。');});
+ $<HTMLButtonElement>('yea-back-directory').addEventListener('click',async()=>{if(busy)return;const guard=captureDetailConsent();if(!await checkDetailExit(guard)||!guard())return;resetSelection();updateDirectoryControls();appStatus.clear();});
  const createDialog=$<HTMLDialogElement>('yea-create-dialog'),createName=$<HTMLInputElement>('yea-new-name'),createStatus=$<HTMLElement>('yea-create-status');
  const resetCreateStatus=()=>{createStatus.textContent='';createStatus.removeAttribute('role');delete createStatus.dataset.state;};
  $<HTMLButtonElement>('yea-people-refresh').addEventListener('click',()=>{

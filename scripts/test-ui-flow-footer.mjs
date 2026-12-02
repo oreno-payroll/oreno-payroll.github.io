@@ -14,7 +14,7 @@ const settingsCss=source('public/styles/vault.css');
 assert.match(upload,/if \(result\.saved\) \{/);
 assert.match(upload,/saveStage\.textContent='新しく保存する明細はありません'/);
 assert.match(upload,/重複として除外したファイルを下で確認してください/);
-assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\(\{operation:'upload-saved',count:result\.saved\},operationEpoch\);[\s\S]*?navigatePage\('\.\.\/index\.html'\)/);
+assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\(\{operation:'upload-saved',count:result\.saved\},operationEpoch\);[\s\S]*?navigatePage\('\.\/index\.html'\)/);
 assert.match(upload,/catch \(error\) \{[\s\S]*?showInlineError\(saveStatus,\s*`保存に失敗しました/);
 const noOpBranch=upload.match(/\} else \{\s*updateSaveClock\(\);stopSaveClock\(true\);([\s\S]*?)\n    \}\n    \/\/ 重複がなければ従来どおり自動帰還/);
 assert.ok(noOpBranch,'duplicate-only success branch not found');

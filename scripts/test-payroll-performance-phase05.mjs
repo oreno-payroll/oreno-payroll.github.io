@@ -61,7 +61,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
  let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={scope:{active:true},noticeReason,notificationGeneration:()=>generation,
+ const ctx={scope:{active:true},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
@@ -132,7 +132,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
  assert.equal(ctx.displayedYear,2026);assert.equal(ctx.yearSelect.value,'2026');assert.equal(ctx.saved,priorRows);
  assert.equal(renders,priorRenders+1,'failed selection renders only the previous complete view');
- assert.equal(ctx.phase5State().dashboardStale,true);
+ assert.equal(ctx.phase5State().dashboardStale,false);assert.equal(button.disabled,false);assert.equal(sideZipButton.disabled,false);assert.equal(indicator.dataset.freshness,'verified');
  failSelection=false;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
  assert.equal(ctx.displayedYear,2024);assert.equal(ctx.yearSelect.value,'2024');assert.deepEqual(Array.from(ctx.registeredYears),['2023','2024','2025','2026']);
  await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'calendar',forecast:false});

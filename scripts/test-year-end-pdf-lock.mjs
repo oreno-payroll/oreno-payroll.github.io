@@ -28,12 +28,12 @@ const id=webcrypto.randomUUID(),pdf=new Blob(['%PDF-1.7\nSAMPLE'],{type:'applica
 handoff.openYearEndPdf(id,async()=>({pdf,fileName:'架空従業員.pdf'}));
 const link=links.at(-1);assert.match(link.href,/view\/index\.html#yearend=/);
 assert.equal(link.target,'_blank');assert.match(link.rel,/noopener/);
-const ticket=new URLSearchParams(new URL(link.href,'https://example.test/year-end-assist/index.html').hash.slice(1)).get('handoff');
+const ticket=new URLSearchParams(new URL(link.href,'https://example.test/index.html?screen=year-end-assist').hash.slice(1)).get('handoff');
 const got=await handoff.receiveYearEndPdf(id,ticket);
 assert.equal(got.pdf,pdf);assert.equal(got.fileName,'架空従業員.pdf');
 let proceed;
 handoff.openYearEndPdf(id,()=>new Promise(resolve=>{proceed=()=>resolve({pdf,fileName:'private.pdf'});}));
-const next=new URLSearchParams(new URL(links.at(-1).href,'https://example.test/year-end-assist/index.html').hash.slice(1)).get('handoff');
+const next=new URLSearchParams(new URL(links.at(-1).href,'https://example.test/index.html?screen=year-end-assist').hash.slice(1)).get('handoff');
 const pending=handoff.receiveYearEndPdf(id,next);
 for(let i=0;i<10&&!proceed;i++)await Promise.resolve();
 assert.equal(typeof proceed,'function');

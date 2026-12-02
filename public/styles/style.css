@@ -213,7 +213,7 @@ select.input, select.input:disabled {
   height: 60px; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 20px;
   border-bottom: 1px solid var(--color-border);
 }
-.brand { display: inline-flex; align-items: center; gap: 12px; color: var(--color-text); text-decoration: none; }
+.brand { padding:0; border:0; background:transparent; text-align:left; display: inline-flex; align-items: center; gap: 12px; color: var(--color-text); text-decoration: none; }
 .brand:hover { text-decoration: none; }
 .brand__icon {
   display: grid; place-items: center; width: 39px; height: 39px;
@@ -224,7 +224,7 @@ select.input, select.input:disabled {
 .brand__subname { margin-top: 3px; color: var(--color-muted); font-size: 10px; font-weight: 600; letter-spacing: .02em; }
 
 .site-nav { display: flex; align-items: stretch; justify-self: end; align-self: stretch; gap: 24px; min-width: 0; }
-.site-nav__link { display: inline-flex; align-items: center; position: relative; padding: 0 8px; color: var(--color-muted); font-size: 14px; font-weight: 700; white-space: nowrap; }
+.site-nav__link { border:0; background:transparent; display: inline-flex; align-items: center; position: relative; padding: 0 8px; color: var(--color-muted); font-size: 14px; font-weight: 700; white-space: nowrap; }
 .site-nav__link:hover { color: var(--color-primary); text-decoration: none; }
 .site-nav__link[aria-current="page"] { color: var(--color-primary); }
 .site-nav__link[aria-current="page"]::after { content: ''; position: absolute; inset: auto 0 0; height: 2px; background: var(--color-primary); border-radius: 2px 2px 0 0; }

@@ -29,7 +29,7 @@ PayrollGraph.prototype.checkpointStorage=async function(receipt,action){
  checkpoints.delete(receipt);return true;
 };
 function fixture(){
- const state={lock:null,serial:0,writes:0,lostCreate:false,delayedCreate:false,createStatus:201,creationParent:undefined,lostWrite:false,lostRelease:false,blockedRelease:false,events:[],content:null,contentMode:"ok",rejectStatus:0,lockReject:0,sessionReject:0,chunkReject:0,contentReadBlocked:false,lockReads:0,lockDownloads:0,annualFolderReads:0,annualPathAbsent:false};
+ const state={lock:null,serial:0,writes:0,lostCreate:false,delayedCreate:false,createStatus:201,creationParent:undefined,lostWrite:false,lostRelease:false,blockedRelease:false,events:[],content:null,contentMode:"ok",rejectStatus:0,lockReject:0,lockCreateAttempts:0,transientCollisions:0,sessionReject:0,chunkReject:0,contentReadBlocked:false,lockReads:0,lockDownloads:0,annualFolderReads:0,annualPathAbsent:false};
  const meta=()=>({name,id:state.lock.id,eTag:state.lock.etag,size:state.lock.text.length,'@microsoft.graph.downloadUrl':'https://storage.example.test/'+state.lock.id});
  const http=async(raw,init={})=>{
   const u=new URL(raw),method=init.method??'GET';
@@ -47,6 +47,8 @@ function fixture(){
   if(u.pathname.endsWith('/special/approot'))return Response.json({id:'root'});
   if(u.pathname.endsWith('/root:/'+name+':/content')&&method==='PUT'){
    assert.equal(u.searchParams.get('@microsoft.graph.conflictBehavior'),'fail');
+   state.lockCreateAttempts++;
+   if(state.transientCollisions>0){state.transientCollisions--;return new Response(null,{status:412});}
    if(state.lockReject)return new Response(null,{status:state.lockReject});
    if(state.lock)return new Response(null,{status:409});
    const created={id:'lock-'+(++state.serial),etag:'etag-'+state.serial,text:new TextDecoder().decode(init.body)};
@@ -173,6 +175,12 @@ for(const mode of ['matched','missing-size','absent','mutated','old-owner']){
 console.log('PASS R13: existing annual path proof skips parent lookup, missing size/404/mutation/owner change fall back');
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 {
+ const f=fixture(),a=f.graph();f.state.transientCollisions=2;
+ await a.withWriteLock(()=>f.write(a));assert.equal(f.state.lockCreateAttempts,3);assert.equal(f.state.writes,1);assert.equal(f.state.lock,null);
+ f.state.lockReject=409;await assert.rejects(a.withWriteLock(()=>f.write(a)),/他の端末/);assert.equal(f.state.lockCreateAttempts,6);assert.equal(f.state.writes,1);
+ console.log('PASS: two definitive lock collisions retry; persistent collision remains bounded');
+}
+{
  const f=fixture(),a=f.graph(),b=f.graph(),entered=deferred(),resume=deferred();
  await assert.rejects(f.write(a),/ロックを取得していない/);
  const pending=a.withWriteLock(async()=>{entered.resolve();await resume.promise;await f.write(a);return 42;});
@@ -186,7 +194,7 @@ const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {
 }
 {
  const f=fixture(),a=f.graph();f.state.lostCreate=true;
- await assert.rejects(a.withWriteLock(()=>f.write(a)),/ロックは解除しました/);assert.equal(f.state.writes,0);assert.equal(f.state.lock,null);
+ await assert.rejects(a.withWriteLock(()=>f.write(a)),/ロックは解除しました/);assert.equal(f.state.writes,0);assert.equal(f.state.lock,null);assert.equal(f.state.lockCreateAttempts,1,'unknown response must not resend creation');
  f.state.lostCreate=false;await a.withWriteLock(()=>f.write(a));assert.equal(f.state.writes,1);
  console.log('PASS: lost acquisition response reconciles exact own lock without writing, then allows retry');
 }

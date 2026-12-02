@@ -94,10 +94,10 @@ assert.doesNotMatch(edit,/URL\.createObjectURL\(record\.pdf\)/);
 assert.match(edit,/preparePdfHandoff\(/);
 assert.match(edit,/getOriginalForVerifiedEdit\(/);
 assert.match(edit,/updateRecordMetadata\(updated/);
-assert.match(dashboard,/const before=await loadRecordSummaries\(\)/);
-assert.match(dashboard,/const after=await loadRecordSummaries\(\)/);
+assert.doesNotMatch(dashboard,/const (?:before|after)=await loadRecordSummaries\(\)/);
+assert.match(dashboard,/const archive = await createSidePdfZip\(originals\);\s*if\(!exportCurrent\(\)\)/);
 assert.match(dashboard,/getOriginalForBatchExport\(item\.id,recordSignature\(item\)\)/);
-console.log('PASS: UI keeps safe view handoff and bulk export uses two verification snapshots instead of N full refreshes');
+console.log('PASS: UI keeps safe view handoff and period ZIP uses displayed references without full refreshes');
 
 // Compare the edit route using the same four-year authenticated fixture. The
 // synthetic graph counts are deterministic; timing is informational, not a gate.

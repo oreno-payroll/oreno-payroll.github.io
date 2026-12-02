@@ -60,7 +60,7 @@ console.log('PASS settings persistent navigation, transient diagnostic consent a
  for(const initial of ['auth','notifications','maintenance','employers','backup']){
   let employerReads=0,connectionReads=0,keyReads=0,maintenanceReads=0,open;
   const forbidden=()=>assert.fail('backup category must not read any data');
-  const ctx={scope:{signal:undefined},busy:false,settingsNavigation:undefined,employers:undefined,bulkAuthorized:undefined,
+  const ctx={scope:{signal:undefined,active:true},busy:false,settingsNavigation:undefined,employers:undefined,bulkAuthorized:undefined,
    loadRecordSummaries:forbidden,loadRecords:forbidden,cloudVault:forbidden,cloudConnectionState:forbidden,
    inspectReplacementRestoreBaseline:forbidden,yearEndRepo:{exportBackupSnapshot:forbidden},
    refreshCloudSettings:async()=>{connectionReads++;return true;},refreshBrowserKeyState:async()=>{keyReads++;},prepareIncomeMaintenance:async()=>{maintenanceReads++;},

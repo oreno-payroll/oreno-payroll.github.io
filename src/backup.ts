@@ -78,6 +78,13 @@ let detachedPage=0;
 let preview: LoadedBackup | undefined;
 let initialSnapshot: ReplacementRestoreBaseline | undefined;
 let busy = false;
+const cloudState=$<HTMLElement>('backup-cloud-status');
+const cloudDiagnostic=$<HTMLElement>('backup-cloud-diagnostic');
+const cloudLogin=$<HTMLButtonElement>('backup-cloud-login');
+const cloudReconnect=$<HTMLButtonElement>('backup-cloud-reconnect');
+const cloudLogout=$<HTMLButtonElement>('backup-cloud-logout');
+const cloudId=$<HTMLInputElement>('backup-cloud-client-id');
+const cloudSave=$<HTMLButtonElement>('backup-cloud-save');
 let directoryReading=false;
 let settingsNavigation:ReturnType<typeof mountSettingsNavigation>|undefined;
 let employers:EmployerEntry[]|undefined;
@@ -439,8 +446,7 @@ function updateButtons(): void {
   browserKeyForget.hidden=browserKeyStateValue!=='saved';
   browserKeyRegister.disabled=busy||browserKeyStateValue!=='missing';
   browserKeyForget.disabled=busy||browserKeyStateValue!=='saved';
-  const logoutControl=document.getElementById('backup-cloud-logout') as HTMLButtonElement|null;
-  if(logoutControl)logoutControl.disabled=busy||Boolean(logoutControl.hidden);
+  updateCloudAuthButtons();
   cloudCheck.disabled=busy;cloudDelete.disabled=busy||!oldCloudPlan;
   for(const item of [changeCurrent,changeNew,changeConfirm])item.disabled=busy;
   filePicker.disabled = busy;
@@ -579,7 +585,7 @@ restoreButton.addEventListener('click', async () => {
     await replaceAllRecords(data.records, snapshot,data.employers,authorized);finishOperation('success');
     if(authorized())recordNotification('restore-button','success');
     busy=false;updateButtons();
-    navigatePage('../index.html');
+    navigatePage('./index.html');
   } catch (error) {
     // 別タブで変更されていた場合も、古い復元確認を再利用できないようにする。
     resetPreview();
@@ -590,6 +596,7 @@ restoreButton.addEventListener('click', async () => {
 });
 async function refreshBrowserKeyState():Promise<void>{
  const state=await currentBrowserRememberState();
+ if(!scope.active)return;
  browserKeyStateValue=state;
  browserKeyState.textContent=state==='saved'?'このブラウザ：記憶済み':state==='missing'?'このブラウザ：未登録':'保存鍵を確認できません';
  updateButtons();
@@ -641,17 +648,18 @@ browserKeyForget.addEventListener('click',()=>{void(async()=>{
  catch(error){browserKeyFeedback.textContent=`記憶を解除できませんでした：${error instanceof Error?error.message:String(error)}`;busy=false;await refreshBrowserKeyState();updateButtons();}
 })()});
 
-const cloudState=$<HTMLElement>('backup-cloud-status');
-const cloudDiagnostic=$<HTMLElement>('backup-cloud-diagnostic');
-const cloudLogin=$<HTMLButtonElement>('backup-cloud-login');
-const cloudReconnect=$<HTMLButtonElement>('backup-cloud-reconnect');
-const cloudLogout=$<HTMLButtonElement>('backup-cloud-logout');
-const cloudId=$<HTMLInputElement>('backup-cloud-client-id');
-const cloudSave=$<HTMLButtonElement>('backup-cloud-save');
 $<HTMLElement>('backup-cloud-redirect-uri').textContent=cloudRedirectUri();
+function updateCloudAuthButtons():void{
+ // Login and sign-out require the same valid, saved Client ID.
+ cloudLogin.disabled=busy||Boolean(cloudLogout.hidden);
+ cloudReconnect.disabled=busy||Boolean(cloudReconnect.hidden);
+ cloudLogout.disabled=busy||Boolean(cloudLogout.hidden);
+ cloudSave.disabled=cloudId.disabled=busy;
+}
 async function refreshCloudSettings():Promise<boolean>{
  const originalInput=cloudId.value;
  const state=await cloudConnectionState();
+ if(!scope.active)return false;
  if(cloudId.value===originalInput)cloudId.value=state.clientId;
  cloudState.textContent=state.status==='connected'?`Microsoft認証済み · ${state.user??'Microsoftアカウント'}`:
   state.status==='reauth'?`${state.error??'Microsoftアカウントの再認証が必要です。'} · ${state.user??''}`:
@@ -660,21 +668,19 @@ async function refreshCloudSettings():Promise<boolean>{
  cloudState.dataset.error=String(state.status==='reauth'||state.status==='temporary');
  cloudDiagnostic.hidden=!state.diagnosticCode;
  cloudDiagnostic.textContent=state.diagnosticCode?`診断コード：${state.diagnosticCode}（認証情報・個人情報は含みません）`:'';
- cloudLogin.disabled=!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(state.clientId);
  cloudLogin.textContent=state.user?'別のアカウントに切り替え':'Microsoftに接続';
  cloudReconnect.hidden=state.status==='connected'||!state.clientId;
- cloudReconnect.disabled=busy||!state.clientId;
  cloudReconnect.textContent=state.status==='temporary'?'接続を再確認':'Microsoftに再接続';
  // MSAL may cache multiple identities even when none is selected.
  // Allow an explicit all-account sign-out whenever the Client ID is valid.
  const canSignOut=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(state.clientId);
  cloudLogout.hidden=!canSignOut;
- cloudLogout.disabled=busy||!canSignOut;
+ updateCloudAuthButtons();
  return state.status==='connected';
 }
 cloudSave.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
- cloudSave.disabled=true;
+ busy=true;updateButtons();
  try{
   const changed=await saveCloudClientId(cloudId.value);
   if(changed==='changed'){location.reload();return;}
@@ -690,29 +696,30 @@ cloudSave.addEventListener('click',()=>{void(async()=>{
   cloudDiagnostic.hidden=malformed;
   cloudDiagnostic.textContent=malformed?'':'診断コード：AUTH_SETTINGS';
  }
- finally{cloudSave.disabled=false;}
+ finally{busy=false;updateButtons();}
 })()});
 cloudReconnect.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
- cloudReconnect.disabled=true;
+ busy=true;updateButtons();
  try{await reconnectMicrosoftAccount();await refreshCloudSettings();}
  catch(error){const info=microsoftDiagnostic(error,typeof navigator!=='undefined'&&navigator.onLine===false);cloudState.textContent=info.message;cloudDiagnostic.hidden=false;cloudDiagnostic.textContent=`診断コード：${info.code}`;cloudState.dataset.error='true';}
- finally{cloudReconnect.disabled=false;}
+ finally{busy=false;updateButtons();}
 })()});
 cloudLogin.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
  // This action locks ALL Payroll tabs, revokes in-memory keys and can discard unsaved edits.
  // Do not even start MSAL initialization or the lock flow before the user agrees.
  if(!await approveSettings({title:'Microsoftアカウントを切り替える',details:['開いているPayrollのすべてのタブをロックし、メモリ上の復号鍵を消去します。','他のタブの未保存の編集内容は失われます。保存を確認してください。'],tone:'warning',acceptLabel:'アカウントを切り替える'},()=>!busy&&!cloudLogin.disabled))return;
- cloudLogin.disabled=true;
+ busy=true;updateButtons();
  try{await chooseMicrosoftAccount();}
- catch(error){const info=microsoftDiagnostic(error,typeof navigator!=='undefined'&&navigator.onLine===false);cloudState.textContent=info.message;cloudDiagnostic.hidden=false;cloudDiagnostic.textContent=`診断コード：${info.code}`;cloudState.dataset.error='true';cloudLogin.disabled=false;}
+ catch(error){const info=microsoftDiagnostic(error,typeof navigator!=='undefined'&&navigator.onLine===false);cloudState.textContent=info.message;cloudDiagnostic.hidden=false;cloudDiagnostic.textContent=`診断コード：${info.code}`;cloudState.dataset.error='true';}
+ finally{busy=false;updateButtons();}
 })()});
 let logoutRedirectReady=false;
 cloudLogout.addEventListener('click',()=>{void(async()=>{
  if(busy||cloudLogout.disabled)return;
  if(!await approveSettings({title:'Microsoftからサインアウト',details:['このブラウザに記憶したPayrollの鍵をすべて削除します。','開いているPayrollのタブをロックし、Microsoftのサインアウト画面に移動します。'],tone:'warning',acceptLabel:'サインアウト'},()=>!busy&&!cloudLogout.disabled))return;
- busy=true;updateButtons();cloudLogout.disabled=true;
+ busy=true;updateButtons();
  cloudState.textContent='Payrollをロックし、鍵の消去を確認しています…';
  try{await signOutMicrosoftAccount(()=>{logoutRedirectReady=true;});}
  catch(error){
@@ -728,6 +735,7 @@ let authPreparation:Promise<void>|undefined;
 function prepareAuthView():void{
  if(authPreparation)return;
  const task=Promise.all([refreshCloudSettings(),refreshBrowserKeyState()]).then(()=>{}).catch(()=>{
+  if(!scope.active)return;
   cloudState.textContent='接続状態を確認できませんでした。再読み込みしてください。';
   cloudState.dataset.error='true';
  });
@@ -1253,6 +1261,6 @@ settingsNavigation=mountSettingsNavigation($<HTMLElement>('settings-menu').close
 settingsNavigation.setBusy(busy);
 mountNotificationHistory(document,scope.signal);
 mountReleaseHistory(scope.signal);
-scope.blockWhile(()=>(busy&&!directoryReading)||Boolean(authPreparation));
+scope.blockWhile(()=>busy&&!directoryReading);
 }
 registerPage('backup',mountScreen);

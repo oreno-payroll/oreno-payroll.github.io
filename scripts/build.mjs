@@ -5,7 +5,6 @@
  * Live Serverはdist/を公開ルートにする。
  */
 import * as esbuild from "esbuild";
-import { legacyEntryHtml, legacyScreenEntries } from "./spa-entries.mjs";
 import { writeChangelog } from "./generate-changelog.mjs";
 import { watch } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -63,12 +62,10 @@ writeChangelog();
 // 古い成果物を残さず、配信用のHTML/CSS等は階層をそのまま保持してコピー。
 await fs.rm(distDir, { recursive: true, force: true });
 await fs.mkdir(distDir, { recursive: true });
-await fs.cp(publicDir, distDir, { recursive: true, force: true });
-async function syncLegacyEntries(){
-  const html=legacyEntryHtml(await fs.readFile(path.join(publicDir,'index.html'),'utf8'));
-  for(const rel of legacyScreenEntries)await fs.writeFile(path.join(distDir,rel),html,'utf8');
-}
-await syncLegacyEntries();
+const templateDirs=new Set(['upload','edit','backup','year-end-assist']);
+const isTemplate=source=>templateDirs.has(path.relative(publicDir,source).split(path.sep)[0]);
+const copyPublic=(source=publicDir,dest=distDir)=>fs.cp(source,dest,{recursive:true,force:true,filter:source=>!isTemplate(source)});
+await copyPublic();
 await fs.copyFile(
   path.join(root, "node_modules/pdfjs-dist/build/pdf.worker.min.mjs"),
   path.join(distDir, "pdf.worker.min.mjs"),
@@ -121,8 +118,7 @@ if (!watchMode) {
       // filenameが返らない場合はpublic全体を再コピーする。
       if (!filename) {
         writeChangelog();
-        await fs.cp(publicDir, distDir, { recursive: true, force: true });
-        await syncLegacyEntries();
+        await copyPublic();
         console.log("[dev] public/ を同期しました。");
         return;
       }
@@ -135,17 +131,13 @@ if (!watchMode) {
 
       try {
         const info = await fs.stat(src);
-        if (legacyScreenEntries.includes(rel)) {
-          // esbuild watches the template import. Never expose the old page as
-          // a separate app while syncing the reviewed source template.
-          await syncLegacyEntries();
-        } else if (info.isDirectory()) {
-          await fs.cp(src, dest, { recursive: true, force: true });
+        if (isTemplate(src)) return; // esbuild watches imported templates.
+        if (info.isDirectory()) {
+          await copyPublic(src,dest);
         } else {
           await fs.mkdir(path.dirname(dest), { recursive: true });
           await fs.copyFile(src, dest);
         }
-        if(rel==="index.html"||info.isDirectory())await syncLegacyEntries();
         console.log(`[dev] public/${rel} を反映しました。`);
       } catch (error) {
         if (error?.code === "ENOENT") {

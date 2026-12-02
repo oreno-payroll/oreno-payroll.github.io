@@ -32,9 +32,9 @@ for (const harmless of ['2026-11-15', 'v1.1.0', 'PAYROLL=2026', '1234567890']) {
 // Favicon is intentionally present on every page, with no external image hosting.
 for (const [relative, prefix] of [
   ['public/index.html', './'],
-  ['public/upload/index.html', '../'],
-  ['public/backup/index.html', '../'],
-  ['public/edit/index.html', '../'],
+  ['public/upload/index.html', './'],
+  ['public/backup/index.html', './'],
+  ['public/edit/index.html', './'],
   ['public/view/index.html', '../'],
 ]) {
   const html = fs.readFileSync(path.join(root, relative), 'utf8');
@@ -82,7 +82,7 @@ for(const base of ['https://example.invalid/','https://example.invalid/payroll/'
   const html=fs.readFileSync(path.join(root,'public',file),'utf8');
   const links=[...html.matchAll(/<link rel="manifest" href="([^"]+)"/g)];
   assert.equal(links.length,1,file);
-  assert.equal(new URL(links[0][1],new URL(file,base)).href,url.href,file);
+  assert.equal(new URL(links[0][1],new URL(file==='view/index.html'?file:'index.html',base)).href,url.href,file);
  }
 }
 assert.doesNotMatch(fs.readFileSync(path.join(root,'public/auth/redirect.html'),'utf8'),/rel="manifest"/);
@@ -129,7 +129,15 @@ try {
  assert.notEqual(audit().status,0,'manifest text is scanned');
  fs.writeFileSync(manifestPath,originalManifest);
 
+ // A legitimate source deletion can be audited before staging; an old
+ // sensitive index blob is still rejected until the deletion is staged.
+ const retired=path.join(temp,'scripts/retired.mjs');
+ fs.writeFileSync(retired,'// retired fixture');git('add','scripts/retired.mjs');
+ fs.unlinkSync(retired);assert.equal(audit().status,0,'unstaged source deletion audits index blob');
+ fs.writeFileSync(retired,`// ${email}`);git('add','scripts/retired.mjs');fs.unlinkSync(retired);
+ assert.notEqual(audit().status,0,'deleted sensitive index blob is still scanned');git('add','-u');
  fs.unlinkSync(path.join(temp,'public/frame-guard.js'));
+ assert.notEqual(audit().status,0,'unstaged deletion of required asset blocked');
  git('add','-u');
  assert.notEqual(audit('--staged').status,0,'missing frame guard blocked');
  fs.copyFileSync(path.join(root,'public/frame-guard.js'),path.join(temp,'public/frame-guard.js'));

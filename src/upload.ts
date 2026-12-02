@@ -1190,7 +1190,7 @@ saveButton.addEventListener("click", async () => {
     if(skipped&&result.saved&&authorized())recordNotification('upload-saved','success');
     if(!skipped) {
       if(result.saved&&operationEpoch===authEpoch())rememberNavigationNotice({operation:'upload-saved',count:result.saved},operationEpoch);
-      navigatePage('../index.html');
+      navigatePage('./index.html');
     }
   } catch (error) {
     leavingAfterSave = false;

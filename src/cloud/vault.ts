@@ -216,7 +216,7 @@ export class PayrollVault {
  private shards=new Map<string,AnnualDocument>();
  // Display-only coverage: never install partial documents in the authoritative
  // inventory used by records(), writes, backup, migration and Finance export.
- private displayYears?:{key:CryptoKey;salt:string;epoch:string;scope:string;index:Index;docs:Map<string,AnnualDocument>};
+ private displayYears?:{key:CryptoKey;salt:string;epoch:string;scope:string;index:Index;docs:Map<string,AnnualDocument>;versions:Map<string,VerifiedFileVersion>};
  private displayRequest=0;
  // Read-only year-end directory, owned by this unlocked SPA vault only.
  private peopleDisplay?:{key:CryptoKey;salt:string;scope:string;epoch:string;path:string[];data:unknown};
@@ -453,7 +453,7 @@ export class PayrollVault {
   const current=this.snapshotScope===scope&&this.key===key&&this.salt===salt&&epoch===mutationEpoch()&&docs===this.shards&&versions===this.shardVersions&&same(this.index,latest.index)&&!latest.index.rotation;
   if(current&&scope){
    this.displayRequest++;
-   this.displayYears={key,salt,scope,epoch,index:copy(latest.index),docs:copy(docs)};
+   this.displayYears={key,salt,scope,epoch,index:copy(latest.index),docs:copy(docs),versions:copy(versions)};
    clearNavigationSnapshot();
   }
   if(current)onConfirmed?.(records,epoch);
@@ -618,11 +618,15 @@ export class PayrollVault {
     const used=new Set<string>(),recordIds=new Set<number>();
     const observedRecords:CloudRecord[]=[];
     const docs=new Map<string,AnnualDocument>(),versions=new Map<string,VerifiedFileVersion>();
+    const display=reuseVerifiedYears?this.currentDisplayYears():undefined;
     for(const year of index.years){
-      const entry=listed.get(`${year}.enc`),prior=this.shardVersions.get(year),cached=this.shards.get(year);
-      // Reuse authenticated annual bytes only against this fresh strict listing.
-      const reuse=reuseVerifiedYears&&this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===index.generation&&entry&&prior&&cached&&entry.id===prior.id&&entry.etag===prior.etag&&entry.size===prior.size;
-      const {doc,file}=reuse?{doc:cached,file:entry}:await this.readYear(year,index);
+      const entry=listed.get(`${year}.enc`);
+      const matches=(prior:VerifiedFileVersion|undefined)=>Boolean(entry&&prior&&entry.id===prior.id&&entry.etag===prior.etag&&entry.size===prior.size);
+      // Either authenticated memory source is eligible only against the fresh strict listing.
+      const cached=reuseVerifiedYears&&this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===index.generation&&matches(this.shardVersions.get(year))?this.shards.get(year):undefined;
+      const displayed=display&&display.index.generation===index.generation&&matches(display.versions.get(year))?display.docs.get(year):undefined;
+      const reusable=cached??displayed;
+      const {doc,file}=reusable&&entry?{doc:copy(reusable),file:entry}:await this.readYear(year,index);
       if(!file)throw new Error(`${year}年度の明細がありません。原本整理を中断しました。`);
       if(reuseVerifiedYears&&(!entry||entry.id!==file.id||entry.etag!==file.etag||entry.size!==file.size))throw new Error('年度明細が原本一覧の検査中に変更されました。');
       yearEtags.push({year,etag:file.etag});
@@ -969,7 +973,7 @@ export class PayrollVault {
   const index=prior?.index??(initial??await this.readIndex()).index;
   assertCurrent();this.ensureRotationAllowed(index);
   if(index.generation!==this.index.generation)throw new Error('保管庫の保存世代が変更されました。再読み込みしてください。');
-  const docs=new Map(prior?.docs);
+  const docs=new Map(prior?.docs),versions=new Map(prior?.versions);
   const selected=allYears?index.years:requested.filter(year=>index.years.includes(year));
   const wanted=[...new Set(selected)].filter(year=>!docs.has(year));
   if(wanted.length&&(prior||initial))onReadStart?.();
@@ -981,14 +985,16 @@ export class PayrollVault {
      const {doc,file}=await this.readYear(year,index,undefined,true);
      assertCurrent();
      if(!file)throw new Error(`${year}年の明細ファイルがありません。`);
-     docs.set(year,doc);loaded++;if(!failed)onProgress?.(loaded,wanted.length,year);
+     docs.set(year,doc);
+     if(file.id&&file.etag&&Number.isSafeInteger(file.size)&&file.size!>0)versions.set(year,{id:file.id,etag:file.etag,size:file.size});
+     loaded++;if(!failed)onProgress?.(loaded,wanted.length,year);
     }
    }catch(error){if(!failed){failed=true;firstError=error;}}
   };
   await Promise.all(Array.from({length:Math.min(4,wanted.length)},()=>worker()));
   assertCurrent();
   if(failed)throw firstError;
-  this.displayYears={key,salt,scope,epoch,index,docs};
+  this.displayYears={key,salt,scope,epoch,index,docs,versions};
   return {records:this.recordsFromDocuments(docs),years:[...index.years],directory:validateEmployerDirectory(index.employers??[])};
  }
  /**
@@ -1042,12 +1048,16 @@ export class PayrollVault {
   });
   const docs=new Map<string,AnnualDocument>();
   const versions=new Map<string,{id:string;etag:string;size?:number}>();
-  const mayReuse=options?.reuseVerifiedYears===true && this.shardKey===this.key &&
-    this.shardSalt===this.salt && this.shardGeneration===index.generation &&
-    typeof this.graph.metadata==='function';
-  // Capture the prior verified snapshot before workers await remote metadata.
-  const priorDocs=mayReuse?new Map(this.shards):new Map<string,AnnualDocument>();
-  const priorVersions=mayReuse?new Map(this.shardVersions):new Map<string,{id:string;etag:string;size?:number}>();
+  const canCheckVersions=options?.reuseVerifiedYears===true&&typeof this.graph.metadata==='function';
+  const reuseShards=canCheckVersions&&this.shardKey===this.key&&this.shardSalt===this.salt&&this.shardGeneration===index.generation;
+  // Display coverage is only a candidate for fresh version validation, never a complete write inventory.
+  const display=canCheckVersions&&options?.recordId===undefined?this.currentDisplayYears():undefined;
+  const priorDocs=reuseShards?new Map(this.shards):new Map<string,AnnualDocument>();
+  const priorVersions=reuseShards?new Map(this.shardVersions):new Map<string,VerifiedFileVersion>();
+  if(display&&display.index.generation===index.generation)for(const [year,version] of display.versions){
+   if(!priorVersions.has(year)&&display.docs.has(year)&&version.id&&version.etag&&Number.isSafeInteger(version.size)&&version.size!>0){priorDocs.set(year,display.docs.get(year)!);priorVersions.set(year,version);}
+  }
+  const mayReuse=Boolean(reuseShards||priorVersions.size);
   // Explicit metadata lookups and write/export checks retain EVERY indexed
   // year at each required consistency boundary. A fresh paginated Graph folder inventory
   // replaces N individual metadata GETs; changed years are decrypted again.
@@ -1175,7 +1185,7 @@ export class PayrollVault {
   const editSnapshot=options?.onEmployerDirectory?{records:this.records(options.recordId),key:readKey,salt:readSalt}:undefined;
   if(scope&&displayRequest===this.displayRequest&&readEpoch===mutationEpoch()&&options?.rememberNavigation!==false&&!index.rotation){
    this.displayRequest++;
-   this.displayYears={key:readKey,salt:readSalt,scope,epoch:readEpoch,index:copy(index),docs:copy(docs)};
+   this.displayYears={key:readKey,salt:readSalt,scope,epoch:readEpoch,index:copy(index),docs:copy(docs),versions:copy(versions)};
   }
   if(editSnapshot){
    if(this.unlocked()!==editSnapshot.key||this.salt!==editSnapshot.salt||(this.snapshotScope&&readEpoch!==mutationEpoch()))

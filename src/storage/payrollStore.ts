@@ -97,7 +97,7 @@ export interface DashboardLoadOptions {
 export async function loadRecordSummaries(options?:DashboardLoadOptions):Promise<SavedPayrollSummary[]> {
  if(!options){const vault=await cloudVault();return vault.refresh(freshReadOnlyOptions);}
  const start=performance.now();
- const vault=await cloudVault();
+ const vault=await cloudVault(()=>options.onProgress?.('OneDriveへの接続を確認しています…'));
  const perf=beginPerfOperation('payroll-dashboard-load');let completed=false;
  try{
   const display=await perf.measure('dashboard-years',()=>vault.loadDisplayYears(options.priorityYears??[],options.allYears??options.priorityYears===undefined,options.forceFresh,(loaded,total)=>{
@@ -170,15 +170,13 @@ export async function getRecord(id:number):Promise<SavedPayrollRecord|undefined>
   return {...rest,pdf:result.pdf};
  }finally{perf.finish(completed);}
 }
-/** Only for a batch export bracketed by fresh full-inventory checks in the caller.
- * Single-PDF viewing and downloads use the separate read-only path above.
- */
+/** Batch export uses only authenticated references from the current displayed coverage. */
 export async function getOriginalForBatchExport(id:number,expectedSignature:string):Promise<Blob> {
  const vault=await cloudVault();
- const rec=vault.records().find(r=>r.id===id);
+ const rec=vault.previewRecordNavigation(id)?.record;
  if(!rec||recordSignature(rec)!==expectedSignature)
   throw new Error('表示中の明細が更新されました。ホームを最新の状態にして開き直してください。');
- return vault.original(rec);
+ return vault.readDisplayOriginal(rec);
 }
 /** バックアップ用。一度取得した年度JSONを使い、PDF原本だけ最大2件並行取得する。
  * すべてのPDFが揃った後にもう一度明細の署名を確認し、途中更新を拒否する。 */

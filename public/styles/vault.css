@@ -191,8 +191,7 @@
   .settings-page .settings-details-column { padding: 20px; }
 }
 @media (max-width: 480px) {
-  .settings-page .settings-details-column .settings-action-row > .btn,
-  .settings-page .settings-details-column .settings-action-row > a.btn { width: 100%; }
+  .settings-page .settings-details-column .settings-action-row > .btn { width: 100%; }
 }
 
 .ye-restore-diagnosis { white-space: pre-line; overflow-wrap: anywhere; }
@@ -217,7 +216,7 @@
 .settings-page .settings-remember-browser__actions{display:flex;gap:9px;flex-wrap:wrap;justify-content:flex-start}
 
 /* Shared orphan PDF archive: bounded list, readable on small screens. */
-.settings-page .settings-detached-originals .settings-action-row a.btn{display:flex;align-items:center;justify-content:center;min-height:40px;text-decoration:none;text-align:center;font-size:12px}
+.settings-page .settings-detached-originals .settings-action-row button[data-payroll-screen]{display:flex;align-items:center;justify-content:center;min-height:40px;text-decoration:none;text-align:center;font-size:12px}
 .settings-page .detached-original-list{list-style:none;padding:0;margin:0;display:grid;gap:8px;max-height:360px;overflow-y:auto}
 .settings-page .detached-original-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px;border:1px solid var(--color-border);border-radius:var(--radius-sm);font-size:12px;overflow-wrap:anywhere}
 .settings-page .detached-original-actions{display:flex;flex-wrap:wrap;gap:6px}

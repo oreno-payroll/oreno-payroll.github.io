@@ -5,6 +5,9 @@ const uploadBundle = new URL('../dist/upload.js', import.meta.url);
 const uploadStartupFailures = new WeakMap();
 // Isolated business-handler fixtures supply the original native-browser navigation
 // boundary; the actual built SPA is exercised independently below.
+const screenScopeFixture=()=>{const s=readFileSync(new URL('../src/ui/spa.ts',import.meta.url),'utf8');return s.slice(s.indexOf('export class ScreenScope'),s.indexOf('type Mount=')).replace('export ','');};
+// Handler-only home fixtures omit the production router, so consume its static startup notice.
+const homeFixtureScript=source=>`document.getElementById('payroll-startup-status')?.remove();\n${source}`;
 const standaloneScreenFixture=source=>source.replaceAll('navigatePage(','window.location.assign(').replaceAll('scope.on(window,','window.addEventListener(').replaceAll('scope.on(document,','document.addEventListener(');
 // A handler fixture intentionally replaces the application's entry bundle.
 // Serve its reviewed screen template rather than invoking the production SPA
@@ -406,8 +409,18 @@ test('SPA upload/settings navigation and browser history retain one document',as
  }
  await expectStableShell();
  expect(uploadStartupFailures.get(page)).toEqual([]);
- // An actual reload enters through index.html and restores upload, not the dashboard.
- await page.reload();await readyUploadInput(page);
+ // An actual reload enters through index.html. Even before main.js executes,
+ // the canonical HTML must show progress rather than a silent empty screen.
+ let releaseMain,mainRequested=false;
+ const heldMain=new Promise(resolve=>{releaseMain=resolve;});
+ await page.route('**/main.js',async route=>{mainRequested=true;await heldMain;await route.fulfill({contentType:'application/javascript',body:readFileSync(new URL('../dist/main.js',import.meta.url))});},{times:1});
+ try{
+  await page.reload({waitUntil:'commit'});
+  await expect.poll(()=>mainRequested).toBe(true);
+  await expect(page.locator('#payroll-startup-status[data-state=loading]')).toBeVisible();
+ }finally{releaseMain();}
+ await readyUploadInput(page);
+ await expect(page.locator('#payroll-startup-status')).toHaveCount(0);
  await expect(page).toHaveURL('http://127.0.0.1:4177/index.html');
  expect(await page.evaluate(()=>history.state.payrollRoute)).toBe('/index.html?screen=upload');
  // The real common header must retain the selected home period on a direct
@@ -419,6 +432,76 @@ test('SPA upload/settings navigation and browser history retain one document',as
  await expect.poll(()=>page.evaluate(()=>history.state?.payrollRoute)).toBe('/index.html#mode=calendar&year=2024&bonus=0&forecast=1&kind=salary');
  await expect(page).toHaveURL('http://127.0.0.1:4177/index.html');
  expect(await page.evaluate(()=>window.__homeReturnShell.body===document.body&&window.__homeReturnShell.header===document.querySelector('.site-header'))).toBe(true);
+});
+
+// A failed ESM import must not poison navigation until the user manually
+// reloads. Retrying the failed destination creates a fresh module graph.
+test('SPA failed module keeps the editor usable and explicit retry recovers',async({page})=>{
+ await page.goto('/index.html?screen=edit#id=0');
+ await expect(page.locator('#edit-error')).toContainText('明細IDが不正です');
+ await page.evaluate(()=>{window.__routeFailureDocument=document.body;});
+ await page.route('**/backup.js',route=>route.abort('failed'),{times:1});
+ await page.locator('.site-nav button[data-payroll-screen="backup"]').click();
+ await expect(page.locator('.app-status:not([hidden])')).toContainText('もう一度画面を選択');
+ await expect(page.locator('#edit-error')).toBeVisible();
+ expect(await page.evaluate(()=>document.body===window.__routeFailureDocument)).toBe(true);
+ expect(await page.evaluate(()=>history.state.payrollRoute)).toContain('screen=edit');
+ // Retry is intentional: a cached failed import cannot be reliably retried
+ // inside the same document, and must not trigger an automatic reload loop.
+ await page.locator('.site-nav button[data-payroll-screen="backup"]').click();
+ await expect(page.locator('#settings-menu')).toBeVisible();
+ expect(await page.evaluate(()=>window.__routeFailureDocument)).toBeUndefined();
+ expect(await page.evaluate(()=>history.state.payrollRoute)).toBe('/index.html?screen=backup');
+ await page.reload();await expect(page.locator('#settings-menu')).toBeVisible();
+ // A failed canonical entry must not leave its static loading toast spinning.
+ await page.route('**/main.js',route=>route.abort('failed'),{times:1});
+ await page.reload();
+ await expect(page.locator('#payroll-startup-status[data-state=error]')).toContainText('再読み込みしてください');
+ await page.reload();await expect(page.locator('#settings-menu')).toBeVisible();
+ await expect(page.locator('#payroll-startup-status')).toHaveCount(0);
+});
+
+test('SPA reload timeout restores home and ignores the late module',async({page})=>{
+ // Start with a real upload screen so reload uses the canonical history state.
+ await page.goto('/index.html?screen=upload');await readyUploadInput(page);
+ let release,requested=false,served=false;
+ const held=new Promise(resolve=>{release=resolve;});
+ await page.route('**/upload.js',async route=>{
+  requested=true;await held;
+  await route.fulfill({status:200,contentType:'application/javascript',body:readFileSync(uploadBundle)});served=true;
+ },{times:1});
+ try{
+  await page.reload({waitUntil:'commit'});
+  await expect.poll(()=>requested).toBe(true);
+  await expect(page.locator('.app-status:not([hidden])')).toContainText('画面を読み込んでいます');
+  await expect(page.getByRole('heading',{name:'収入ダッシュボード',exact:true})).toBeVisible({timeout:18_000});
+  await expect(page.locator('#payroll-cloud-gate')).toBeVisible();
+  expect(await page.evaluate(()=>new URL(history.state.payrollRoute,location.href).searchParams.has('screen'))).toBe(false);
+ }finally{release();}
+ await expect.poll(()=>served).toBe(true);
+ // Wait for the actual late module evaluation, not just the HTTP response.
+ await page.evaluate(async()=>{await import('/upload.js');});
+ await expect(page.getByRole('heading',{name:'収入ダッシュボード',exact:true})).toBeVisible();
+ await expect(page.locator('#file-input')).toHaveCount(0);
+ await expect(page.locator('.app-status[data-state=loading]').filter({hasText:'画面を読み込んでいます'})).toHaveCount(0);
+});
+
+test('SPA superseded restore failure cannot leave an unmounted home',async({page})=>{
+ let release,requested=false;
+ const held=new Promise(resolve=>{release=resolve;});
+ await page.route('**/upload.js',async route=>{requested=true;await held;await route.abort('failed');},{times:1});
+ await page.route('**/backup.js',route=>route.abort('failed'),{times:1});
+ try{
+  await page.goto('/index.html?screen=upload',{waitUntil:'commit'});
+  await expect.poll(()=>requested).toBe(true);
+  await page.locator('.site-nav button[data-payroll-screen="backup"]').click();
+  // The newer (non-initial) transition failed while the root HTML was hidden.
+  // A real dashboard mount, including its auth gate, must happen in-place.
+  await expect(page.getByRole('heading',{name:'収入ダッシュボード',exact:true})).toBeVisible();
+  await expect(page.locator('#payroll-cloud-gate')).toBeVisible();
+  expect(await page.evaluate(()=>new URL(history.state.payrollRoute,location.href).searchParams.has('screen'))).toBe(false);
+ }finally{release();}
+ await expect(page.locator('#settings-menu')).toHaveCount(0);
 });
 
 // Browser-side PDF upload/parse is exercised without a real payroll account.
@@ -1087,6 +1170,22 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    await expect(page.locator('input[name="statement-kind"][value="salary"]')).toBeChecked();
    await page.keyboard.press('ArrowRight');
    await expect(page.locator('input[name="statement-kind"][value="bonus"]')).toBeChecked();
+   const statementGridLayout=()=>{
+    const form=document.querySelector('#review-form'),grids=[...form.querySelectorAll('.form-grid')];
+    const conditional=[...form.querySelectorAll('[data-salary-only],[data-bonus-only]')],hidden=conditional.map(e=>e.hidden);
+    try{return ['salary','bonus'].map(kind=>{
+     for(const e of conditional)e.hidden=e.hasAttribute('data-salary-only')?kind==='bonus':kind!=='bonus';
+     return grids.map(grid=>{
+      const r=grid.getBoundingClientRect(),rows=[];
+      const positions=[...grid.children].filter(e=>!e.hidden).map(e=>{
+       const b=e.getBoundingClientRect(),control=e.querySelector('input,select');let row=rows.findIndex(y=>Math.abs(y-b.top)<=1);if(row<0){row=rows.length;rows.push(b.top);}
+       if(b.width<=0||b.left<r.left-1||b.right>r.right+1)throw new Error('Statement field outside its grid');
+       return [control.name||control.id,row,b.left>r.left+1?1:0];
+      });
+      return {columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length,overflow:grid.scrollWidth>grid.clientWidth+1,positions};
+     });
+    });}finally{conditional.forEach((e,i)=>e.hidden=hidden[i]);}
+   };
    await fixture('upload/index.html');
    const upload=await page.evaluate(theme=>{
     document.documentElement.dataset.theme=theme;
@@ -1108,11 +1207,13 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
    });
    const uploadActions=await page.evaluate(()=>{
     const r=s=>document.querySelector(s).getBoundingClientRect(),a=r('.selected-file__actions'),f=r('.selected-file'),o=r('#open-pdf'),d=r('#diagnostic-button'),e=r('#employer-id'),u=r('#employer-load'),er=r('.employer-identity__row');
-    return {square:Math.abs(d.width-d.height)<1&&Math.abs(o.width-o.height)<1,sameHeight:Math.abs(o.height-d.height)<1,inside:d.right<=a.right+1&&a.right<=f.right+1&&o.right<=d.left+1&&Math.abs(o.top-d.top)<1&&Math.abs((f.top+f.bottom-o.top-o.bottom)/2)<1,refreshInside:u.right<=er.right+1&&e.right<=u.left+1,refreshAligned:Math.abs(e.height-u.height)<1};
+    return {square:Math.abs(d.width-d.height)<1&&Math.abs(o.width-o.height)<1,sameHeight:Math.abs(o.height-d.height)<1,inside:d.right<=a.right+1&&a.right<=f.right+1&&o.right<=d.left+1&&Math.abs(o.top-d.top)<1&&Math.abs((f.top+f.bottom-o.top-o.bottom)/2)<1,refreshInside:u.right<=er.right+1&&(innerWidth<=390?u.top>=e.bottom-1&&Math.abs(e.width-u.width)<=1:e.right<=u.left+1),refreshAligned:Math.abs(e.height-u.height)<1};
    });
    expect(uploadActions.square).toBe(true);expect(uploadActions.sameHeight).toBe(true);expect(uploadActions.inside).toBe(true);
-   expect(uploadActions.refreshInside).toBe(true);if(width<=430)expect(uploadActions.refreshAligned).toBe(true);
+   expect(uploadActions.refreshInside).toBe(true);if(width>390&&width<=430)expect(uploadActions.refreshAligned).toBe(true);
 
+   const uploadFormLayout=await page.evaluate(statementGridLayout);
+   for(const grids of uploadFormLayout)for(const grid of grids){expect(grid.columns).toBe(2);expect(grid.overflow).toBe(false);}
    await fixture('edit/index.html');
    const edit=await page.evaluate(theme=>{
     document.documentElement.dataset.theme=theme;
@@ -1124,6 +1225,7 @@ test('shared disclosure, statement columns and settings spacing stay aligned', a
      originalStyle:appearance('#original-pdf'),downloadStyle:appearance('#download-pdf'),removeStyle:appearance('#edit-delete'),
      icon:[icon.width,icon.height],overflow:document.documentElement.scrollWidth-innerWidth};
    },theme);
+   expect(await page.evaluate(statementGridLayout),`${width}px ${theme} salary/bonus form layout`).toEqual(uploadFormLayout);
    const editHeading=await page.locator('.upload-heading h1').evaluate(e=>{const c=getComputedStyle(e),r=e.getBoundingClientRect();return [c.fontSize,c.fontWeight,c.lineHeight,r.left,r.top];});
    const editFile=await page.locator('.selected-file').evaluate(e=>{const c=getComputedStyle(e),n=getComputedStyle(e.querySelector('strong'));return [c.backgroundColor,c.borderColor,c.borderRadius,n.fontSize,n.fontWeight];});
    expect(editHeading).toEqual(uploadHeading);expect(editFile).toEqual(uploadFile);
@@ -1984,35 +2086,40 @@ for(const mode of ['own','external'])test(`year-end recovery preserves dirty for
 function uploadRetryFixtureScript(stripTypeScriptTypes){
  const source=readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
  const section=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start+1);if(start<0||end<=start)throw Error('upload fixture boundary changed: '+a);return standaloneScreenFixture(source.slice(start,end));};
+ const validation=readFileSync(new URL('../src/storage/payrollValidation.ts',import.meta.url),'utf8').replace(/^export /gm,'');
+ const workflow=readFileSync(new URL('../src/pdf/uploadWorkflow.ts',import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'');
  const shared=['notificationHistory','appStatus','feedback'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
- return stripTypeScriptTypes(shared+`
+ return stripTypeScriptTypes(shared+'\n'+validation+'\n'+workflow+'\n'+screenScopeFixture()+`
  (()=>{
  const $=id=>document.getElementById(id);
  const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts');
  const reviewForm=$('review-form'),reviewConfirmation=$('upload-review-confirmation'),reviewConfirm=$('upload-review-confirm'),validationMessage=$('validation-message'),employerInput=$('employer-id'),employerLoad=$('employer-load'),clearButton=$('clear-files'),fileList=$('file-list'),fileInput=$('file-input'),mobileFilePicker=$('mobile-file-picker'),dropZone=$('drop-zone');
  const appStatus=createAppStatus($('toast'),'upload');activateNotificationHistory(()=>true);
- let employerLoading=false,employerDirectory=[],employerLoadFailed=false,employerRefreshRequested=false,zeroConsentFingerprint=null;const scope={active:true};
+ let employerLoading=false,employerDirectory=[],employerLoadFailed=false,employerRefreshRequested=false,zeroConsentFingerprint=null;const scope=new ScreenScope();let diagnosticCopyPending=false;
  const MAX_FILES=30,MAX_FILE_BYTES=25*1024*1024;
  const makeForm=()=>({job:'main',kind:'salary',paymentDate:'2026-12-25',workDays:1});
- const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),candidates=()=>entries;
+ const selectedEntry=()=>entries.find(e=>e.id===selectedId);
  const unresolvedPdfWarnings=()=>[],unresolvedPdfFields=()=>[];
  const formError=()=>null,validEmployerId=()=>true,hasReviewIssue=()=>false,isReviewed=()=>true,validatePayrollForm=()=>({errors:[],warnings:[]}),personalReviewRows=()=>[],renderReviewConfirmation=()=>{},emptyOptionalAmounts=()=>[],zeroIntroducedWarnings=()=>[];
  const zeroCandidatesFingerprint=(items,ignoreEmployer=false)=>JSON.stringify(items.map(e=>[e.id,e.form,ignoreEmployer?null:e.employerId??null]));
- let employerRefreshes=0,initialDirectoryReads=0,lockedDirectory=[],employerManageOpened=false;
+ let employerRefreshes=0,initialDirectoryReads=0,baselineReads=0,lockedDirectory=[],employerManageOpened=false,savedRecords=[],baselineFailure=false,epoch="synthetic-epoch";
  const employerStatus=$('employer-status'),setReviewed=()=>{};
- const fakeVault={readEmployerDirectory:async initial=>{if(initial)initialDirectoryReads++;else employerRefreshes++;return lockedDirectory;}};
+ let capturedDisplay;
+ const fakeVault={isUnlocked:()=>true,captureUploadDisplay:()=>capturedDisplay,loadDisplayYears:async(_years,_all,force)=>{baselineReads++;if(force)employerRefreshes++;if(baselineFailure)throw Error("fixture read failure");const at=epoch;capturedDisplay={records:savedRecords,complete:true,current:()=>epoch===at};return {directory:lockedDirectory,records:savedRecords};},readEmployerDirectory:async initial=>{if(initial)initialDirectoryReads++;else employerRefreshes++;return lockedDirectory;}};
  const cloudVault=async()=>fakeVault,tryResumeCloudVault=async()=>fakeVault;
- const sharedNavigationEpoch=()=> 'synthetic-epoch',employerObservedEpoch=sharedNavigationEpoch();
+ const sharedNavigationEpoch=()=>epoch,mutationEpoch=()=>epoch;let employerObservedEpoch=sharedNavigationEpoch();
  const currentEmployer=(directory,role)=>directory.find(e=>e.role===role&&e.current)?.id;
  const captureOperationAuthorization=()=>()=>true,authEpoch=()=>1,beginPerfOperation=()=>({mark(){},finish(){}});
  const verifyPdfBytes=()=>{},prepareOptionalZeros=form=>({form}),ceilWorkDays=n=>n,storedPdfName=(...args)=>args[3],createPayrollSemantics=()=>({}),uploadRecoveryAttempt=e=>e,recordSignature=()=>'',describeUploadDuplicates=skipped=>skipped;
- const render=()=>{$('file-list-empty').hidden=entries.length>0;fileList.hidden=!entries.length;$('review-empty').hidden=entries.length>0;$('review-content').hidden=!entries.length;fileList.replaceChildren(...entries.map(e=>{const li=document.createElement('li');li.className='file-list__item';li.textContent=e.file.name;return li;}));updateSaveState();};
- const drainQueue=async()=>{for(const e of entries)if(e.status==='queued'){e.status='ready';e.hash='a'.repeat(64);e.pages=1;e.employerChosen=true;}render();};
- let operation=null,writes=0;
- const saveRecordsSkippingDuplicates=(records,progress,state,authorized,recover,checkEmployers)=>{checkEmployers(lockedDirectory);writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成保存障害'));},failAfterSave(){state.attempted=true;state.payrollSaved=true;state.lock='released';reject(Error('合成終了処理障害'));},succeed(){resolve({saved:1,skipped:[{fileName:'synthetic-two.pdf',reason:'同一PDF'}]});}};});};
- `+section('const saveStatus =','function makeForm()')+section('function defaultEmployer(','const readResult =')+section("employerLoad.addEventListener('click'",'function refreshEmployerOnReturn()')+section('function resetRetryFeedback()','function removeFile(')+section('function addFiles(','function toHex(')+section('fileInput.addEventListener("change"','let dragDepth')+section('function updateFilePickerState()','uploadRecoveryRecheck.addEventListener(')+section('function yieldSavePaint()','// The visible mode determines')+`
+ const render=()=>{$('file-list-empty').hidden=entries.length>0;fileList.hidden=!entries.length;$('review-empty').hidden=entries.length>0;$('review-content').hidden=!entries.length;fileList.replaceChildren(...entries.map(e=>{const li=document.createElement('li');li.className='file-list__item';li.textContent=e.file.name;const status=document.createElement('span');status.className='file-status';status.textContent=statusLabel(e,false,duplicateReasons().get(e.id)).label;li.append(status);return li;}));updateSaveState();};
+ const drainQueue=async()=>{for(const e of entries)if(e.status==='queued'){e.status='ready';e.hash=e.file.name.includes('stored-copy')?'a'.repeat(64):String(e.id).padStart(64,'0');e.form.targetMonth='2026-'+String(e.id).padStart(2,'0');e.pages=1;e.employerChosen=true;}render();};
+ const renderFileList=()=>render();
+ let operation=null,writes=0,lastSavedFiles=[];
+ const saveRecordsSkippingDuplicates=(records,progress,state,authorized,recover,checkEmployers)=>{checkEmployers(lockedDirectory);lastSavedFiles=records.map(r=>r.originalFileName);writes++;return new Promise((resolve,reject)=>{operation={progress,fail(){reject(Error('合成保存障害'));},failAfterSave(){state.attempted=true;state.payrollSaved=true;state.lock='released';reject(Error('合成終了処理障害'));},succeed(){resolve({saved:1,skipped:[{fileName:'synthetic-two.pdf',reason:'同一PDF'}]});}};});};
+ `+section('const saveStatus =','function makeForm()')+section('let duplicateBaseline:','const readResult =')+section('function duplicated()','/** 削除されたファイル')+section('function statusLabel(','function renderReadProgress()')+section("employerLoad.addEventListener('click'",'function refreshEmployerOnReturn()')+section('function resetRetryFeedback()','function removeFile(')+section('function addFiles(','function toHex(')+section('fileInput.addEventListener("change"','let dragDepth')+section('function updateFilePickerState()','uploadRecoveryRecheck.addEventListener(')+section('function yieldSavePaint()','// The visible mode determines')+`
+ scope.blockWhile(()=>!leavingAfterSave&&(saving||reading||diagnosticCopyPending));
  uploadInitialized=true;render();void refreshEmployerChoices(false);
- window.uploadFixture={get ready(){return !!operation;},get writes(){return writes;},get count(){return entries.length;},get employerRefreshes(){return employerRefreshes;},get initialDirectoryReads(){return initialDirectoryReads;},get selectedEmployer(){return entries[0]?.employerId;},firstEmployer(){employerDirectory=undefined;entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},staleEmployer(){entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},batchEmployers(stale){const a='emp_'+'a'.repeat(32),b='emp_'+'b'.repeat(32);employerDirectory=[{id:a,role:'main',current:true},{id:b,role:'side',current:true}];entries[0].employerId=a;entries[0].employerChosen=false;entries[1].form.job='side';entries[1].employerId=b;entries[1].employerChosen=false;lockedDirectory=stale?employerDirectory.slice(0,1):employerDirectory;render();},progress:(phase,title,percent)=>operation.progress({phase,title,percent,count:''}),fail(){const op=operation;operation=null;op.fail();},failAfterSave(){const op=operation;operation=null;op.failAfterSave();},succeed(){const op=operation;operation=null;op.succeed();}};
+ window.uploadFixture={get ready(){return !!operation;},get writes(){return writes;},get lastSavedFiles(){return lastSavedFiles;},get count(){return entries.length;},get baselineReads(){return baselineReads;},get employerRefreshes(){return employerRefreshes;},get initialDirectoryReads(){return initialDirectoryReads;},get selectedEmployer(){return entries[0]?.employerId;},setSaved(records){savedRecords=records;epoch+='x';},setBaselineFailure(v){baselineFailure=v;},editMonth(id,month){entries.find(e=>e.id===id).form.targetMonth=month;render();},firstEmployer(){employerDirectory=undefined;entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},staleEmployer(){entries[0].employerChosen=false;lockedDirectory=[{id:'emp_'+'a'.repeat(32),role:'main',current:true}];},batchEmployers(stale){const a='emp_'+'a'.repeat(32),b='emp_'+'b'.repeat(32);employerDirectory=[{id:a,role:'main',current:true},{id:b,role:'side',current:true}];entries[0].employerId=a;entries[0].employerChosen=false;entries[1].form.job='side';entries[1].employerId=b;entries[1].employerChosen=false;lockedDirectory=stale?employerDirectory.slice(0,1):employerDirectory;render();},progress:(phase,title,percent)=>operation.progress({phase,title,percent,count:''}),fail(){const op=operation;operation=null;op.fail();},failAfterSave(){const op=operation;operation=null;op.failAfterSave();},succeed(){const op=operation;operation=null;op.succeed();}};
  })();
  `,{mode:'strip'});
 }
@@ -2025,15 +2132,36 @@ test('actual upload selection and save events clear retry error and preserve ord
  const file=page.locator('#file-input'),save=page.locator('#save-all'),feedback=page.locator('#save-feedback'),status=page.locator('#save-status'),track=page.locator('#save-progress-track');
  await file.setInputFiles({name:'synthetic-one.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic')});await expect(save).toBeEnabled();
  const waitOperation=()=>expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);
- await save.click();await waitOperation();await expect(save).toBeDisabled();await expect(feedback).toBeVisible();await expect(status).toBeHidden();
+ await save.click();await waitOperation();await expect(save).toBeDisabled();await expect(page.locator('.site-nav button[data-payroll-screen="main"]')).toBeDisabled();await expect(page.locator('.upload-heading button[data-payroll-screen="main"]')).toBeDisabled();await expect(feedback).toBeVisible();await expect(status).toBeHidden();
  expect(await page.evaluate(()=>[window.uploadFixture.initialDirectoryReads,window.uploadFixture.employerRefreshes])).toEqual([1,0]);
  await page.evaluate(()=>window.uploadFixture.progress(2,'年度保存',60));await expect(track).toHaveAttribute('aria-valuenow','60');
  await page.evaluate(()=>window.uploadFixture.progress(1,'遅延した原本送信',25));await expect(track).toHaveAttribute('aria-valuenow','60');await expect(page.locator('#save-stage')).toHaveText('年度保存');
- await page.evaluate(()=>window.uploadFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('再試行');await expect(feedback).toBeHidden();await expect(save).toBeEnabled();
+ await page.evaluate(()=>window.uploadFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('再試行');await expect(feedback).toBeHidden();await expect(save).toBeEnabled();await expect(page.locator('.site-nav button[data-payroll-screen="main"]')).toBeEnabled();
  await file.setInputFiles({name:'synthetic-two.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic second')});await expect(status).toHaveAttribute('role','status');await expect(status).toHaveText('2件を保存できます。');await expect(save).toBeEnabled();
  await save.click();await waitOperation();await expect(feedback).toBeVisible();await expect(status).toBeHidden();await page.evaluate(()=>window.uploadFixture.progress(4,'保存結果を確認中',null));await expect(track).not.toHaveAttribute('aria-valuenow');
- await page.evaluate(()=>window.uploadFixture.succeed());await expect(feedback).toHaveClass(/is-complete/);await expect(track).toHaveAttribute('aria-valuenow','100');await expect(page.locator('#save-duplicates')).toBeVisible();await expect(save).toBeDisabled();
+ await page.evaluate(()=>window.uploadFixture.succeed());await expect(feedback).toHaveClass(/is-complete/);await expect(track).toHaveAttribute('aria-valuenow','100');await expect(page.locator('#save-duplicates')).toBeVisible();await expect(save).toBeDisabled();await expect(page.locator('.save-duplicates__home')).toBeEnabled();
  expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.count,window.uploadFixture.employerRefreshes])).toEqual([2,2,0]);
+});
+
+test('registered PDF is excluded before saving; mixed selection writes only the new PDF',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await standaloneScreenEntry(page,'upload');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/index.html?screen=upload');
+ await page.evaluate(()=>window.uploadFixture.setSaved([{fileHash:'a'.repeat(64),form:{job:'main',kind:'salary',targetMonth:'2026-01'}}]));
+ const input=page.locator('#file-input'),save=page.locator('#save-all');
+ await input.setInputFiles({name:'stored-copy.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic existing')});
+ await expect(page.locator('.file-status').first()).toHaveText('登録済み（保存対象外）');
+ await expect(save).toBeDisabled();await expect(page.locator('#save-status')).toContainText('保存対象はありません');
+ await save.evaluate(el=>{el.disabled=false;el.click();});
+ expect(await page.evaluate(()=>window.uploadFixture.writes)).toBe(0);
+ await input.setInputFiles({name:'new.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic new')});
+ await expect(save).toBeEnabled();await expect(page.locator('#save-all-label')).toHaveText('1件を保存');
+ expect(await page.evaluate(()=>window.uploadFixture.baselineReads)).toBe(1);
+ await save.click();await expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);
+ expect(await page.evaluate(()=>window.uploadFixture.lastSavedFiles)).toEqual(['new.pdf']);
+ await page.evaluate(()=>window.uploadFixture.succeed());
+ await expect(page.locator('#save-status')).toContainText('1件をOneDriveへ保存');
 });
 
 test('first upload resolves a previously unchosen default employer in the same save',async({page})=>{
@@ -2089,11 +2217,11 @@ function editSaveFixtureScript(stripTypeScriptTypes){
  const shared=['notificationHistory','appStatus','navigationParams'].map(n=>readFileSync(new URL(`../src/ui/${n}.ts`,import.meta.url),'utf8').replace(/^import .*;\s*$/gm,'').replace(/^export /gm,'')).join('\n');
  const validation=readFileSync(new URL('../src/storage/payrollValidation.ts',import.meta.url),'utf8');
  const inputValidation=(validation.slice(validation.indexOf('const PAYROLL_VALUE_LABELS'),validation.indexOf('export const DEDUCTION_KEYS'))+validation.slice(validation.indexOf('export function badPayrollNumberInputs('),validation.indexOf('export interface FormValidation'))).replace(/^export /gm,'');
- return stripTypeScriptTypes(summaries+'\n'+shared+'\n'+inputValidation+`
+ return stripTypeScriptTypes(summaries+'\n'+shared+'\n'+inputValidation+'\n'+screenScopeFixture()+`
  const $=id=>document.getElementById(id);
  const form=$('review-form'),editor=$('editor'),status=$('edit-status'),saveButton=$('edit-save'),zeroCheckbox=$('zero-missing-amounts'),zeroApproval=$('edit-zero-approval'),deleteButton=$('edit-delete'),confirmDiff=$('confirm-diff'),reviewConfirmation=$('edit-review-confirmation'),diagnosticButton=$('record-diagnostic-open'),currentReview=$('edit-current-review'),recheckButton=$('edit-recheck'),originalLink=$('original-pdf'),downloadLink=$('download-pdf'),employerInput=$('employer-id'),employerRefresh=$('employer-refresh'),employerManage=$('employer-manage');
  const appStatus=createAppStatus(undefined,'edit');activateNotificationHistory(()=>true);
- const scope={active:true};const gross=form.querySelector('[name=gross]');gross.value='100';
+ const scope=new ScreenScope();const gross=form.querySelector('[name=gross]');gross.value='100';
  let record={id:'synthetic',fileName:'synthetic.pdf',form:{job:'main',kind:'salary',paymentDate:'2026-12-25',gross:'100'}};
  let saving=false,deletionConfirming=false,employerRefreshing=false,deletionNeedsReload=false,employerRoleSelectionRequired=false,pdfDownloading=false,leavingAfterSave=false,verification='ready',saveFailure='',saveNeedsReload=false,employerDirectory=[],editRecovery=null,reviewApproval=null;
  const editAuthorized=()=>true,canUseRecord=()=>true,captureOperationAuthorization=()=>()=>true,authEpoch=()=>1;
@@ -2107,6 +2235,7 @@ function editSaveFixtureScript(stripTypeScriptTypes){
  const recoverRecordMetadata=async(state,plan)=>{if(recoveryStatus==='unknown')return {status:'unknown',directory:[]};state.lock='released';state.uncertain=false;return {status:recoveryStatus,record:recoveryStatus==='saved'?plan.expected:plan.previous,directory:[]};};
  const updateRecordMetadata=(updated,conflicts,signature,progress,directory,state,onPrepared)=>{writes++;onPrepared({previous:record,expected:updated});return new Promise((resolve,reject)=>{operation={progress,fail(uncertain){if(uncertain){state.attempted=true;state.uncertain=true;state.lock='held';}reject(Error('合成編集障害'));}};});};
  `+section('function clearRetryableSaveFailure():','diagnosticButton.addEventListener(')+section("saveButton.addEventListener('click', async",'deleteButton.addEventListener(')+`
+ scope.blockWhile(()=>!leavingAfterSave&&(saving||deletionConfirming));
  editor.hidden=false;form.addEventListener('input',()=>{clearRetryableSaveFailure();updateUI();});updateUI();
  window.editFixture={recoveryStatus(v){recoveryStatus=v;},reviewPending(v){reviewPending=v;updateUI();},get ready(){return !!operation;},get writes(){return writes;},progress:m=>operation.progress(m),fail(uncertain=false){const op=operation;operation=null;op.fail(uncertain);}};
  `,{mode:'strip'});
@@ -2118,10 +2247,10 @@ test('actual editor save updates one notification then keeps failure beside the 
  await page.route('**/edit.js*',route=>route.fulfill({contentType:'application/javascript',body:editSaveFixtureScript(stripTypeScriptTypes)}));
  await page.goto('/index.html?screen=edit');await page.setViewportSize({width:390,height:430});
  const gross=page.locator('[name=gross]'),save=page.locator('#edit-save'),status=page.locator('#edit-status'),toast=page.locator('.app-status');
- await gross.fill('200');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);await expect(save).toBeDisabled();await expect(toast).toHaveAttribute('data-state','loading');
+ await gross.fill('200');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);await expect(save).toBeDisabled();await expect(page.locator('.edit-home')).toBeDisabled();await expect(toast).toHaveAttribute('data-state','loading');
  await page.evaluate(()=>window.editFixture.progress('解析済み給与データを保存中'));await expect(toast).toContainText('解析済み給与データ');
  await toast.getByRole('button',{name:'通知を閉じる'}).click();await page.evaluate(()=>window.editFixture.progress('保存結果を確認中'));await expect(toast).toBeHidden();
- await page.evaluate(()=>window.editFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成編集障害');await expect(toast).toBeHidden();await expect(gross).toHaveValue('200');await expect(save).toBeEnabled();
+ await page.evaluate(()=>window.editFixture.fail());await expect(status).toHaveAttribute('role','alert');await expect(status).toContainText('合成編集障害');await expect(toast).toBeHidden();await expect(gross).toHaveValue('200');await expect(save).toBeEnabled();await expect(page.locator('.edit-home')).toBeEnabled();
  await expect(status).toContainText('再試行');
  await gross.fill('-1000');await expect(status).toHaveText('入力内容を確認してください。');await expect(page.locator('#edit-current-review')).toHaveText('総支給額に正しい金額を入力してください。');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeDisabled();
  await gross.fill('300');await expect(status).not.toContainText('合成編集障害');await expect(save).toBeEnabled();await save.click();await expect.poll(()=>page.evaluate(()=>window.editFixture.ready)).toBe(true);
@@ -2157,7 +2286,7 @@ for(const [label,path,selector,screen] of longNoticeCases){
  window.layoutFixture={status,clicks:0,prepare(selector){if(selector==='#export-button'){$('settings-employers-panel').hidden=true;$('settings-backup-panel').hidden=false;}const action=selector?document.querySelector(selector):null;if(action){action.disabled=false;action.addEventListener('click',e=>{e.preventDefault();window.layoutFixture.clicks++;},{once:true});}},show(kind){status.show(kind,'合成通知・操作の確認が必要です。'.repeat(70),true,{record:false});}};
  `,{mode:'strip'});
  if(screen)await standaloneScreenEntry(page,screen);
- await page.route(/\/(?:main|backup|year-end-assist|view)\.js(?:\?|$)/,route=>route.fulfill({contentType:'application/javascript',body:fixture}));
+ await page.route(/\/(?:main|backup|year-end-assist|view)\.js(?:\?|$)/,route=>route.fulfill({contentType:'application/javascript',body:label==='home'?homeFixtureScript(fixture):fixture}));
   await page.setViewportSize(selector?{width:390,height:430}:{width:740,height:320});await page.goto(path);await page.evaluate(selector=>window.layoutFixture.prepare(selector),selector);
   const action=selector?page.locator(selector):null;if(action)await action.scrollIntoViewIfNeeded();
   const toast=page.locator('.app-status'),close=toast.getByRole('button',{name:'通知を閉じる'});
@@ -2192,7 +2321,7 @@ test('year-end forecast baseline survives memo save and memo conflict is reviewa
  const activeYear=2026,selected='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',at='2026-11-01T00:00:00Z';
  const row=(month,amount)=>({month,amount,method:'manual',references:[],updatedAt:at});
  let remote={...emptyYear(selected,activeYear),estimates:[row('2026-11',250000),row('2026-12',250000)],bonusEstimates:[row('2026-12',100000)],memo:'original synthetic memo'};
- let data=structuredClone(remote),busy=false,saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,forecastBaseline=null,uploadContext='',writes=0,viewReading=false;const screenActive=()=>true;
+ let data=structuredClone(remote),busy=false,saveRecoveryRequired=null,forecastDirty=false,bonusDirty=false,forecastBaseline=null,uploadContext='',writes=0,viewReading=false;const screenActive=()=>true,scope={syncNavigation(){}};
  const fileQueue=[],uploadIcon=()=>document.createElement('span');
  const pendingDeletions=new Map(),selectedMethod=()=>methodChoices.querySelector('input:checked').value,displayDate=v=>v;
  const captureOperationAuthorization=()=>()=>true,updateDrafts=()=>{},updateDirectoryControls=()=>{};
@@ -2259,7 +2388,7 @@ test('upload hides routine extraction notices and keeps actionable warnings acro
  const employerDirectory=[]; const saving=false,employerLoading=false;
  let entry,duplicate=false;
  const entries=[{id:2,file:{name:'synthetic-original.pdf'}}];
- const selectedEntry=()=>entry,duplicated=()=>duplicate?new Map([[1,2]]):new Map();
+ const selectedEntry=()=>entry,duplicated=()=>duplicate?new Map([[1,2]]):new Map(),duplicateReasons=()=>new Map();
  const formatBytes=n=>String(n)+' B';
  const renderEmployerSelect=()=>{};
  `+source.slice(start,end)+`
@@ -2346,7 +2475,7 @@ test('single upload waits for authoritative confirmation and requires recovery a
  await expect(save).toBeDisabled();await expect(page.locator('#upload-save-recovery')).toBeVisible();
 });
 
-function editStartupFixtureScript(stripTypeScriptTypes,warm,failInitial=false){
+function editStartupFixtureScript(stripTypeScriptTypes,warm,failInitial=false,holdAccess=false){
  const source=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
  const verifyStart=source.indexOf('async function verifyRecord('),start=source.indexOf("void (async () => {",verifyStart);
  // The fixture exercises startup/recheck, not the SPA mount wrapper or its route guard.
@@ -2360,7 +2489,7 @@ function editStartupFixtureScript(stripTypeScriptTypes,warm,failInitial=false){
  const show=(kind,message)=>{notices.push(kind);status.dataset.state=kind;status.textContent=message;status.hidden=false;};
  const appStatus={loading:message=>show('loading',message),show,warning:message=>show('warning',message),clear(){notices.push('clear');status.hidden=true;status.textContent='';}};
  const beginPerfOperation=()=>({measure:async(_,work)=>work(),finish(){}});
- const cloudVault=async()=>({}),captureOperationAuthorization=()=>()=>true,capturePdfHandoffAuthorization=()=>()=>true;
+ const cloudVault=async(onConnectStart)=>{if(!${warm})onConnectStart?.();if(${holdAccess})await new Promise(resolve=>{window.releaseEditAccess=resolve;});return {};},captureOperationAuthorization=()=>()=>true,capturePdfHandoffAuthorization=()=>()=>true;
  const previewRecordSummary=async()=>${warm?'({record:{id:42},directory:[]})':'null'};
  const discardUnauthorizedRecord=()=>{throw Error('unexpected authorization loss');},showError=message=>{if(editor.hidden){appStatus.clear();const error=document.getElementById('edit-error');error.textContent=message;error.hidden=false;}else show('error',message);},noticeReason=()=>'',authorizationFailure=()=>false;
  const employerInput=document.getElementById('employer-id'),hasUnsavedChanges=()=>false,recordSignature=JSON.stringify;
@@ -2374,11 +2503,16 @@ function editStartupFixtureScript(stripTypeScriptTypes,warm,failInitial=false){
 test('editor cold entry uses one-shot index only on startup; initial success is silent and failure remains visible',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');let failInitial=false;
  await standaloneScreenEntry(page,'edit');
- await page.route('**/edit.js*',route=>route.fulfill({contentType:'application/javascript',body:editStartupFixtureScript(stripTypeScriptTypes,false,failInitial)}));
+ await page.route('**/edit.js*',route=>route.fulfill({contentType:'application/javascript',body:editStartupFixtureScript(stripTypeScriptTypes,false,failInitial,!failInitial)}));
  await page.goto('/index.html?screen=edit&id=42&hintYear=2026');
+ await expect(page.locator('.app-status[data-state=loading]')).toContainText('OneDriveへの接続を確認しています');
+ await expect(page.locator('#editor')).toBeHidden();
+ await expect.poll(()=>page.evaluate(()=>typeof window.releaseEditAccess)).toBe('function');
+ expect(await page.evaluate(()=>window.editStartupCalls)).toEqual([]);
+ await page.evaluate(()=>window.releaseEditAccess());
  await expect.poll(()=>page.evaluate(()=>window.editStartupCalls)).toEqual([[42,'2026',true]]);
  await expect(page.locator('#editor')).toBeVisible();
- await expect.poll(()=>page.evaluate(()=>window.editStartupNotices)).toEqual(['loading','clear']);
+ await expect.poll(()=>page.evaluate(()=>window.editStartupNotices)).toEqual(['loading','loading','clear']);
  await expect(page.locator('.app-status')).toBeHidden();
  // A cold read failure still shows the inline error, not a success message.
  failInitial=true;
@@ -2479,7 +2613,7 @@ function rememberedDashboardFixtureScript(stripTypeScriptTypes,lazy=false){
 
 test('remembered browser key reload verifies live root and reads required years without a tab cache',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:rememberedDashboardFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(rememberedDashboardFixtureScript(stripTypeScriptTypes))}));
  // Preserve the original 10-second readiness assertion. On a stalled reload,
  // expose the synthetic fixture stage and read trace rather than only false.
  const ready=phase=>expect.poll(()=>page.evaluate(()=>{
@@ -2499,7 +2633,7 @@ test('remembered browser key reload verifies live root and reads required years 
 
 test('dashboard lazy years read only the requested shards, retain index options and retry an absent year',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:rememberedDashboardFixtureScript(stripTypeScriptTypes,true)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(rememberedDashboardFixtureScript(stripTypeScriptTypes,true))}));
  await page.goto('/index.html');
  await expect.poll(()=>page.evaluate(()=>{const f=window.homeReloadFixture;return f?.ready===true?true:f?.error??f?.stage??false;})).toBe(true);
  const initial=await page.evaluate(()=>({reads:window.homeReloadFixture.reads,registered:window.homeReloadFixture.registered,cache:sessionStorage.getItem('payroll-navigation-snapshot-v1')}));
@@ -2532,8 +2666,9 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const main=readFileSync(new URL('../src/main.ts',import.meta.url),'utf8');
  const section=(a,b)=>{const start=main.indexOf(a),end=main.indexOf(b,start+1);if(start<0||end<=start)throw Error('audit dashboard fixture boundary');return main.slice(start,end);};
  return stripTypeScriptTypes(`(()=>{
+ ${screenScopeFixture()}
  const required=s=>document.querySelector(s),yearSelect=required('#fiscal-year'),bonusToggle=required('#include-bonus'),forecastToggle=required('#include-forecast'),fiscalModeButton=required('#mode-fiscal'),calendarModeButton=required('#mode-calendar'),periodLabel=required('#fiscal-period'),registrationPanel=required('#monthly-registration'),sideZipButton=required('#download-side-zip');
- const scope={active:true},record={id:1,form:{job:'side'}},visibleCounts={main:50,side:50};
+ const scope=new ScreenScope(),record={id:1,form:{job:'side'}},visibleCounts={main:50,side:50};
  let saved=[],registeredYears=[],employerDirectory=[],legacyDirectory=[],displayedYear=2026,initialYear=2026,periodMode='fiscal',exportingSideZip=false,valid=true,epoch='fixture',fail=false,lockDuringZip=false,downloads=0,releaseZip;
  const refresh=document.createElement('button');refresh.id='payroll-refresh-data';document.body.append(refresh);refresh.addEventListener('click',()=>void refreshDashboard(true));
  const freshness=document.createElement('span');freshness.id='payroll-data-freshness';document.body.append(freshness);
@@ -2547,30 +2682,66 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const createSidePdfZip=async()=>{if(lockDuringZip)valid=false;return new Blob(['synthetic']);};
  const originalClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)downloads++;else originalClick.call(this);};
  const updateYearOptions=()=>{yearSelect.replaceChildren();for(const y of registeredYears){const o=document.createElement('option');o.value=y;o.textContent=y;yearSelect.append(o);}};
- const render=()=>{renderList('main',[]);renderList('side',[]);updateDeletionControls();};
+ const render=()=>{const periodRecords=selectedPeriodRecords();${section('  const exportCount =','  const forecast =')}renderList('main',[]);renderList('side',[]);updateDeletionControls();};
  `+section('function updateDeletionControls()',"scope.on(window,'beforeunload'")+section('function renderList(', '  // Keep slips in month order')+'}\n'+section("sideZipButton.addEventListener('click'",'function updateYearOptions()')+section("let dashboardMutationEpoch='';",'// Back/forward cache')+`
  yearSelect.addEventListener('change',()=>{const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);void refreshDashboard(false,undefined,undefined,{year,mode:periodMode,forecast:false});});
  window.auditDashboard={ready:false,setFail:()=>{fail=true;},lockZip:()=>{lockDuringZip=true;},releaseZip:()=>releaseZip(),get downloads(){return downloads;},get loading(){return dashboardLoading;},get exporting(){return exportingSideZip;},get valid(){return valid;}};
+ scope.blockWhile(()=>deletionBusy()||exportingSideZip);
  void refreshDashboard().then(()=>{window.auditDashboard.ready=true;});
  })();`,{mode:'strip'});
 }
 test('audit dashboard keeps previous year usable and guards selected PDF ZIP',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:auditDashboardUiFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(auditDashboardUiFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>window.auditDashboard?.ready??false)).toBe(true);
  await expect(page.locator('#main-records')).toContainText('この期間の明細はありません');
  await expect(page.locator('#side-records')).toContainText('条件に一致する明細はありません');
  await page.evaluate(()=>window.auditDashboard.setFail());await page.locator('#fiscal-year').selectOption('2024');
  await expect(page.locator('#fixture-toast')).toContainText('synthetic missing year');await expect(page.locator('#fiscal-year')).toHaveValue('2026');
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','verified');
- const zip=page.locator('#download-side-zip');await expect(zip).toBeEnabled();await zip.click();
+ const zip=page.locator('#download-side-zip');await expect(zip).toBeEnabled();await expect(zip).toHaveText('PDFをZIP保存（全1件）');await zip.click();await expect(page.locator('.site-nav button[data-payroll-screen="backup"]')).toBeDisabled();
  for(const id of ['#fiscal-year','#mode-fiscal','#mode-calendar','#include-forecast','#payroll-refresh-data'])await expect(page.locator(id)).toBeDisabled();
  await expect(page.locator('#include-bonus')).toBeEnabled();
  await expect(page.locator('input[name="statement-kind"]').first()).toBeEnabled();
- await page.evaluate(()=>window.auditDashboard.releaseZip());await expect.poll(()=>page.evaluate(()=>window.auditDashboard.downloads)).toBe(1);
+ await page.evaluate(()=>window.auditDashboard.releaseZip());await expect.poll(()=>page.evaluate(()=>window.auditDashboard.downloads)).toBe(1);await expect(page.locator('.site-nav button[data-payroll-screen="backup"]')).toBeEnabled();
  for(const id of ['#fiscal-year','#mode-fiscal','#mode-calendar','#include-forecast','#payroll-refresh-data'])await expect(page.locator(id)).toBeEnabled();
  await page.evaluate(()=>window.auditDashboard.lockZip());await zip.click();await expect(page.locator('#fiscal-year')).toBeDisabled();await page.evaluate(()=>window.auditDashboard.releaseZip());await expect.poll(()=>page.evaluate(()=>({valid:window.auditDashboard.valid,exporting:window.auditDashboard.exporting,downloads:window.auditDashboard.downloads}))).toEqual({valid:false,exporting:false,downloads:1});
- await expect(page.locator('#fiscal-year')).toBeEnabled();await expect(page.locator('#payroll-refresh-data')).toBeEnabled();
+ await expect(page.locator('#fiscal-year')).toBeEnabled();await expect(page.locator('#payroll-refresh-data')).toBeEnabled();await expect(page.locator('.site-nav button[data-payroll-screen="backup"]')).toBeEnabled();
+});
+
+// Exercise the actual individual-PDF click handlers and production busy guards
+// with delayed synthetic originals. No PDF or authentication data leaves the fixture.
+function individualPdfNavigationFixture(stripTypeScriptTypes,screen){
+ const source=readFileSync(new URL('../src/'+screen+'.ts',import.meta.url),'utf8');
+ const start=source.indexOf(screen==='main'?"download.addEventListener('click', async () => {":"downloadLink.addEventListener('click',async event=>{");
+ const end=source.indexOf(screen==='main'?'    const edit = document.createElement': 'async function verifyRecord(',start);
+ if(start<0||end<=start)throw Error('individual PDF handler fixture boundary');
+ const guard=source.match(/^scope\.blockWhile\(.*\);$/m)?.[0];if(!guard)throw Error('PDF navigation guard boundary');
+ return stripTypeScriptTypes(`(()=>{
+ ${screenScopeFixture()}
+ const scope=new ScreenScope(),record={id:7,fileName:'synthetic.pdf'},target=record;
+ let valid=true,pending=false,finished=false,release,fail,downloads=0,notices=0,errors=0,pdfDownloading=false,saving=false,deletionConfirming=false,leavingAfterSave=false,exportingSideZip=false;
+ const deletionBusy=()=>false,canUseRecord=()=>valid,editAuthorized=()=>valid,captureOperationAuthorization=()=>()=>valid,capturePdfHandoffAuthorization=()=>()=>valid;
+ const recordSignature=()=> 'synthetic',safePdfFileName=name=>name,noticeReason=()=>undefined,authorizationFailure=()=>!valid,discardUnauthorizedRecord=()=>{errors++;},showError=()=>{errors++;};
+ const appStatus={begin:()=>({}),show:()=>{notices++;},loading:()=>{notices++;},success:()=>{notices++;}};
+ const getOriginalForVerifiedEdit=()=>{pending=true;return new Promise((resolve,reject)=>{release=()=>{pending=false;resolve(new Blob(['synthetic'],{type:'application/pdf'}));};fail=()=>{pending=false;reject(Error('synthetic'));};});};
+ const download=document.createElement('button'),downloadLink=download;download.id='fixture-single-pdf';download.textContent='synthetic PDF';document.querySelector('.app-shell').append(download);
+ const click=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads++;}else click.call(this);};
+ ${source.slice(start,end)}
+ ${guard}
+ const nav=document.querySelector('.site-nav button[data-payroll-screen="backup"]');nav.addEventListener('click',()=>{if(scope.canLeave()){scope.close();download.remove();nav.dataset.departed='true';}});
+ window.singlePdfNavigation={get pending(){return pending;},get downloads(){return downloads;},get notices(){return notices;},get errors(){return errors;},get finished(){return finished;},settle(mode){if(mode==='lock')valid=false;if(mode==='error')fail();else release();setTimeout(()=>{finished=true;},0);}};
+ })();`,{mode:'strip'});
+}
+for(const screen of ['main','edit'])for(const mode of ['success','lock','error'])test('individual PDF completes safely across SPA departure: '+screen+' / '+mode,async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ if(screen==='edit')await standaloneScreenEntry(page,'edit');
+ await page.route('**/'+screen+'.js*',route=>route.fulfill({contentType:'application/javascript',body:individualPdfNavigationFixture(stripTypeScriptTypes,screen)}));
+ await page.goto(screen==='main'?'/index.html':'/index.html?screen=edit');
+ await page.locator('#fixture-single-pdf').click();await expect.poll(()=>page.evaluate(()=>window.singlePdfNavigation.pending)).toBe(true);
+ const nav=page.locator('.site-nav button[data-payroll-screen="backup"]');await expect(nav).toBeEnabled();await nav.click();await expect(nav).toHaveAttribute('data-departed','true');
+ await page.evaluate(mode=>window.singlePdfNavigation.settle(mode),mode);await expect.poll(()=>page.evaluate(()=>window.singlePdfNavigation.finished)).toBe(true);
+ expect(await page.evaluate(()=>({downloads:window.singlePdfNavigation.downloads,notices:window.singlePdfNavigation.notices,errors:window.singlePdfNavigation.errors}))).toEqual({downloads:mode==='success'?1:0,notices:1,errors:0});
 });
 
 // Settings uses the actual screen scope and async read handlers. The original
@@ -2593,7 +2764,7 @@ test('pending settings authentication preparation does not block screen navigati
  ${guard}
  prepareAuthView();window.auditSettings={async checkBusy(){busy=true;updateCloudAuthButtons();resolveState({clientId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',status:'connected'});resolveKey('saved');await authPreparation;const during=[cloudLogin,cloudReconnect,cloudLogout,cloudSave,cloudId].map(el=>el.disabled);busy=false;updateCloudAuthButtons();const after=[cloudLogin,cloudReconnect,cloudLogout,cloudSave,cloudId].map(el=>el.disabled);cloudState.textContent='';browserKeyState.textContent='';updates=0;prepareAuthView();return {during,after};},leave(){const read=scope.canLeave();busy=true;const write=scope.canLeave();busy=false;scope.close();resolveState({clientId:'fixture',status:'connected'});resolveKey('saved');return {read,write};},async result(){await authPreparation;return {state:cloudState.textContent,key:browserKeyState.textContent,updates};}};
  })();`,{mode:'transform'});
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body}));await page.goto('/index.html');
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(body)}));await page.goto('/index.html');
  await expect.poll(()=>page.evaluate(()=>Boolean(window.auditSettings))).toBe(true);
  expect(await page.evaluate(()=>window.auditSettings.checkBusy())).toEqual({during:[true,true,true,true,true],after:[false,true,false,false,false]});
  expect(await page.evaluate(()=>window.auditSettings.leave())).toEqual({read:true,write:false});
@@ -2818,7 +2989,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
 }
 for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit','delete','reuse','new-upload',...(receiptMode==='missing'?['reuse-race','reuse-unknown']:[])])test('single authoritative mutation preserves receipt and original proofs: '+mode+' / '+receiptMode,async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:phase7MutationFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
  const r=await page.evaluate(({mode,receiptMode})=>window.phase7Mutation(mode,receiptMode),{mode,receiptMode});
  expect(r.incomeUnchanged).toBe(true);expect(r.writes).not.toContain('income');expect(r.trace.filter(x=>x.startsWith('read:income:')||x.startsWith('meta:income:')||x==='list:income')).toEqual([]);
@@ -2833,7 +3004,7 @@ for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit'
 
 for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record batch uses final annual evidence: '+mode,async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:phase7MutationFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
  const r=await page.evaluate(mode=>window.phase7Mutation(mode==='race'?'batch-upload-race':'batch-upload',mode==='race'?'valid':mode),mode);
  if(mode==='race'){expect(r.error).not.toBeNull();expect(r.displayReady).toBe(false);expect(r.persistedSnapshot).toBeNull();return;}
@@ -2845,7 +3016,7 @@ for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record
 // Phase 8C: browser real-AES-GCM mutation with the actual ordinary preflight.
 for(const mode of ['hint-new','hint-reuse','hint-changed','hint-legacy','hint-conflict','hint-bad','hint-id','hint-size','hint-generation'])test('ordinary upload uses encrypted version-bound original hints: '+mode,async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:phase7MutationFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');
  await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
  const r=await page.evaluate(mode=>window.phase7Mutation(mode,'valid'),mode);
@@ -2865,7 +3036,7 @@ for(const mode of ['hint-new','hint-reuse','hint-changed','hint-legacy','hint-co
 // old v1 vaults fail closed, and final source/generation races remain errors.
 for(const mode of ['edit-generation-race','edit-final-root-race','edit-foreign-race','delete-index-removed-race','delete-release-race','delete-release-unknown','edit-snapshot-epoch','direct-inspect','legacy-index','empty-legacy-field'])test('authoritative boundary after retirement: '+mode,async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
- await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:phase7MutationFixtureScript(stripTypeScriptTypes)}));
+ await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
  const r=await page.evaluate(mode=>window.phase7Mutation(mode,'valid'),mode);
  expect(r.incomeUnchanged).toBe(true);expect(r.writes).not.toContain('income');expect(r.trace.filter(x=>x.startsWith('read:income:')||x.startsWith('meta:income:')||x==='list:income')).toEqual([]);
@@ -3056,10 +3227,10 @@ function uploadNumberFixtureScript(stripTypeScriptTypes){
  const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i+1);if(i<0||j<=i)throw Error('upload number fixture boundary: '+a);return standaloneScreenFixture(src.slice(i,j));};
  return stripTypeScriptTypes(summaries+'\n'+validation+`
  const $=id=>document.getElementById(id),reviewForm=$('review-form'),reviewEmpty=$('review-empty'),reviewContent=$('review-content'),readResult=$('read-result'),employerInput=$('employer-id'),analysisIssues=$('analysis-issues'),analysisIssuesList=$('analysis-issues-list'),analysisIssuesCount=$('analysis-issues-count');
- const FIELDS=PAYROLL_FIELDS,ceilWorkDays=normalizeWorkDays,employerDirectory=[],saving=false,employerLoading=false;
+ const FIELDS=PAYROLL_FIELDS,ceilWorkDays=normalizeWorkDays,employerDirectory=[],saving=false,employerLoading=false,scope={syncNavigation(){}};
  const row=id=>({id,file:{name:'synthetic-'+id+'.pdf',size:100},pages:1,textCount:1,status:'ready',form:{...Object.fromEntries(FIELDS.map(k=>[k,''])),job:'main',kind:'salary',targetMonth:'2026-12',paymentDate:'2026-12-25',gross:'100',net:'100'},parsed:{profile:'main',layout:{status:'matched'},warnings:[],missingFields:[]}});
  const entries=[row(1),row(2)];let selectedId=1;
- const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),formatBytes=String,renderEmployerSelect=()=>{},defaultEmployer=()=>{},setReviewed=()=>{},resetRetryFeedback=()=>{};
+ const selectedEntry=()=>entries.find(e=>e.id===selectedId),duplicated=()=>new Map(),duplicateReasons=()=>new Map(),duplicateBaselineCurrent=()=>true,formatBytes=String,renderEmployerSelect=()=>{},defaultEmployer=()=>{},setReviewed=()=>{},resetRetryFeedback=()=>{};
  const listEmpty=$('file-list-empty'),progressWrap=$('progress-wrap'),progressText=$('progress-text'),progressFill=$('progress-fill'),icon=()=>document.createElement('span'),employerDisplayName=()=>'',shortFileName=name=>name,removeFile=()=>{};
  const selectFile=id=>{selectedId=id;renderFileList();renderReview();updateSaveState();};
  const saveButton=$('save-all'),saveButtonLabel=$('save-all-label'),zeroApproval=$('zero-approval'),zeroCheckbox=$('zero-missing-amounts'),validationMessage=$('validation-message'),reviewConfirmation=$('upload-review-confirmation'),reviewConfirm=$('upload-review-confirm'),employerLoad=$('employer-load'),clearButton=$('clear-files'),fileList=$('file-list'),uploadRecoveryRecheck=$('upload-save-recheck'),saveStatus=$('save-status'),saveFeedback=$('save-feedback'),workspace=document.querySelector('.workspace'),saveBar=document.querySelector('.save-bar');

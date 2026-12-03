@@ -1,7 +1,7 @@
 /** Payroll 中優先度の純粋関数・UI制約テスト。個人情報・IndexedDB不要。 */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { duplicateOwners, pdfFailureMessage, shortFileName } from '../src/pdf/uploadWorkflow.ts';
+import { duplicateOwners, previewUploadDuplicates, pdfFailureMessage, shortFileName } from '../src/pdf/uploadWorkflow.ts';
 import { validatePayrollForm } from '../src/storage/payrollValidation.ts';
 import { parsePayroll } from '../src/pdf/payrollParser.ts';
 import { summary, withEstimates } from '../src/forecast/summary.ts';
@@ -29,6 +29,20 @@ check('重複元を削除した場合は次のPDFが先頭になる', () => {
 });
 check('ハッシュ未取得は同一PDFとは判定しない', () => {
   assert.equal(duplicateOwners([{id:1},{id:2}]).size,0);
+});
+check('登録済みPDF・明細・選択内重複を保存前に判定し、訂正と削除に追従',()=>{
+ const a='emp_'+'a'.repeat(32),b='emp_'+'b'.repeat(32);
+ const stored=[{fileHash:'saved',form:payroll(),employerId:a},{fileHash:'legacy',form:payroll({targetMonth:'2026-09'})}];
+ const entry=(id,hash,form=payroll(),employerId=a)=>({id,hash,status:'ready',form,employerId});
+ const samePdf=entry(1,'saved',payroll({targetMonth:'2026-08'}),b),samePeriod=entry(2,'other'),differentEmployer=entry(3,'fresh',payroll(),b),bonus=entry(4,'bonus',payroll({kind:'bonus'})),batch=entry(5,'another',payroll(),b),ambiguous=entry(6,'new',payroll({targetMonth:'2026-09'}));
+ const items=[samePdf,samePeriod,differentEmployer,bonus,batch,ambiguous];
+ assert.deepEqual([...previewUploadDuplicates(items,stored)],[[1,'saved-pdf'],[2,'saved-period'],[5,'batch-period'],[6,'ambiguous']]);
+ samePeriod.form.targetMonth='2026-07';assert.equal(previewUploadDuplicates(items,stored).has(2),false);
+ assert.equal(previewUploadDuplicates(items.filter(e=>e!==differentEmployer),stored).has(5),false);
+ assert.equal(previewUploadDuplicates([{...samePdf,status:'reading'}],stored).get(1),'saved-pdf');
+ assert.deepEqual([...previewUploadDuplicates(items,stored,false)],[[1,'saved-pdf']]);
+ assert.equal(previewUploadDuplicates([{...samePeriod,status:'reading'}],stored).size,0);
+ assert.equal(previewUploadDuplicates([entry(7,'newer',payroll({targetMonth:''}))],stored).size,0);
 });
 check('エラーをPDF保護・破損・制限超過・ネットワークで分類', () => {
   assert.match(pdfFailureMessage(new Error('PasswordException')), /パスワード/);

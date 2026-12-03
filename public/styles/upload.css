@@ -320,7 +320,9 @@
   .upload-page .save-bar { position: static; }
 }
 @media (max-width: 390px) {
-  .upload-page .review-panel .form-grid--two { grid-template-columns: minmax(0,1fr); }
+  /* Keep native date controls legible; both statement forms use the same grid. */
+  :is(.upload-page,.edit-page) #review-form .field:has(:is(input[type="month"],input[type="date"])) { grid-column: 1 / -1; }
+  .upload-page .employer-identity__row:has(#employer-load:not([hidden])) { flex-direction:column; align-items:stretch; }
   .upload-page .save-bar__button { width: 100%; min-width: 0; }
   .upload-page .selected-file { min-width: 0; }
 }

@@ -87,6 +87,7 @@ function updateDirectoryControls():void{
  for(const control of Array.from($('yea-create-dialog').querySelectorAll<HTMLButtonElement|HTMLInputElement>('button,input')))control.disabled=busy||(peopleStale&&control.id!=='yea-create-close');
 }
 function updateYearControls():void{
+ scope.syncNavigation();
  updateMemoControls();
  uiPdf.disabled=busy||!data;
  $<HTMLButtonElement>('yea-mobile-file-picker').disabled=uiPdf.disabled;

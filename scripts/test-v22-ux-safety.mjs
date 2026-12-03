@@ -13,10 +13,11 @@ assert.match(edit,/if \(!record \|\| saving \|\| deletionConfirming \|\| employe
 assert.match(edit,/subject:`残す明細：\$\{employerDisplayName\(employerDirectory,updated\.employerId,updated\.form\.job\)\}/);
 assert.match(edit,/一覧・収入情報から除外する明細：\$\{conflicts\.length\}件/);
 assert.match(edit,/employerDisplayName\(employerDirectory,c\.employerId,c\.period\.split/);
-assert.match(upload,/describeUploadDuplicates\(result\.skipped/);
+assert.match(upload,/describeUploadDuplicates\(\[\.\.\.previewSkipped,\.\.\.result\.skipped\]/);
 assert.match(upload,/saveDuplicates\.hidden=false/);
 assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?navigatePage\('\.\/index\.html'\)/);
-assert.match(upload,/leavingAfterSave && saveFeedback\.classList\.contains\('is-complete'\)/);
+assert.match(upload,/leavingAfterSave = true;scope\.syncNavigation\(\)/);
+assert.doesNotMatch(upload,/scope\.on\(document,'click'/,'obsolete link-only navigation guard removed');
 for(const id of ['save-duplicates','save-duplicate-list','save-duplicate-title']) assert.match(html,new RegExp(`id="${id}"`));
 assert.match(dashboard,/\.details-list > div\.has-missing-data,\s*\.job-card__footer\.has-missing-data\s*\{\s*align-items:\s*flex-start/);
 assert.match(dashboard,/\.forecast-caution--warning \{[^}]*var\(--state-warning-bg\)/);

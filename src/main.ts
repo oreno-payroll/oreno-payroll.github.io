@@ -94,6 +94,7 @@ let confirmingDeletion=false;
 const deletionBusy=()=>confirmingDeletion||deletingRecordIds.size>0;
 function deletionLabel(record:SavedPayrollSummary):string{return `${record.form.targetMonth} / ${record.form.job==='main'?'本業':'副業'} / ${employerName(record)} / ${record.fileName}`;}
 function updateDeletionControls():void{
+ scope.syncNavigation();
  document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{
   button.disabled=deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale;
  });
@@ -104,7 +105,7 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
  const targets=[{id:record.id,signature:recordSignature(record)}],authorized=captureOperationAuthorization();
  const guard=()=>authorized()&&!exportingSideZip&&!dashboardLoading&&!dashboardStale&&saved.some(r=>r.id===targets[0].id&&recordSignature(r)===targets[0].signature);
  if(!guard())return;
- confirmingDeletion=true;
+ confirmingDeletion=true;scope.syncNavigation();
  const approved=await confirmOperation({title:'給与明細を削除',subject:deletionLabel(record),tone:'danger',acceptLabel:'明細を削除',details:[
   '選択した明細を収入集計から除外します。',
   '明細を更新し、暗号化PDF原本は保全します。不要な原本は設定の未参照PDF原本の管理から別途整理できます。',
@@ -131,7 +132,7 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
    await showOperationMessage({title:'削除結果を確認してください',details:[completion.message],tone:'danger',acceptLabel:'閉じる'},authorized);
   }
  }finally{
-  deletingRecordIds.clear();
+  deletingRecordIds.clear();scope.syncNavigation();
  }
  if(authorized()){
   if(completion.kind==='success')recordNotification('delete-saved','success');
@@ -140,7 +141,6 @@ async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButt
 }
 const sideZipButton = required<HTMLButtonElement>('#download-side-zip');
 let exportingSideZip = false;
-let pendingDownloads=0;
 const initialKind=searchParams.get('kind');
 let statementKind: StatementKindFilter = initialKind==='salary'||initialKind==='bonus'?initialKind:'all';
 for(const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]')))input.checked=input.value===statementKind;
@@ -444,8 +444,9 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
     download.title = '原本PDFをダウンロード';
     download.addEventListener('click', async () => {
       if (download.disabled) return;
-      download.disabled = true;pendingDownloads++;
-      const noticeScope=appStatus.begin('pdf-download',record),authorized=captureOperationAuthorization();
+      download.disabled = true;
+      const noticeScope=appStatus.begin('pdf-download',record),session=captureOperationAuthorization(),unlocked=capturePdfHandoffAuthorization();
+      const authorized=()=>session()&&unlocked();
       appStatus.show('loading','PDF原本を取得しています…',false,{scope:noticeScope});
       try {
         // Fetch only the hash-verified original for the displayed statement.
@@ -459,10 +460,10 @@ function renderList(job: Job, records: SavedPayrollSummary[], emptyMessage?:stri
         anchor.click();
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        if(authorized())appStatus.show('success','PDFのダウンロードを開始しました',false,{scope:noticeScope});
+        if(scope.active&&authorized())appStatus.show('success','PDFのダウンロードを開始しました',false,{scope:noticeScope});
       } catch (error) {
-        if(authorized())appStatus.show('error',`PDFのダウンロードに失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
-      } finally { download.disabled = false;pendingDownloads--; }
+        if(scope.active&&authorized())appStatus.show('error',`PDFのダウンロードに失敗しました：${error instanceof Error ? error.message : String(error)}`,false,{scope:noticeScope,reason:noticeReason(error)});
+      } finally { if(scope.active&&download.isConnected)download.disabled = false; }
     });
     const edit = document.createElement('button');
     edit.type = 'button';
@@ -542,6 +543,7 @@ function render(): void {
   const side = yearRecords.filter(item => item.form.job === 'side');
   const exportCount = periodRecords.filter(item => item.form.job === 'side').length;
   sideZipButton.disabled = exportingSideZip || exportCount === 0 || dashboardLoading || dashboardStale;
+  sideZipButton.textContent = `PDFをZIP保存（全${exportCount}件）`;
   sideZipButton.title = exportCount ? `選択期間の副業PDF全${exportCount}件をZIP保存（賞与を含む）` : '選択期間の副業PDFはありません';
   const forecast = forecastToggle.checked
     ? isCalendar ? calculateCalendarForecast(saved, year, new Date(), bonusToggle.checked,employerDirectory)
@@ -607,6 +609,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   // error/partial result, and clear only this read's own progress on completion.
   const preserveNotice=['partial','error'].includes(appStatus.element.dataset.state??'');
   let readNotice=preserveNotice?undefined:appStatus.begin('home');
+  if(!hadView&&readNotice)appStatus.show('loading','明細を読み込んでいます…',false,{scope:readNotice});
   const indicator=document.getElementById('payroll-data-freshness');
   const freshness=hadView?'rechecking':'checking';
   if(indicator){indicator.textContent=dashboardFreshnessLabel(freshness);indicator.dataset.freshness=freshness;}
@@ -733,6 +736,6 @@ if(refreshActions&&!refreshActions.querySelector('#payroll-refresh-data')) {
  control.append(state,refresh);refreshActions.prepend(control);
 }
 void refreshDashboard();
-scope.blockWhile(()=>deletionBusy()||exportingSideZip||pendingDownloads>0);
+scope.blockWhile(()=>deletionBusy()||exportingSideZip);
 }
 registerPage('main',mountScreen);

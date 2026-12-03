@@ -69,6 +69,7 @@ const downloadLink=$<HTMLAnchorElement>('download-pdf');
 // A preview permits initiating an operation, not bypassing its live verification.
 function canUseRecord():boolean{return (verification==='ready'||verification==='preview')&&editAuthorized();}
 function discardUnauthorizedRecord():void{
+ scope.syncNavigation();
  record=undefined;saveFailure="";saveNeedsReload=false;editRecovery=null;editor.hidden=true;recheckButton.hidden=true;form.reset();
  $('record-name').textContent='';$('record-details').textContent='';
  historyReview.querySelector('ul')!.replaceChildren();historyReview.hidden=true;
@@ -182,6 +183,7 @@ function effectiveValues():Record<string,string>{
 }
 function clearRetryableSaveFailure():void{if(!saveNeedsReload)saveFailure="";}
 function updateUI(): void {
+  scope.syncNavigation();
   if (!scope.active||!record) return;
   if(!editAuthorized()){verification='failed';discardUnauthorizedRecord();return;}
   const zeroCount=zeroInputTargets(getValues()).length;
@@ -510,8 +512,8 @@ downloadLink.addEventListener('click',async event=>{
   const objectUrl=URL.createObjectURL(pdf);
   try{const anchor=document.createElement('a');anchor.href=objectUrl;anchor.download=safePdfFileName(target.fileName);document.body.append(anchor);anchor.click();anchor.remove();}
   finally{window.setTimeout(()=>URL.revokeObjectURL(objectUrl),60_000);}
-  appStatus.success('PDFのダウンロードを開始しました');
- }catch(error){if(!authorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}showError(`PDF原本を取得できませんでした：${error instanceof Error?error.message:String(error)}`,noticeReason(error));}
+  if(scope.active)appStatus.success('PDFのダウンロードを開始しました');
+ }catch(error){if(!scope.active)return;if(!authorized()||authorizationFailure(error)){discardUnauthorizedRecord();return;}showError(`PDF原本を取得できませんでした：${error instanceof Error?error.message:String(error)}`,noticeReason(error));}
  finally{pdfDownloading=false;}
 });
 async function verifyRecord(id:number,yearHint?:string,initialDisplay=false):Promise<void>{
@@ -555,7 +557,9 @@ void (async () => {
  const yearHint=originParams.get('hintYear')??undefined;
  const perf=beginPerfOperation('payroll-edit-preview');let completed=false;
  try{
-  await perf.measure('edit-access',()=>cloudVault());
+  await perf.measure('edit-access',()=>cloudVault(()=>{
+   if(scope.active)appStatus.loading('OneDriveへの接続を確認しています…');
+  }));
   if(!scope.active)return;
   const session=captureOperationAuthorization(),unlocked=capturePdfHandoffAuthorization();
   editAuthorized=()=>session()&&unlocked();
@@ -569,6 +573,6 @@ void (async () => {
  recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionConfirming&&!employerRefreshing)void verifyRecord(id,yearHint);});
  if(verification!=='preview')await verifyRecord(id,yearHint,true);
 })();
-scope.blockWhile(()=>!leavingAfterSave&&(saving||deletionConfirming||pdfDownloading));
+scope.blockWhile(()=>!leavingAfterSave&&(saving||deletionConfirming));
 }
 registerPage('edit',mountScreen);

@@ -423,6 +423,7 @@ function passphraseReady():boolean{
  return pair&&!short&&!same;
 }
 function updateButtons(): void {
+  scope.syncNavigation();
   settingsNavigation?.setBusy(busy);
   updateEmployerButtons();
   updateBulkControls();

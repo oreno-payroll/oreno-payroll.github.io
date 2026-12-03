@@ -358,6 +358,12 @@ export class PayrollVault {
   const display=this.currentDisplayYears();
   return display&&display.index.years.every(year=>display.docs.has(year))?this.recordsFromDocuments(display.docs):null;
  }
+ /** A display-only snapshot, including already available years during a wider read.
+  * The closure uses the existing generation/identity checks and the exact display object. */
+ captureUploadDisplay():{records:CloudRecord[];complete:boolean;current:()=>boolean}|null {
+  const display=this.currentDisplayYears();
+  return display?{records:this.recordsFromDocuments(display.docs),complete:display.index.years.every(year=>display.docs.has(year)),current:()=>this.currentDisplayYears()===display}:null;
+ }
  /** Publish only a complete, authenticated directory for the current vault. */
  async rememberPeopleNavigation(path:string[],data:unknown,epoch:string,key:CryptoKey,salt:string):Promise<void>{
   if(!this.key||this.key!==key||this.salt!==salt||!this.snapshotScope||this.index.rotation||epoch!==mutationEpoch()||!same(path,this.pathFor(this.index,'year-end-assist')))return;

@@ -30,6 +30,15 @@
     if (event.key === key || event.key === null) sync(read());
   });
   const syncScreen=()=>sync(root.dataset.theme === 'dark' ? 'dark' : 'light');
-  document.addEventListener('DOMContentLoaded', syncScreen);
+  document.addEventListener('DOMContentLoaded', () => {
+    syncScreen();
+    // The canonical entry removes this static notice when its router starts.
+    // If the module graph failed, show an actionable error instead of spinning.
+    const startup = document.getElementById('payroll-startup-status');
+    if (startup) {
+      startup.dataset.state = 'error';
+      startup.querySelector('.app-status__message')!.textContent = '画面を読み込めませんでした。再読み込みしてください。';
+    }
+  });
   document.addEventListener('payroll:screen-mounted',syncScreen);
 })();

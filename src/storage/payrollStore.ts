@@ -91,13 +91,14 @@ export interface DashboardLoadOptions {
  allYears?:boolean;
  onRegisteredYears?:(years:string[])=>void;
  onProgress?:(status:string)=>void;
+ canStartupReconnect?:()=>boolean;
  onEmployerDirectory?:(directory:EmployerEntry[])=>void;
 }
 /** Dashboard startup reuses only the freshly verified index, never for saving or editing. */
 export async function loadRecordSummaries(options?:DashboardLoadOptions):Promise<SavedPayrollSummary[]> {
  if(!options){const vault=await cloudVault();return vault.refresh(freshReadOnlyOptions);}
  const start=performance.now();
- const vault=await cloudVault(()=>options.onProgress?.('OneDriveへの接続を確認しています…'));
+ const vault=await cloudVault(()=>options.onProgress?.('OneDriveへの接続を確認しています…'),options.canStartupReconnect);
  const perf=beginPerfOperation('payroll-dashboard-load');let completed=false;
  try{
   const display=await perf.measure('dashboard-years',()=>vault.loadDisplayYears(options.priorityYears??[],options.allYears??options.priorityYears===undefined,options.forceFresh,(loaded,total)=>{

@@ -246,3 +246,21 @@ Gitフック・パターン検査・Gitleaks・辞書でも任意の個人情報
 ブラウザの DevTools Console で `sessionStorage.setItem('payroll-perf-diagnostics', '1')` を一度実行し、Console のログ保持を有効にする。同一タブ内ではページ移動後も有効。`[Payroll transfer]` は Graph 照会・暗号ファイル転送の各試行の終了時に自動出力し、`[Payroll retry]` は再試行、`[Payroll performance]` は対応済み操作の集計を表す。年度表示は `payroll-dashboard-load`（必要年度の取得・再利用）で集計します。原本取得は `payroll-pdf-verified`（元の画面での照合・取得）と `payroll-pdf-direct`（閲覧画面の直接取得）で区別し、参照がない場合の明細取得と原本取得の時間を集計する。転送の `category` は固定の分類（folder、index、profile、annual、original、lock、other）であり、経路から特定できない照会は other とする。すべて JSON 文字列なのでページ移動後も展開操作は不要。通信時間は並列通信を含む合計で、操作の実経過時間とは異なる。HTTP 応答を受け取ったこと自体は業務処理の成功を意味しない。Microsoft 認証ライブラリ内部の通信やブラウザのプリフライトは対象外。
 
 終了時は `sessionStorage.removeItem('payroll-perf-diagnostics')` を実行する。診断には通信種別・HTTP メソッド・状態・経過時間・件数・定義済み工程名だけを出力し、URL、認証情報、ファイル名、明細内容は出力しない。
+
+### 改修ZIPの納品前検証（開発担当者向け）
+
+`AGENTS.md` の納品条件に従い、変更対象のみをステージしてから、リポジトリの外に正式ZIPを出力する。
+
+```bash
+bash scripts/create-patch.sh "$HOME/Downloads/payroll-patch.zip"
+```
+
+完全なGit履歴、CIに適合するNode.js/npm、Python 3、Gitleaks、ZIP/UnZIPが必要。依存・Chromiumは隔離環境で準備する。個別禁止語句が設定済みなら監査に利用し、必須の非公開辞書監査は既存のGitフック・main専用CIで維持する。元の作業ツリーや起動済みlocalhostは変更しない。第1検証に成功してから一時ZIPを作成し、別の隔離環境で実ZIPの適用と全検証を再実行する。いずれかが失敗すれば正式ZIPは出力されない。既存の同名ZIPは上書きしない。
+
+受領者は基準HEADと変更のない作業ツリーで、実際に配布されたZIPから適用スクリプトを実行する。
+
+```bash
+bash -c 'set -euo pipefail; Z="$HOME/Downloads/payroll-patch.zip"; if [[ ! -s "$Z" ]]; then echo "ZIPが見つかりません: $Z" >&2; exit 1; fi; unzip -p "$Z" apply-payroll-patch.sh | bash -s -- "$Z" "$HOME/Documents/payroll"'
+```
+
+適用は対象treeを照合し、変更をステージする（コミット・Push・公開はしない）。検証失敗時はステージ済みの変更を保持し、同じZIPを再実行して検証から再開できる。別の変更がある場合は停止する。正式ZIPの生成成功はGitHub CI・実OneDrive・公開完了を意味しない。

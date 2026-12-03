@@ -62,7 +62,7 @@ const backup=readFileSync(new URL('../src/backup.ts',import.meta.url),'utf8');
 assert.match(auth,/cacheLocation:'localStorage'/);
 assert.match(auth,/forceRefresh:true/);
 assert.doesNotMatch(auth,/window\.confirm\('Microsoftの再認証が必要です/);
-assert.match(auth,/await token\(\);\s+const scope=sessionScope/,'automatic unlock must first check current MSAL token');
+assert.match(auth,/await token\(false,true\);\s+const scope=sessionScope/,'automatic unlock must first check current MSAL token');
 assert.match(auth,/app\.loginRedirect\(\{scopes:SCOPES,prompt:'select_account'\}\)/,'explicit switch still prompts');
 assert.match(auth,/await reconnectMicrosoftAccount\(\)/);
 assert.match(backup,/state\.status==='connected'/);

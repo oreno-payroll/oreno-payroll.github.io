@@ -1,3 +1,4 @@
+import {describeUploadDuplicates} from '../src/ui/duplicateResult.ts';
 import {noticeReason} from '../src/ui/notificationHistory.ts';
 import {clearInlineError,showInlineError} from '../src/ui/feedback.ts';
 /** Execute the production upload click handler with deterministic UI and storage doubles. */
@@ -42,6 +43,26 @@ for(const mode of ['prewrite','partial','uncertain','completed','success'])for(c
  if(mode==='prewrite'){assert.equal(c.saveButton.disabled,false);assert.equal(c.uploadSaveRecoveryRequired,false);assert.match(c.saveStatus.textContent,/再試行/);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.uploadRecovery.hidden,true);}
  else{assert.equal(c.saveButton.disabled,true);assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.match(c.uploadRecoveryStatus.textContent,mode==='partial'?/書き込み開始後/:mode==='uncertain'?/結果が不明/:/保存・照合は完了/);c.uploadRecoveryRecheck.click();await tick();assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.saveButton.disabled,false);assert.equal(c.recoverAcrossMonths,true);assert.equal(c.entries[0].form,f.forms[0]);}
 }
+// Run the actual save completion handler with pre-excluded entries and a
+// storage result that may discover additional duplicates. Known duplicates
+// must never appear in the post-save list or block the usual navigation.
+for(const [saved,late] of [[2,[]],[1,[{fileName:'stored.pdf',originalFileName:'new-2.pdf',reason:'saved-pdf'}]],[0,[{fileName:'new-1.pdf',reason:'saved-period'},{fileName:'new-2.pdf',reason:'saved-pdf'}]]]){
+ const f=fixture('success',4),c=f.ctx,notices=[],rows=[];
+ for(const [i,entry] of c.entries.entries())Object.defineProperty(entry.file,'name',{value:['known.pdf','copy.pdf','new-1.pdf','new-2.pdf'][i]});
+ c.duplicateReasons=()=>new Map([['0','saved-pdf']]);c.duplicated=()=>new Map([['1','0']]);
+ c.candidates=()=>c.entries.filter(e=>!c.duplicateReasons().has(e.id)&&!c.duplicated().has(e.id));
+ c.saveRecordsSkippingDuplicates=async records=>{assert.deepEqual(Array.from(records,r=>r.originalFileName),['new-1.pdf','new-2.pdf']);return {saved,skipped:late};};
+ c.describeUploadDuplicates=describeUploadDuplicates;c.saveDuplicates.hidden=true;c.saveDuplicateTitle={textContent:''};
+ c.saveDuplicateList={replaceChildren(...children){rows.push(...children);}};
+ c.document={createElement:()=>({textContent:'',children:[],append(...children){this.children.push(...children);}})};
+ c.rememberNavigationNotice=notice=>notices.push(notice);c.recordNotification=(...args)=>notices.push(args);
+ const pending=c.saveButton.click();f.ready.resolve();await pending;
+ assert.equal(f.stats().redirects,late.length?0:1);assert.equal(c.saveDuplicates.hidden,!late.length);
+ assert.deepEqual(rows.map(r=>r.children[0].textContent),late.map(r=>r.originalFileName||r.fileName));
+ if(late.length){assert.equal(c.saveDuplicateTitle.textContent,`保存対象外となったPDF：${late.length}件`);assert.equal(c.saveStage.textContent,saved?'OneDriveへの保存完了':'新しく保存する明細はありません');assert.equal(notices.length,saved?1:0);}
+ else{assert.equal(notices.length,1);assert.equal(notices[0].operation,'upload-saved');assert.equal(notices[0].count,saved);}
+}
+console.log('PASS: known duplicates do not block navigation; only new storage skips require confirmation');
 for(const mode of ['finance','finance-detached']){
  const f=fixture(mode),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
  assert.match(c.saveRecoveryStatus?.textContent??c.uploadRecoveryStatus.textContent,/給与明細は保存済み/);

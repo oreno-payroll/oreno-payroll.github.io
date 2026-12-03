@@ -632,6 +632,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     const nextSaved = accepted?accepted.records:await loadRecordSummaries({
       onEmployerDirectory:directory=>{nextDirectory=directory;},
       forceFresh:forceFresh||dashboardStale,
+      ...(!hadView&&!forceFresh&&!selection?{canStartupReconnect:()=>scope.active&&!dashboardHasView}:{}),
       priorityYears:hadView&&!forceFresh&&!dashboardStale?[String(preferred)]:[String(preferred),String(preferred-1)],
       allYears,onRegisteredYears:years=>{nextYears=years;},
       onProgress:message=>{

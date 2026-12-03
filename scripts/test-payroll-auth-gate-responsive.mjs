@@ -57,7 +57,7 @@ async function simulate(mode){
  const callbacks=new Map();let msalResolve,msalReject;
  const msal=new Promise((resolve,reject)=>{msalResolve=resolve;msalReject=reject;});
  let loaded=0,reloads=0,remembered=0,errors=[];
- const ctx={fakeUi:ui,Promise,Error,
+ const ctx={fakeUi:ui,Promise,Error,canStartupReconnect:undefined,
   getMsal:()=>msal,account:()=>({homeAccountId:'SYNTHETIC'}),token:async()=>{if(mode==='failure')throw new Error('simulated HTTP 503');return 'synthetic-token';},
   showRememberedOption:()=>{remembered++;return Promise.resolve();},
   clearGateError:e=>{e.hidden=true;e.textContent='';},

@@ -13,7 +13,7 @@ assert.match(edit,/if \(!record \|\| saving \|\| deletionConfirming \|\| employe
 assert.match(edit,/subject:`残す明細：\$\{employerDisplayName\(employerDirectory,updated\.employerId,updated\.form\.job\)\}/);
 assert.match(edit,/一覧・収入情報から除外する明細：\$\{conflicts\.length\}件/);
 assert.match(edit,/employerDisplayName\(employerDirectory,c\.employerId,c\.period\.split/);
-assert.match(upload,/describeUploadDuplicates\(\[\.\.\.previewSkipped,\.\.\.result\.skipped\]/);
+assert.match(upload,/describeUploadDuplicates\(result\.skipped\)/);
 assert.match(upload,/saveDuplicates\.hidden=false/);
 assert.match(upload,/if\(!skipped\) \{[\s\S]*?rememberNavigationNotice\([\s\S]*?navigatePage\('\.\/index\.html'\)/);
 assert.match(upload,/leavingAfterSave = true;scope\.syncNavigation\(\)/);
@@ -31,10 +31,9 @@ assert.deepEqual(describeUploadDuplicates([
  {fileName:'stored-a.pdf',originalFileName:'original-a.pdf',reason:'saved-pdf'},
  {fileName:'stored-b.pdf',originalFileName:'original-b.pdf',reason:'saved-period'},
  {fileName:'stored-c.pdf',reason:'batch-period'},
-], [{fileName:'duplicate.pdf',firstFileName:'first.pdf'}]), [
+]), [
  {fileName:'original-a.pdf',reason:'OneDriveに同一PDF原本が登録済み'},
  {fileName:'original-b.pdf',reason:'OneDriveに同じ勤務先・対象年月・種別の明細が登録済み'},
  {fileName:'stored-c.pdf',reason:'今回の保存対象に同じ勤務先・対象年月・種別の明細がある'},
- {fileName:'duplicate.pdf',reason:'今回のアップロード内の同一PDF（先に追加: first.pdf）'},
 ]);
 console.log('PASS: v22 save no-op, explicit conflict, duplicate details, navigation and role-based colors');

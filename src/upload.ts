@@ -17,7 +17,7 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import { createCoordinateDiagnostic } from "./pdf/diagnostic";
 import { redactCoordinateDiagnostic } from "./pdf/redactDiagnostic";
 import { parsePayroll, type PdfTextCell, type PayrollParseResult } from "./pdf/payrollParser";
-import { saveRecordsSkippingDuplicates, recordSignature, type SavedPayrollRecordInput, type SkippedPayroll } from "./storage/payrollStore";
+import { saveRecordsSkippingDuplicates, recordSignature, type SavedPayrollRecordInput } from "./storage/payrollStore";
 import type {CloudRecord,PayrollVault} from "./cloud/vault";
 import type {PayrollWriteState} from "./cloud/graph";
 import { cloudVault,captureOperationAuthorization,tryResumeCloudVault } from "./cloud/auth";
@@ -1152,10 +1152,6 @@ saveButton.addEventListener("click", async () => {
     if(!duplicateBaselineCurrent()||!authorized()||(!(unchanged&&before===zeroCandidatesFingerprint(after))&&!initialDefaultOnly))
       throw new Error('勤務先または接続状態を確認してから再試行してください。');
     const previewReasons=duplicateReasons();
-    const previewSkipped:SkippedPayroll[]=entries.flatMap(entry=>{
-     const reason=previewReasons.get(entry.id);
-     return !duplicated().has(entry.id)&&reason&&reason!=='ambiguous'?[{fileName:entry.file.name,reason}]:[];
-    });
     if(uploadLockState){
       showSaveProgress({phase:0,title:'保存ロックを確認中…',count:'',percent:null});
       await (await cloudVault()).reconcileUploadLock(uploadLockState);
@@ -1218,11 +1214,9 @@ saveButton.addEventListener("click", async () => {
       }
     });
     recoverAcrossMonths=false;
-    const duplicateOwnersAtSave=duplicated();
-    const skippedDetails=describeUploadDuplicates([...previewSkipped,...result.skipped],[...duplicateOwnersAtSave].map(([duplicateId,firstId])=>({
-      fileName:entries.find(entry=>entry.id===duplicateId)?.file.name??'名前不明',
-      firstFileName:entries.find(entry=>entry.id===firstId)?.file.name??'名前不明',
-    })));
+    // Entries excluded by the preview never reached storage. Only newly skipped
+    // save candidates need an explicit confirmation after saving.
+    const skippedDetails=describeUploadDuplicates(result.skipped);
     const skipped=skippedDetails.length;
     if(skipped){
       saveDuplicateTitle.textContent=`保存対象外となったPDF：${skipped}件`;
@@ -1255,7 +1249,7 @@ saveButton.addEventListener("click", async () => {
       saveButtonLabel.textContent='重複確認済み';
       saveStatus.hidden=false;
     }
-    // 重複がなければ従来どおり自動帰還。重複があればファイル名と理由を画面に残す。
+    // 保存時に新たに判明した重複だけ確認画面に残す。事前除外済みなら自動帰還。
     leavingAfterSave = true;scope.syncNavigation();
     if(skipped&&result.saved&&authorized())recordNotification('upload-saved','success');
     if(!skipped) {

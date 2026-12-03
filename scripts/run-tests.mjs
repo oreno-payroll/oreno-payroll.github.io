@@ -14,6 +14,7 @@ const tests = [
   'scripts/test-payroll-settings-diagnostic.mjs',
   'scripts/test-payroll-notification-outcomes.mjs',
   'scripts/test-ci-security-gates.mjs',
+  'scripts/test-delivery-gate.mjs',
   'scripts/test-security-pipeline.mjs',
   'scripts/test-pr-merge-target.mjs',
   'scripts/test-pr-workflow-locked.mjs',

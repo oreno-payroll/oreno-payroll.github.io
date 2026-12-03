@@ -1,3 +1,5 @@
+import {payrollPeriodRelation,type PayrollPeriodIdentity} from "../storage/payrollValidation.ts";
+
 /** PDF取り込み画面の純粋な状態判定。IndexedDBやUIに依存しない。 */
 export interface HashedEntry { id: number; hash?: string }
 /** 先に追加されたファイルを優先し、後続の同一PDFだけを重複扱いにする。 */
@@ -11,6 +13,27 @@ export function duplicateOwners<T extends HashedEntry>(items: readonly T[]): Map
     else duplicates.set(item.id, first);
   }
   return duplicates;
+}
+/** Display-only classification. Authoritative storage checks remain mandatory. */
+export type UploadDuplicateReason = 'saved-pdf'|'saved-period'|'batch-period'|'ambiguous';
+interface PreviewEntry extends HashedEntry,PayrollPeriodIdentity {status:string}
+interface PreviewRecord extends PayrollPeriodIdentity {fileHash?:string}
+export function previewUploadDuplicates(entries:readonly PreviewEntry[],saved:readonly PreviewRecord[],complete=true):Map<number,UploadDuplicateReason> {
+ const result=new Map<number,UploadDuplicateReason>(),copies=duplicateOwners(entries);
+ const hashes=new Set(saved.map(record=>record.fileHash).filter(Boolean));
+ const accepted:PreviewEntry[]=[];
+ for(const entry of entries){
+  if(entry.hash&&hashes.has(entry.hash)){result.set(entry.id,'saved-pdf');continue;}
+  if(!complete||copies.has(entry.id)||!['ready','no-text'].includes(entry.status)||!entry.hash)continue;
+  const {job,kind,targetMonth}=entry.form;
+  if(!['main','side'].includes(job)||!['salary','bonus'].includes(kind)||!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetMonth))continue;
+  const stored=saved.map(record=>payrollPeriodRelation(record,entry)),batch=accepted.map(record=>payrollPeriodRelation(record,entry));
+  if(stored.includes('ambiguous')||batch.includes('ambiguous'))result.set(entry.id,'ambiguous');
+  else if(stored.includes('same'))result.set(entry.id,'saved-period');
+  else if(batch.includes('same'))result.set(entry.id,'batch-period');
+  else accepted.push(entry);
+ }
+ return result;
 }
 /** PDF.jsの例外名とメッセージを分類。原本の内容をエラー表示へ転写しない。 */
 export function pdfFailureMessage(error: unknown): string {

@@ -36,7 +36,6 @@
   .edit-page .review-panel { padding:15px 13px; }
 }
 .edit-page .review-panel .form-section:first-child { margin-top: 0; }
-.edit-page .review-panel .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .vault-bottom { position: sticky; bottom: 9px; z-index: 2; margin-top: 15px; }
 .edit-page .vault-bottom { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px 20px; }
 .vault-bottom__status { min-width: 0; }
@@ -49,7 +48,6 @@
   .vault-page { padding: 18px 0 60px; }
   .vault-section { padding: 19px 16px; }
   .edit-page { padding-top:15px; }
-  .edit-page .review-panel .form-grid { grid-template-columns: 1fr; }
   .vault-bottom { position:static; }
   .edit-page .vault-bottom { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px 10px; }
   .edit-save-actions #edit-save { min-height:44px; padding:8px 12px; }

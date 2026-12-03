@@ -58,6 +58,7 @@ assert.equal(first.shardVersions.size,4,'verified ETags stay in the live vault')
  assert.equal(JSON.stringify(await v.readEmployerDirectory(true)),JSON.stringify([employer]));assert.equal(calls.read.length+calls.list.length+calls.meta.length,0,'directory-only entry and revisit reuse the unlocked index');
  let readStarts=0;reset();await v.loadDisplayYears(['2026','2025'],false,false,undefined,()=>readStarts++);assert.equal(readStarts,1);assert.deepEqual(calls.read.sort(),['payroll/statements/2025.enc','payroll/statements/2026.enc']);
  assert.equal(v.previewUploadBaseline(),null,'partial display cannot propose a complete baseline');
+ const partial=v.captureUploadDisplay();assert.equal(partial.complete,false);assert.equal(partial.records.length,2);assert.equal(partial.current(),true);
  reset();await v.loadDisplayYears(['2026'],false,false,undefined,()=>readStarts++);assert.equal(readStarts,1,'memory-only display must not announce a read');assert.equal(calls.read.length+calls.list.length+calls.meta.length,0);
  const annualPath='payroll/statements/2024.enc',oldAnnual=files.get(annualPath);
  reset();await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});
@@ -80,9 +81,10 @@ assert.equal(preview.record.id,2026);assert.equal(preview.record.originalId,unde
 assert.equal(calls.read.length+calls.meta.length+calls.list.length,0,'preview performs no Graph I/O in the same vault');
 preview.record.form.targetMonth='1900-01';assert.equal((await api.previewRecordSummary(2026)).record.form.targetMonth,'2026-05');
 assert.equal(after.previewUploadBaseline().length,4,'complete display may propose upload candidates only');
+ const captured=after.captureUploadDisplay();assert.equal(captured.complete,true);assert.equal(captured.current(),true);assert.equal(captured.records.length,4);reset();await after.loadDisplayYears([],true);assert.equal(calls.read.length+calls.meta.length+calls.list.length,0);assert.equal(captured.current(),false,'replacement display invalidates the captured object');
 assert.equal(await api.previewRecordSummary(999),null);assert.equal(await api.previewRecordSummary(-1),null);
 clockOffset=3600_000;try{assert.equal(after.previewUploadBaseline().length,4);assert.equal((await api.previewRecordSummary(2026)).record.id,2026);}finally{clockOffset=0;}
-epoch='mutation';assert.equal(await api.previewRecordSummary(2026),null);assert.equal(after.previewUploadBaseline(),null);
+const currentDisplay=after.captureUploadDisplay();epoch='mutation';assert.equal(currentDisplay.current(),false);assert.equal(await api.previewRecordSummary(2026),null);assert.equal(after.previewUploadBaseline(),null);
 reset();await after.readEmployerDirectory(true);assert.equal(calls.read.length,1,'mutation invalidates initial directory cache');assert.equal(after.previewUploadBaseline(),null,'directory-only coverage is not complete');await after.loadDisplayYears([],true);
 // Restore the fixture epoch and repopulate display coverage for subsequent scenarios.
 epoch='fixture-epoch';await after.refresh({forceFresh:true});
@@ -326,12 +328,14 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
 {
  const source=src('src/edit.ts'),start=source.indexOf("void (async () => {",source.indexOf("async function verifyRecord(")),tail=source.slice(start,source.indexOf('scope.blockWhile(',start)).replace('void (async () => {','globalThis.done=(async () => {');
  for(const preview of [true,false]){
-  let reads=0,paints=0;const notices=[];
+  let reads=0,paints=0,releaseAccess;const notices=[];
   const ctx={scope:{active:true},appStatus:{loading(){notices.push('loading');},clear(){notices.push('clear');},show(kind){notices.push(kind);}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
-   beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}}),cloudVault:async()=>({}),captureOperationAuthorization:()=>()=>true,capturePdfHandoffAuthorization:()=>()=>true,
+   beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}}),cloudVault:async(onConnectStart)=>{if(!preview){onConnectStart?.();await new Promise(resolve=>{releaseAccess=resolve;});}return {};},captureOperationAuthorization:()=>()=>true,capturePdfHandoffAuthorization:()=>()=>true,
    previewRecordSummary:async()=>preview?{record:{id:7},directory:[]}:null,renderRecord(){paints++;},discardUnauthorizedRecord(){throw Error('unexpected lock');},showError(){throw Error('unexpected startup failure');},noticeReason(){},recheckButton:{addEventListener(){}},verifyRecord:async()=>{reads++;}};
-  runInNewContext(strip(tail),ctx);await ctx.done;
-  assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);assert.deepEqual(notices,preview?['clear']:[],'warm preview never starts a loading notice; cold verification owns its progress');
+  runInNewContext(strip(tail),ctx);
+  if(!preview){assert.deepEqual(notices,['loading'],'cold access shows progress before the vault is ready');assert.equal(reads,0);releaseAccess();}
+  await ctx.done;
+  assert.equal(paints,preview?1:0);assert.equal(reads,preview?0:1);assert.deepEqual(notices,preview?['clear']:['loading'],'warm preview remains silent; cold access hands progress to verification');
  }
  assert.match(source,/updateRecordMetadata\(updated, conflicts, recordSignature\(record\),stage=>/);
  assert.match(source,/employerDirectorySignature\(employerDirectory\),writeState,plan=>\{attempt\.plan=plan;\}\);/);

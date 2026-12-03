@@ -24,7 +24,7 @@ for(const page of ['home','edit']){
   const confirmed={records:[],directory:[],epoch:"synthetic",isCurrent:()=>true};
   class Partial extends Error{stage='original-trash';}
   const trigger={isConnected:true,disabled:false,focus(){}};
-  const ctx={record,saved:[record],saving:false,deletionConfirming:false,confirmingDeletion:false,deletionNeedsReload:false,saveNeedsReload:false,leavingAfterSave:false,pdfDownloading:false,employerRefreshing:false,employerDirectory:[],dashboardLoading:false,dashboardStale:false,exportingSideZip:false,deletingRecordIds:new Set(),deletionBusy:()=>ctx.confirmingDeletion||ctx.deletingRecordIds.size>0,
+  const ctx={scope:{syncNavigation(){}},record,saved:[record],saving:false,deletionConfirming:false,confirmingDeletion:false,deletionNeedsReload:false,saveNeedsReload:false,leavingAfterSave:false,pdfDownloading:false,employerRefreshing:false,employerDirectory:[],dashboardLoading:false,dashboardStale:false,exportingSideZip:false,deletingRecordIds:new Set(),deletionBusy:()=>ctx.confirmingDeletion||ctx.deletingRecordIds.size>0,
    captureOperationAuthorization:()=>()=>auth,editAuthorized:()=>auth,canUseRecord:()=>auth,authEpoch:()=>1,recordSignature:r=>JSON.stringify(r),deletionLabel:()=>record.fileName,employerDisplayName:()=> 'Synthetic',deleteButton:trigger,updateUI(){},updateDeletionControls(){},render(){},
    confirmOperation:(request,g)=>{modal++;assert.equal(request.title,'給与明細を削除');guard=g;return new Promise(r=>resolve=r);},
    deleteRecords:async targets=>{writes++;assert.equal(targets.length,1);assert.equal(targets[0].id,7);assert.equal(targets[0].signature,JSON.stringify(record));if(scenario==='failure')throw new Error('fixture');if(scenario==='partial')throw new Partial('fixture');return confirmed;},

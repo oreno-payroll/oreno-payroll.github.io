@@ -38,8 +38,10 @@ assert.match(annualCommit,/const writeKey=this\.unlocked\(\),writeSalt=this\.sal
 assert.doesNotMatch(html,/IndexedDBへ保存します/,'stale persistence instructions must not return');
 assert.match(upload,/saveElapsed\.textContent/);
 assert.doesNotMatch(upload,/通信応答を待っています|OneDriveの応答待ち/);
-// SPA screen listeners are scoped so leaving and returning does not accumulate guards.
-assert.match(upload,/scope\.on\(document,'click',event=>\{\s*if\(!saving[\s\S]*?event\.preventDefault\(\);notice\('info',[^\n]+\);\s*\},true\);/,'block navigation while saving in the screen-scoped capture listener');
+// SPA navigation uses the screen's shared busy predicate instead of the obsolete link-only click guard.
+assert.match(upload,/scope\.blockWhile\(\(\)=>!leavingAfterSave&&\(saving\|\|reading\|\|diagnosticCopyPending\)\);/,'block SPA navigation while saving, reading or copying a diagnostic until safe to leave');
+assert.match(upload,/function updateSaveState\(\): void \{\s*scope\.syncNavigation\(\);/,'reflect the busy predicate in navigation controls as save state changes');
+assert.doesNotMatch(upload,/scope\.on\(document,'click',event=>\{\s*if\(!saving/,'do not restore the obsolete link-only navigation guard');
 assert.match(upload,/stopSaveClock\(\)/,'clear timer on completion and failure');
 assert.match(upload,/saveFeedback\.classList\.add\('is-complete'\)/);
 assert.match(upload,/saveFeedback\.classList\.add\('is-failed'\)/);

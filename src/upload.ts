@@ -1,4 +1,4 @@
-import {sharedNavigationEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
+import {sharedNavigationEpoch,mutationEpoch,NAVIGATION_MUTATION_KEY} from './cloud/snapshot';
 import {recordNotification,noticeReason} from './ui/notificationHistory';
 import {personalReviewRows,renderReviewConfirmation,PERSONAL_INPUT_CHECK,PERSONAL_ORIGINAL_CHECK} from './ui/payrollReview';
 import {registerDiagnosticClose} from './ui/recordDiagnostic';
@@ -17,7 +17,8 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import { createCoordinateDiagnostic } from "./pdf/diagnostic";
 import { redactCoordinateDiagnostic } from "./pdf/redactDiagnostic";
 import { parsePayroll, type PdfTextCell, type PayrollParseResult } from "./pdf/payrollParser";
-import { saveRecordsSkippingDuplicates, recordSignature, type SavedPayrollRecordInput } from "./storage/payrollStore";
+import { saveRecordsSkippingDuplicates, recordSignature, type SavedPayrollRecordInput, type SkippedPayroll } from "./storage/payrollStore";
+import type {CloudRecord,PayrollVault} from "./cloud/vault";
 import type {PayrollWriteState} from "./cloud/graph";
 import { cloudVault,captureOperationAuthorization,tryResumeCloudVault } from "./cloud/auth";
 import { inspectUploadRecovery, requireSafeUploadRecovery, uploadRecoveryAttempt, uploadRecoveryMessage, type UploadRecoveryAttempt } from "./storage/uploadRecovery";
@@ -29,7 +30,7 @@ import {currentEmployer,renderEmployerSelect,employerDisplayName} from './ui/emp
 import {emptyOptionalAmounts,prepareOptionalZeros} from './storage/payrollZeroResolution';
 import { verifyPdfBytes } from "./storage/pdfIntegrity";
 import { storedPdfName } from "./storage/fileNaming";
-import { duplicateOwners, pdfFailureMessage, shortFileName } from "./pdf/uploadWorkflow";
+import { duplicateOwners, previewUploadDuplicates, type UploadDuplicateReason, pdfFailureMessage, shortFileName } from "./pdf/uploadWorkflow";
 import { showInlineError, clearInlineError } from "./ui/feedback";
 import {describeUploadDuplicates} from "./ui/duplicateResult";
 
@@ -99,6 +100,36 @@ let employerLoadFailed=false;
 let employerRefreshRequested=false;
 let employerManageOpened=false;
 let employerObservedEpoch=sharedNavigationEpoch();
+let duplicateBaseline:{records:CloudRecord[];complete:boolean;current:()=>boolean;authorized:()=>boolean}|undefined;
+function recoveryUpload():boolean{return recoverAcrossMonths||Boolean(uploadLockState)||uploadSaveRecoveryRequired||uploadSaveRecoveryChecking;}
+function duplicateBaselineCurrent():boolean{
+ return recoveryUpload()||Boolean(duplicateBaseline&&duplicateBaseline.complete&&duplicateBaseline.current()&&duplicateBaseline.authorized());
+}
+function duplicateReasons():Map<number,UploadDuplicateReason>{
+ if(recoveryUpload()||!duplicateBaseline||!duplicateBaseline.current()||!duplicateBaseline.authorized())return new Map();
+ return previewUploadDuplicates(entries,duplicateBaseline.records,duplicateBaseline.complete);
+}
+function duplicateReasonLabel(reason:UploadDuplicateReason):string{
+ switch(reason){
+  case 'saved-pdf':return '登録済み（保存対象外）';
+  case 'saved-period':return '同じ年月の明細が登録済み';
+  case 'batch-period':return '今回の明細と重複（保存対象外）';
+  case 'ambiguous':return '勤務先の確認が必要';
+ }
+}
+function refreshDuplicateIfNeeded():void{
+ if(scope.active&&entries.length&&!saving&&!employerLoading&&!employerLoadFailed&&!duplicateBaselineCurrent())void refreshEmployerChoices(false);
+}
+async function loadUploadDisplay(vault:PayrollVault,authorized:()=>boolean,forceFresh:boolean):Promise<EmployerEntry[]>{
+ const epoch=mutationEpoch();
+ const cached=forceFresh?null:vault.captureUploadDisplay();
+ if(cached&&authorized()&&scope.active){duplicateBaseline={...cached,authorized};if(!cached.complete)renderFileList();}
+ const display=await vault.loadDisplayYears([],true,forceFresh);
+ const settled=vault.captureUploadDisplay();
+ if(!scope.active||!authorized()||epoch!==mutationEpoch()||!settled?.complete||!settled.current())throw new Error('登録済み明細の読み込み中に保管庫が変更されました。');
+ duplicateBaseline={...settled,authorized};
+ return display.directory;
+}
 function defaultEmployer(entry:Entry):void{
  if(entry.employerChosen||!employerDirectory)return;
  const next=currentEmployer(employerDirectory,entry.form.job);
@@ -107,17 +138,29 @@ function defaultEmployer(entry:Entry):void{
 /** Initial display may reuse a verified snapshot. Explicit refresh and recovery are live. */
 async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):Promise<boolean>{
  if(employerLoading)return false;
+ if(!saving&&!recoveryUpload()&&(allowPrompt||preserveSelection))duplicateBaseline=undefined;
  employerLoading=true;updateSaveState();
- employerStatus.textContent='勤務先一覧を確認しています…';
+ employerStatus.textContent=entries.length&&!saving&&!recoveryUpload()?'登録済み明細を確認しています…':'勤務先一覧を確認しています…';
  const authorized=captureOperationAuthorization();
  try{
   const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
   if(!scope.active)return false;
   if(!vault){employerStatus.textContent='保管庫を開くと勤務先を選択できます。';return false;}
-  const fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
+  // Read the entire authenticated display coverage once per selection session.
+  // The current SPA cache satisfies this call without remote reads when complete.
+  let fresh:EmployerEntry[];
+  if(entries.length&&!saving&&!recoveryUpload()){
+   fresh=await loadUploadDisplay(vault,authorized,preserveSelection||employerLoadFailed||(allowPrompt&&employerDirectory!==undefined));
+  }else{
+   fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
+   // A file may have been chosen while initial directory loading was in flight.
+   if(entries.length&&!saving&&!recoveryUpload()&&!duplicateBaselineCurrent()){
+    fresh=await loadUploadDisplay(vault,authorized,false);
+   }
+  }
   if(!scope.active||!authorized())return false;
   const before=entries.map(entry=>entry.employerId??null);
-  employerDirectory=fresh;employerLoadFailed=false;employerRefreshRequested=false;
+  employerDirectory=fresh;employerLoadFailed=false;employerRefreshRequested=false;employerObservedEpoch=sharedNavigationEpoch();
   for(const entry of entries){
    // An explicit choice that is no longer valid requires a new selection,
    // never substitute another employer or silently convert it to unassigned.
@@ -132,7 +175,7 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
   render();
   if(allowPrompt&&!saving&&!unchanged)notice('info','勤務先の選択が更新されました。確認して保存してください。');
   return unchanged;
- }catch(error){if(!scope.active)return false;employerLoadFailed=true;employerStatus.textContent='勤務先一覧を確認できませんでした。もう一度読み込んでください。';if(allowPrompt&&!saving){appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
+ }catch(error){if(!scope.active)return false;employerLoadFailed=true;if(!saving&&!recoveryUpload()){duplicateBaseline=undefined;render();}employerStatus.textContent='勤務先・登録済み明細を確認できませんでした。もう一度読み込んでください。';if(allowPrompt&&!saving){appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
  finally{employerLoading=false;if(scope.active)updateSaveState();}
 }
 const readResult = $<HTMLDivElement>("read-result");
@@ -279,7 +322,8 @@ function selectedEntry(): Entry | undefined {
 function duplicated(): Map<number, number> { return duplicateOwners(entries); }
 function candidates(): Entry[] {
   const dup = duplicated();
-  return entries.filter(entry => !dup.has(entry.id));
+  const reasons=duplicateReasons();
+  return entries.filter(entry => !dup.has(entry.id)&&(!reasons.has(entry.id)||reasons.get(entry.id)==='ambiguous'));
 }
 /** 削除されたファイルの処理を中断。保管済みのPDFには作用しない。 */
 function abortEntry(entry: Entry): void {
@@ -338,8 +382,9 @@ function icon(name: string): SVGSVGElement {
 function formatBytes(bytes: number): string {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
-function statusLabel(entry: Entry, zeroConflict=false): { label: string; variant: string } {
+function statusLabel(entry: Entry, zeroConflict=false, reason?:UploadDuplicateReason): { label: string; variant: string } {
   if (duplicated().has(entry.id)) return { label: "同一PDF（保存対象外）", variant: "warning" };
+  if(reason)return {label:duplicateReasonLabel(reason),variant:"warning"};
   if(zeroConflict)return {label:"要確認",variant:"warning"};
   switch (entry.status) {
     case "queued": return { label: "読み取り待ち", variant: "pending" };
@@ -382,6 +427,7 @@ function renderReadProgress(): void {
 }
 function renderFileList(): void {
   renderReadProgress();
+  const reasons=duplicateReasons();
   const previewZeros=zeroCheckbox.checked&&zeroConsentFingerprint===zeroCandidatesFingerprint(candidates());
   const existing=new Map(Array.from(fileList.children).map(row=>[Number((row as HTMLElement).dataset.entryId),row as HTMLLIElement]));
   const activeIds=new Set(entries.map(entry=>entry.id));
@@ -418,7 +464,7 @@ function renderFileList(): void {
     const caption=`${formatBytes(entry.file.size)}${entry.pages?` · ${entry.pages}ページ`:""}${employer?` · ${employerDisplayName(employerDirectory??[],employer.id)}`:""}`;
     if(size.textContent!==caption)size.textContent=caption;
     const status=item.querySelector<HTMLElement>(".file-status")!;
-    const state=statusLabel(entry,previewZeros&&zeroIntroducedWarnings(entry).length>0);
+    const state=statusLabel(entry,previewZeros&&zeroIntroducedWarnings(entry).length>0,reasons.get(entry.id));
     const statusClass=`file-status file-status--${state.variant}`;
     if(status.className!==statusClass)status.className=statusClass;
     if(status.textContent!==state.label)status.textContent=state.label;
@@ -462,6 +508,8 @@ function renderIssues(entry: Entry): void {
     const original = entries.find(item => item.id === duplicated().get(entry.id));
     items.push({ text: `同じPDFが一覧にあります。「${original?.file.name ?? "先に追加したPDF"}」を優先し、このファイルは保存しません。`, severity: "warning" });
   }
+  const duplicateReason=duplicateReasons().get(entry.id);
+  if(duplicateReason)items.push({text:duplicateReasonLabel(duplicateReason)+(duplicateReason==='ambiguous'?'。既存明細と今回の明細の勤務先を確認してください。':'。'),severity:'warning'});
   const unresolvedFields=unresolvedPdfFields(entry),unresolvedWarnings=unresolvedPdfWarnings(entry);
   for (const missing of unresolvedFields) {
     const description = missing.reason === "absent"
@@ -612,7 +660,7 @@ function addFiles(files: File[]): void {
   if(added)resetRetryFeedback();
   render();
   if (rejected) notice("warning",`${rejected}件を追加できませんでした。PDF形式・25MB以下・最大30件をご確認ください。`);
-  if (added) void drainQueue();
+  if (added) {void drainQueue();refreshDuplicateIfNeeded();}
 }
 function toHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -718,6 +766,7 @@ async function inspect(entry: Entry, prepared:PromiseSettledResult<{bytes:ArrayB
     if (entries.includes(entry)) {
       renderFileList();
       if (selectedId === entry.id) renderReview();
+      else {const current=selectedEntry();if(current)renderIssues(current);}
       updateSaveState();
     }
   }
@@ -828,7 +877,7 @@ employerInput.addEventListener('change',()=>{
  if(next&&!employerDirectory.some(x=>x.id===next&&x.role===entry.form.job))return;
  entry.employerChosen=true;
  if(entry.employerId===next)return;
- resetRetryFeedback();entry.employerId=next;setReviewed(entry,false);renderFileList();updateSaveState();
+ resetRetryFeedback();entry.employerId=next;setReviewed(entry,false);renderIssues(entry);renderFileList();updateSaveState();
 });
 $<HTMLAnchorElement>('employer-manage').addEventListener('click',event=>{if(saving||uploadSaveRecoveryChecking){event.preventDefault();return;}employerManageOpened=true;employerRefreshRequested=true;updateSaveState();});
 employerLoad.addEventListener('click',()=>{if(!saving&&!employerLoading&&!uploadSaveRecoveryChecking)void refreshEmployerChoices(true,employerManageOpened);});
@@ -838,9 +887,9 @@ function refreshEmployerOnReturn():void{
  if(!employerRefreshRequested&&epoch===employerObservedEpoch)return;
  void refreshEmployerChoices(false,true).then(()=>{if(!employerLoadFailed&&!employerRefreshRequested)employerObservedEpoch=epoch;if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();});
 }
-scope.on(window,'focus',refreshEmployerOnReturn);
-scope.on(window,'storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
-scope.on(document,'visibilitychange',refreshEmployerOnReturn);
+scope.on(window,'focus',()=>{if(!saving&&!duplicateBaselineCurrent()&&entries.length)render();refreshEmployerOnReturn();refreshDuplicateIfNeeded();});
+scope.on(window,'storage',event=>{if(!saving&&(event.key===NAVIGATION_MUTATION_KEY||event.key===null)){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
+scope.on(document,'visibilitychange',()=>{if(!document.hidden&&!saving){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
 reviewForm.addEventListener("input", event => {
   const target = event.target;
   const entry = selectedEntry();
@@ -936,30 +985,35 @@ function updateFilePickerState(): void {
   dropZone.tabIndex = fileInput.disabled ? -1 : 0;
 }
 function updateSaveState(): void {
+  scope.syncNavigation();
   const locked = saving || uploadSaveRecoveryChecking || selectedEntry()?.status === "reading" || selectedEntry()?.status === "queued" || (selectedId !== null && duplicated().has(selectedId));
   for (const control of Array.from(reviewForm.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input[name],select[name]"))) control.disabled = locked;
   employerInput.disabled=locked||employerLoading||!employerDirectory||!selectedEntry()||!['main','side'].includes(selectedEntry()?.form.job??'');
-  employerLoad.hidden=(employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested)||employerLoading;
-  employerLoad.textContent=employerLoadFailed?'再読み込み':employerDirectory?'勤務先一覧を更新':'保管庫を開く';
-  employerLoad.disabled=locked||employerLoading||!selectedEntry();
+  const duplicateReady=duplicateBaselineCurrent();
+  employerLoad.hidden=(employerDirectory!==undefined&&!employerLoadFailed&&!employerRefreshRequested&&(!entries.length||duplicateReady))||employerLoading;
+  employerLoad.textContent=employerLoadFailed?'再読み込み':employerDirectory?(duplicateReady?'勤務先一覧を更新':'登録済み明細を確認'):'保管庫を開く';
+  employerLoad.disabled=saving||uploadSaveRecoveryChecking||employerLoading||!selectedEntry();
   updateFilePickerState();
   clearButton.disabled = saving || uploadSaveRecoveryChecking;
   for (const button of Array.from(fileList.querySelectorAll<HTMLButtonElement>("button"))) button.disabled = saving || uploadSaveRecoveryChecking;
   uploadRecoveryRecheck.disabled = saving || uploadSaveRecoveryChecking || !uploadSaveRecoveryRequired;
   const pending = entries.some(entry => entry.status === "queued" || entry.status === "reading");
   const uploadable = candidates();
+  const reasons=duplicateReasons();
+  const ambiguous=uploadable.some(entry=>reasons.get(entry.id)==='ambiguous');
   const issueEntries = uploadable.filter(hasReviewIssue);
   const invalidEntry = uploadable.find(entry => formError(entry)||!validEmployerId(entry.employerId));
   const badPdf = uploadable.find(entry => entry.status === "error");
   const unreviewed = issueEntries.filter(entry => !isReviewed(entry));
   const current=selectedEntry();
   const editable=Boolean(current&&!locked&&current.status!=="error");
-  const formIssue=current&&editable?(!validEmployerId(current.employerId)?"勤務先の選択が不正です。":formError(current)):null;
+  const currentCandidate=current&&uploadable.includes(current);
+  const formIssue=current&&editable&&currentCandidate?(!validEmployerId(current.employerId)?"勤務先の選択が不正です。":formError(current)):null;
   validationMessage.hidden=!formIssue;
   validationMessage.textContent=formIssue??"";
   validationMessage.classList.toggle("is-error",Boolean(formIssue));
   renderReviewConfirmation(reviewConfirmation,reviewConfirm,{
-    required:Boolean(current&&(current.status==="ready"||current.status==="no-text")&&!duplicated().has(current.id)&&hasReviewIssue(current)),
+    required:Boolean(current&&currentCandidate&&(current.status==="ready"||current.status==="no-text")&&!duplicated().has(current.id)&&hasReviewIssue(current)),
     approved:Boolean(current&&isReviewed(current)),disabled:!editable||Boolean(formIssue),
     warnings:current?[...validatePayrollForm(current.form).warnings,...(current.status==="no-text"||!current.parsed?.profile||unresolvedPdfWarnings(current).length||unresolvedPdfFields(current).length?["PDF読み取り時の確認事項も原本と照合してください。"]:[])]:[],rows:current?personalReviewRows(current.form):[],
   });
@@ -981,8 +1035,8 @@ function updateSaveState(): void {
     validationMessage.textContent=`未入力の金額を0円にすると検算が一致しません。${zeroIntroducedWarnings(current).join(' ')} 金額を確認するか、0円にするチェックを外してください。`;
     validationMessage.classList.add('is-error');
   }
-  saveButton.disabled = saving || uploadSaveRecoveryRequired || uploadSaveRecoveryChecking || employerLoading || entries.length === 0 || pending || Boolean(badPdf) || Boolean(invalidEntry) || unreviewed.length > 0 || zeroContradictions.length > 0;
-  saveButtonLabel.textContent = "すべて保存";
+  saveButton.disabled = saving || uploadSaveRecoveryRequired || uploadSaveRecoveryChecking || employerLoading || !duplicateReady || uploadable.length === 0 || ambiguous || pending || Boolean(badPdf) || Boolean(invalidEntry) || unreviewed.length > 0 || zeroContradictions.length > 0;
+  saveButtonLabel.textContent = duplicateReady&&!pending?`${uploadable.length}件を保存`:"保存";
   saveButton.setAttribute('aria-busy',String(saving));
   const isEmpty=entries.length===0;
   workspace.classList.toggle('is-empty',isEmpty);
@@ -1003,6 +1057,12 @@ function updateSaveState(): void {
     saveStatus.textContent = "勤務先一覧を確認しています…";
   } else if (pending) {
     saveStatus.textContent = "PDFを読み取り中…";
+  } else if (!duplicateReady) {
+    saveStatus.textContent = '登録済み明細を確認してから保存してください。';
+  } else if (!uploadable.length) {
+    saveStatus.textContent = 'すべて登録済みまたは重複しています。保存対象はありません。';
+  } else if (ambiguous) {
+    saveStatus.textContent = '既存明細と今回の明細の勤務先を確認してください。';
   } else if (badPdf) {
     saveStatus.textContent = "PDFを確認してください。";
   } else if (invalidEntry || zeroContradictions.length) {
@@ -1049,10 +1109,13 @@ function yieldSavePaint():Promise<void>{
 }
 saveButton.addEventListener("click", async () => {
   if (saving || uploadSaveRecoveryRequired || saveButton.disabled) return;
+  if(!duplicateBaselineCurrent()||!candidates().length){render();refreshDuplicateIfNeeded();return;}
+  if([...duplicateReasons().values()].includes('ambiguous'))return;
   // Capture intent synchronously, before any await or employer refresh.
   const authorized=captureOperationAuthorization();
   const before=zeroCandidatesFingerprint(candidates());
   const operationEpoch=authEpoch();
+  const recoveryAtSave=recoveryUpload();
   const approveZero=zeroCheckbox.checked&&zeroConsentFingerprint===before;
   // Only the first-ever directory resolution can safely populate previously
   // unset, unchosen defaults during this save. Existing selections and explicit
@@ -1086,14 +1149,20 @@ saveButton.addEventListener("click", async () => {
       return entry===prior.entry&&entry.employerChosen===prior.chosen&&(entry.employerId===prior.id||
        (!prior.chosen&&prior.id===undefined&&entry.employerId===currentEmployer(employerDirectory!,entry.form.job)));
      }));
-    if(!authorized()||(!(unchanged&&before===zeroCandidatesFingerprint(after))&&!initialDefaultOnly))
+    if(!duplicateBaselineCurrent()||!authorized()||(!(unchanged&&before===zeroCandidatesFingerprint(after))&&!initialDefaultOnly))
       throw new Error('勤務先または接続状態を確認してから再試行してください。');
+    const previewReasons=duplicateReasons();
+    const previewSkipped:SkippedPayroll[]=entries.flatMap(entry=>{
+     const reason=previewReasons.get(entry.id);
+     return !duplicated().has(entry.id)&&reason&&reason!=='ambiguous'?[{fileName:entry.file.name,reason}]:[];
+    });
     if(uploadLockState){
       showSaveProgress({phase:0,title:'保存ロックを確認中…',count:'',percent:null});
       await (await cloudVault()).reconcileUploadLock(uploadLockState);
       uploadLockState=undefined;
     }
-    const uploadable=candidates();
+    const uploadable=after;
+    if(uploadable.some(entry=>previewReasons.get(entry.id)==='ambiguous'))throw new Error('既存明細の勤務先を確認してください。');
     attempt=uploadable.map(entry=>uploadRecoveryAttempt({form:entry.form,fileHash:entry.hash,employerId:entry.employerId}));
     const errorEntry=uploadable.find(entry=>formError(entry)||!validEmployerId(entry.employerId));
     if(errorEntry||!uploadable.length||uploadable.some(entry=>entry.status==='error'||entry.status==='queued'||entry.status==='reading'))
@@ -1139,6 +1208,7 @@ saveButton.addEventListener("click", async () => {
     });
     // Revalidate the selected employer against the exact locked index. The
     // initial UI check is only needed when directory choices are unsettled.
+    if(!recoveryAtSave&&!duplicateBaselineCurrent())throw new Error('登録済み明細が更新されました。再読み込みしてください。');
     const result = await saveRecordsSkippingDuplicates(records,showSaveProgress,writeState,authorized,recoverAcrossMonths,directory=>{
       if(!authorized()||uploadable.some(entry=>
         entry.employerId&&!directory.some(e=>e.id===entry.employerId&&e.role===entry.form.job)||
@@ -1149,7 +1219,7 @@ saveButton.addEventListener("click", async () => {
     });
     recoverAcrossMonths=false;
     const duplicateOwnersAtSave=duplicated();
-    const skippedDetails=describeUploadDuplicates(result.skipped,[...duplicateOwnersAtSave].map(([duplicateId,firstId])=>({
+    const skippedDetails=describeUploadDuplicates([...previewSkipped,...result.skipped],[...duplicateOwnersAtSave].map(([duplicateId,firstId])=>({
       fileName:entries.find(entry=>entry.id===duplicateId)?.file.name??'名前不明',
       firstFileName:entries.find(entry=>entry.id===firstId)?.file.name??'名前不明',
     })));
@@ -1186,7 +1256,7 @@ saveButton.addEventListener("click", async () => {
       saveStatus.hidden=false;
     }
     // 重複がなければ従来どおり自動帰還。重複があればファイル名と理由を画面に残す。
-    leavingAfterSave = true;
+    leavingAfterSave = true;scope.syncNavigation();
     if(skipped&&result.saved&&authorized())recordNotification('upload-saved','success');
     if(!skipped) {
       if(result.saved&&operationEpoch===authEpoch())rememberNavigationNotice({operation:'upload-saved',count:result.saved},operationEpoch);
@@ -1241,7 +1311,7 @@ function closeDiagnostic():void {
   diagnosticAuthorized=undefined;
   releaseDiagnosticClose?.();releaseDiagnosticClose=undefined;
   diagnosticRawText="";clearDiagnosticSelection();diagnosticShared.textContent="";diagnosticShared.hidden=true;diagnosticState.textContent="";
-  diagnosticModes.disabled=true;diagnosticCopy.disabled=true;diagnosticCopyPending=false;
+  diagnosticModes.disabled=true;diagnosticCopy.disabled=true;diagnosticCopyPending=false;scope.syncNavigation();
   diagnosticModeShared.checked=true;diagnosticModeOriginal.checked=false;
   diagnosticModeNote.textContent="文字をすべて伏せ、位置だけを残します。";
   diagnosticModeNote.removeAttribute("data-private");
@@ -1291,7 +1361,7 @@ diagnosticCopy.addEventListener("click", async () => {
   if(!diagnosticCurrent()){closeDiagnostic();return;}
   const generation=diagnosticGeneration,original=diagnosticModeOriginal.checked;
   const text=original?diagnosticRawText:redactCoordinateDiagnostic(diagnosticRawText);
-  diagnosticCopyPending=true;diagnosticCopy.disabled=true;diagnosticModes.disabled=true;
+  diagnosticCopyPending=true;scope.syncNavigation();diagnosticCopy.disabled=true;diagnosticModes.disabled=true;
   try {
     await navigator.clipboard.writeText(text);
     if(generation!==diagnosticGeneration)return;
@@ -1308,7 +1378,7 @@ diagnosticCopy.addEventListener("click", async () => {
     }
     diagnosticState.textContent=original?"コピーできませんでした。もう一度お試しください。":"自動コピーできませんでした。共有用データを選択しました。";
   } finally {
-    if(generation===diagnosticGeneration){diagnosticCopyPending=false;diagnosticCopy.disabled=false;diagnosticModes.disabled=false;}
+    if(generation===diagnosticGeneration){diagnosticCopyPending=false;scope.syncNavigation();diagnosticCopy.disabled=false;diagnosticModes.disabled=false;}
   }
 });
 diagnosticClose.addEventListener("click",closeDiagnostic);
@@ -1317,15 +1387,7 @@ diagnosticDialog.addEventListener("close",()=>{if(!diagnosticDialog.open)closeDi
 scope.on(window,"pagehide",closeDiagnostic);
 // 一覧にあるPDFは保存前。保存成功時のみ離脱確認を抑止する。
 // beforeunloadの文言はブラウザ標準（任意の文面は表示されない）。
-// 保存中のアプリ内移動は抑止。ページを閉じる操作にもbeforeunloadで警告する。
-scope.on(document,'click',event=>{
- if(!saving || (leavingAfterSave && saveFeedback.classList.contains('is-complete')))return;
- const target=event.target;
- if(!(target instanceof Element))return;
- const link=target.closest<HTMLAnchorElement>('a[href]');
- if(!link)return;
- event.preventDefault();notice('info','OneDriveへ保存中です。完了後に移動してください。');
-},true);
+// SPA内の移動は共通ガード、ページを閉じる操作はbeforeunloadで保護する。
 scope.on(window,"beforeunload", event => {
   if ((!saving && entries.length === 0) || leavingAfterSave) return;
   event.preventDefault();

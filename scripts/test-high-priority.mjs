@@ -138,7 +138,7 @@ test('保存ボタンのアイコンと文言を別要素で保持', () => {
   const ui = readFileSync(new URL('../public/upload/index.html',import.meta.url),'utf8');
   const logic = readFileSync(new URL('../src/upload.ts',import.meta.url),'utf8');
   assert.match(ui, /id="save-all-label"/);
-  assert.match(logic, /saveButtonLabel\.textContent = "すべて保存"/);
+  assert.match(logic, /saveButtonLabel\.textContent = duplicateReady&&!pending\?`\$\{uploadable\.length\}件を保存`/);
   assert.match(logic, /saveButton\.setAttribute\('aria-busy',String\(saving\)\)/);
   assert.doesNotMatch(logic, /saveButton\.textContent\s*=/);
 });

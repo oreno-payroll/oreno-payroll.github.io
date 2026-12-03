@@ -66,6 +66,7 @@ export class ScreenScope {
  private exits:Array<()=>void>=[];
  private guards:Array<(event:Event)=>void>=[];
  private blocked:()=>boolean=()=>false;
+ private disabledNavigation=new Set<HTMLButtonElement>();
  get signal(){return this.controller.signal;}
  get active(){return !this.signal.aborted;}
  on(target:Window,type:'storage',listener:(event:StorageEvent)=>void,options?:boolean|AddEventListenerOptions):void;
@@ -80,7 +81,20 @@ export class ScreenScope {
   target.addEventListener(type,listener,{...(typeof options==='boolean'?{capture:options}:options),signal:this.signal});
  }
  onExit(callback:()=>void){this.exits.push(callback);}
- blockWhile(check:()=>boolean){this.blocked=check;}
+ blockWhile(check:()=>boolean){this.blocked=check;this.syncNavigation();}
+ /** Use the same busy predicate as canLeave; do not disable unrelated controls
+  * or bypass the native unsaved-change confirmation. */
+ syncNavigation(){
+  if(!this.active)return;
+  if(!this.blocked()){this.restoreNavigation();return;}
+  for(const button of Array.from(document.querySelectorAll<HTMLButtonElement>('.app-shell button[data-payroll-screen]'))){
+   if(!button.disabled){button.disabled=true;this.disabledNavigation.add(button);}
+  }
+ }
+ private restoreNavigation(){
+  for(const button of this.disabledNavigation)button.disabled=false;
+  this.disabledNavigation.clear();
+ }
  canLeave():boolean{
   if(this.blocked()||document.querySelector('dialog[open],#payroll-cloud-gate'))return false;
   const event=new Event('beforeunload',{cancelable:true});
@@ -90,6 +104,7 @@ export class ScreenScope {
  close(){
   if(!this.active)return;
   this.controller.abort();
+  this.restoreNavigation();
   for(const exit of this.exits.splice(0))exit();
   this.guards.length=0;
  }
@@ -103,6 +118,8 @@ function screenTemplate(page:PayrollPage):Document{
  let template=templates.get(page);
  if(!template){
   template=new DOMParser().parseFromString(screenHtml[page],'text/html');
+  // The static notice belongs to the initial document, not an SPA template.
+  template.getElementById('payroll-startup-status')?.remove();
   if(!template.body.querySelector('.app-shell > .site-header')||!template.body.querySelector('.app-shell > main'))throw Error('画面の構成が不正です。');
   templates.set(page,template);
  }
@@ -199,8 +216,35 @@ function activateStyles(wanted:ScreenSheet[]):void{
   else sheet.media=enabled?'':'not all';
  }
 }
-// Do not expose a URL fragment, record identifier, or arbitrary exception text.
-function showRouteError(page:PayrollPage,stage:string){createAppStatus(document.querySelector<HTMLElement>('.app-status')).error(`画面を読み込めませんでした。もう一度お試しください。（画面：${page} / 処理：${stage}）`);}
+// Bound a resource wait, not the screen's authenticated data operations. A
+// late import may register a mount, but cannot commit an obsolete navigation.
+const MODULE_TIMEOUT=12_000;
+async function loadScreenModule(page:PayrollPage):Promise<void>{
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  await Promise.race([
+   import(new URL(`${page}.js`,appRoot()).href),
+   new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('画面の読み込みがタイムアウトしました。')),MODULE_TIMEOUT);}),
+  ]);
+ }finally{if(timer!==undefined)clearTimeout(timer);}
+}
+// Use the existing notification UI without recording routine route failures
+// or overwriting a save/read notification owned by the current screen.
+function routeProgress(initial:boolean):()=>void{
+ let status:ReturnType<typeof createAppStatus>|undefined;
+ const paint=()=>{
+  if(document.documentElement.style.visibility==='hidden'||document.querySelector('.app-status:not([hidden])'))return;
+  status=createAppStatus();status.loading('画面を読み込んでいます…');
+ };
+ // On restoration there is no previous screen to show during the delay.
+ const timer=initial?undefined:setTimeout(paint,300);
+ if(initial)paint();
+ return ()=>{if(timer!==undefined)clearTimeout(timer);status?.dispose();status?.element.remove();};
+}
+function showRouteError(message:string){
+ const status=createAppStatus(document.querySelector<HTMLElement>('.app-status'));
+ status.show('error',message,false,{record:false});
+}
 class Router{
  private scope=new ScreenScope();
  private page:PayrollPage;
@@ -208,7 +252,10 @@ class Router{
  private home:URL;
  private request=0;
  private moving=false;
+ private ready=false;
  private restoring=false;
+ private failedModules=new Set<PayrollPage>();
+ private stopProgress?:()=>void;
  constructor(page:PayrollPage,mount:Mount){
   this.page=page;this.index=historyIndex()??0;
   const physical=new URL(location.href),restored=screenHistoryRoute(appRoot(),physical,history.state);
@@ -220,11 +267,14 @@ class Router{
   setIndex(this.index,requested,true,this.home);
   document.addEventListener('click',this.click);
   window.addEventListener('popstate',this.pop);
+  document.getElementById('payroll-startup-status')?.remove();
   if(payrollRoute(appRoot(),requested)!==page){
    // Do not display the dashboard while restoring another screen.
    const main=document.querySelector<HTMLElement>('.app-shell > main');if(main)main.hidden=true;
    void this.go(requested,payrollRoute(appRoot(),requested)!,true,true,this.index,true);
-  }else {mount(this.scope);this.mounted(false);}
+  }else {
+   try{mount(this.scope);this.ready=true;this.mounted(false);}catch{this.recoverHome();}
+  }
  }
  private mounted(changed:boolean){
   document.dispatchEvent(new Event('payroll:screen-mounted'));
@@ -242,7 +292,7 @@ class Router{
   const destination=routeUrl(appRoot(),page);
   if(button.dataset.payrollParams)destination.hash=button.dataset.payrollParams;
   let url=screenRouteUrl(appRoot(),destination);if(!url)return;
-  if(!this.moving&&page===this.page&&(url.href===navigationLocation().href||(!url.hash&&url.search===routeUrl(appRoot(),page).search)))return;
+  if(this.ready&&!this.moving&&page===this.page&&(url.href===navigationLocation().href||(!url.hash&&url.search===routeUrl(appRoot(),page).search)))return;
   url=this.destination(url,page);
   void this.go(url,page,false,false);
  };
@@ -260,50 +310,85 @@ class Router{
   return page==='main'&&!url.search&&!url.hash?homeRouteFor(appRoot(),new URL(navigationLocation().href),this.home):url;
  }
  navigate(href:string){const destination=new URL(href,navigationLocation().href),url=screenRouteUrl(appRoot(),destination);if(!url){location.assign(destination.href);return;}const page=payrollRoute(appRoot(),url)!;void this.go(this.destination(url,page),page,false,true);}
+ /** A failed initial restore or partial mount must not leave a hidden,
+  * uninitialized screen pretending to be the current home. */
+ private recoverHome(){
+  this.stopProgress?.();this.stopProgress=undefined;
+  if(document.documentElement.style.visibility==='hidden')return;
+  this.ready=false;
+  try{
+   this.scope.close();disposeAppStatuses(document.body);
+   const page='main',url=this.home,template=screenTemplate(page);
+   const wanted=stylesFor(template,routeUrl(appRoot(),page));
+   const body=document.importNode(template.body,true);
+   body.querySelectorAll('script').forEach(script=>script.remove());
+   this.index=historyIndex()??this.index;setIndex(this.index,url,true,url);
+   activateStyles(wanted);replaceScreen(document.body,body,page);
+   document.title=template.title;this.page=page;this.scope=new ScreenScope();
+   mounts.get(page)!(this.scope);this.ready=true;this.mounted(true);window.scrollTo(0,0);
+  }catch{
+   this.scope.close();disposeAppStatuses(document.body);this.scope=new ScreenScope();
+   const main=document.querySelector<HTMLElement>('.app-shell > main');if(main)main.hidden=true;
+   showRouteError('画面を読み込めませんでした。ホームを選択するか、再読み込みしてください。');return;
+  }
+  // Do not replace the restored dashboard's own read/authentication notice.
+  if(!document.querySelector('.app-status:not([hidden])'))showRouteError('画面を復元できなかったため、ホームに戻りました。');
+ }
  private async go(url:URL,page:PayrollPage,pop:boolean,approved:boolean,target?:number,initial=false){
   // A later navigation supersedes an unfinished module load. Do not disable
   // the document, pause the current screen, or hold navigation behind a read.
   const request=++this.request;this.moving=true;
+  this.stopProgress?.();this.stopProgress=undefined;
   const oldBody=document.body,oldScope=this.scope;
   let stage='template';
   try{
    const templateUrl=routeUrl(appRoot(),page),template=screenTemplate(page);
    stage='module';
-   if(!mounts.has(page))await import(new URL(`${page}.js`,appRoot()).href);
+   if(!mounts.has(page)){
+    // A rejected ESM can stay failed for the lifetime of the document.
+    // An explicit retry may reload the document, but never discard drafts
+    // or bypass a write/modal guard. Initial restoration never reload-loops.
+    if(!initial&&this.failedModules.has(page)){
+     if(!approved&&this.ready&&!oldScope.canLeave()){this.restoreHistory();return;}
+     if(document.documentElement.style.visibility==='hidden')return;
+     this.home=homeRouteFor(appRoot(),url,this.home);
+     this.index=pop?target!:(historyIndex()??this.index)+1;
+     setIndex(this.index,url,pop,this.home);location.reload();return;
+    }
+    this.stopProgress=routeProgress(initial||!this.ready);
+    await loadScreenModule(page);
+   }
    if(request!==this.request)return;
    const mount=mounts.get(page);if(!mount)throw Error('画面の初期化処理がありません。');
    // Check write/draft/modal guards immediately before the switch, not before
    // waiting for a resource: the user may have started editing meanwhile.
-   if(!approved&&!oldScope.canLeave()){this.restoreHistory();return;}
+   if(!approved&&this.ready&&!oldScope.canLeave()){this.restoreHistory();return;}
    stage='style';
-   const wanted=page===this.page?[]:stylesFor(template,templateUrl);
+   const wanted=this.ready&&page===this.page?[]:stylesFor(template,templateUrl);
    const body=document.importNode(template.body,true);
    body.querySelectorAll('script').forEach(script=>script.remove());
    if(document.documentElement.style.visibility==='hidden')return;
    stage='mount';
+   this.stopProgress?.();this.stopProgress=undefined;this.ready=false;
    this.scope.close();disposeAppStatuses(oldBody);
    const previousHome=pop?rememberedHome(appRoot(),history.state)??this.home:homeRouteFor(appRoot(),new URL(navigationLocation().href),this.home);
    this.home=homeRouteFor(appRoot(),url,previousHome);
    if(!pop){this.index=(historyIndex()??this.index)+1;setIndex(this.index,url,false,this.home);}else {this.index=target!;setIndex(this.index,url,true,this.home);}
    if(wanted.length)activateStyles(wanted);
    replaceScreen(oldBody,body,page);document.title=template.title;this.page=page;this.scope=new ScreenScope();
-   try{mount(this.scope);this.mounted(true);window.scrollTo(0,0);}catch{
-    // A partly mounted form is not usable. Keep the header operable and show
-    // the safe diagnostic instead of repeatedly reloading a broken screen.
-    this.scope.close();disposeAppStatuses(oldBody);this.scope=new ScreenScope();
-    const main=oldBody.querySelector<HTMLElement>('.app-shell > main');if(main)main.hidden=true;
-    showRouteError(page,stage);
-   }
+   mount(this.scope);this.ready=true;this.failedModules.delete(page);this.mounted(true);window.scrollTo(0,0);
   }catch{
    if(request!==this.request)return;
-   if(initial){setIndex(this.index,routeUrl(appRoot(),'main'),true);location.reload();return;}
-   if(!oldScope.active){location.reload();return;}
+   this.stopProgress?.();this.stopProgress=undefined;
+   if(document.documentElement.style.visibility==='hidden')return;
+   if(stage==='module'&&!mounts.has(page))this.failedModules.add(page);
+   if(!this.ready||!oldScope.active){this.recoverHome();return;}
    this.restoreHistory();
    // A completed write may reopen the canonical entry at its destination.
-   // Ordinary navigation leaves the previous screen.
+   // Ordinary navigation leaves the previous screen and offers a safe retry.
    if(approved&&!pop){location.assign(url.href);return;}
-   showRouteError(page,stage);
-  }finally{if(request===this.request)this.moving=false;}
+   showRouteError('画面を読み込めませんでした。もう一度画面を選択してください。');
+  }finally{if(request===this.request){this.stopProgress?.();this.stopProgress=undefined;this.moving=false;}}
  }
 
 }

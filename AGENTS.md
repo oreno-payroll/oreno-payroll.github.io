@@ -1,19 +1,24 @@
-# Payroll 開発・リリース手順
+# Payroll 開発指針
 
-- 最新main・ローカル差分・既存PRを確認し、保存データを守る。既存の型チェック・ビルド・回帰・E2E・公開監査・Gitフック・必須CIを維持する。main直接pushや保護の迂回は禁止。
-- 利用者向け公開単位でSemVerを更新する。互換性を壊す変更はMAJOR、互換性を保つ機能追加はMINOR、不具合修正・UI調整・性能改善はPATCH。同一公開の追加修正では再度番号を上げない。package.jsonが版番号の正本で、package-lock.jsonも一致させる。
-- public/release-notes.jsonの先頭に版番号・タイトル・利用者目線の概要・該当するsections（features / ux / fixes / security / internal）を記録する。空の分類・未確定値は省略。公開済み履歴は事実訂正以外変更しない。同じ版番号の過去公開を架空の番号に置き換えない。
-- 公開日（JST）は実際の配信記録を確認してdate/dateKindに設定する。マージ日を使う場合はmergedと明記する。PR/コミット・変更差分統計は確認済みの場合のみ記載。ビルド日時から公開日を推定しない。未確定情報の補完だけの追加リリースは不要。
-- npm run buildがCHANGELOG.mdをJSONから自動生成する。JSONと生成されたCHANGELOGをGitに登録し、HTML・build-info.js・CHANGELOGを手編集しない。履歴は公開情報のみ。個人情報、給与データ、PDF、鍵、認証情報を記載しない。
-- 可視ブラウザや利用者のlocalhost・OneDriveを勝手に操作しない。コミット対象を確認し、利用者承認後にPR・マージ・配信を進める。配信後はmain同期・作業ブランチ整理まで行う。
+## 責務・構成
 
-## 実装・テスト・納品の必須条件
+- 本人の給与・賞与PDFの解析、収入集計、見込み、勤務先管理と、独立した従業員年末調整サポートを扱う。家計・支出分析はFinanceの責務。
+- `src/main.ts`・`upload.ts`・`edit.ts`・`view.ts` は主要画面、`src/pdf/` は帳票解析、`src/storage/` は検証・バックアップ、`src/forecast/` は見込み、`src/cloud/` は認証・保存、`src/yearEnd/`・`year-end-assist.ts` は年末調整。`public/` は画面資産、`dist/` は生成物。
 
-- 最新HEAD、ローカル差分、適用済みパッチ、package.json・lockfile・CI・監査・関連テストを先に確認する。既存機能・データ・安全対策を維持し、無関係な変更や過剰設計を避ける。
-- UIや処理を変える際は、変更した識別子・文言・操作導線・結果・状態を `src/`、`public/`、`scripts/`（特に `e2e-payroll-spec.mjs`）で検索し、全呼出元、fixture、静的検証、E2Eの期待値を同時に確認する。E2Eの修正漏れを残さない。
-- E2Eは利用者の操作と観測できる結果を優先する。role・label・安定した既存IDを使い、CSSクラス・親子構造・要素数はその配置や表示自体が仕様である場合に限定する。起動完了を待たず静的HTMLだけで成功としない。固定時間待ち・リトライ追加で不具合を隠さない。
-- 認証・暗号化・計算・同期・整合性・復旧の検証は厳密に維持する。テストの責務を分離し、冗長・重複・廃止仕様の検証は理由を明示して整理する。テストを通すためだけの削除・skip・期待値緩和は禁止。ヘッドレスE2Eは合成データを使う。
-- 正式ZIPは `bash scripts/create-patch.sh /absolute/path/to/patch.zip` で生成する。変更対象だけをステージし、未ステージ・未追跡ソースがないことを確認する。このコマンドは元の作業ツリーを変更せず、隔離した基準HEADへ適用して全検証を実行し、実際の一時ZIPと適用コマンドを別の基準HEADで再検証する。全合格後にのみ正式ファイルを出力する。
-- 検証は `scripts/verify-delivery.sh` に集約する。既存の正式ビルド・全回帰・全E2E・ソース/成果物/依存/履歴の監査を利用する。個別禁止語句は設定済みの場合だけ利用し、外部の実装環境への提供を求めない。非公開辞書を必須とする既存Gitフック・main専用CI監査と、その他のCI固有の検査は従来どおり維持する。Mac用依存を別OSに流用しない。
-- 必須検証の失敗・未実施がある場合、正式ZIPを作成・納品しない。別経路でのZIP生成や未検証版の納品で回避しない。原因を実装側で解決する。環境制約が解消できない場合は未完了と明示し、実施した検証と残作業を報告する。
-- 納品時は基準HEAD、検証済みtree、変更範囲、実行コマンド、件数・合否、実ZIP適用結果、実行できなかった確認を示す。Macでの確認は製造側検証の代替にしない。コミット・公開を勝手に行わない。
+## 維持すべき仕様
+
+- OneDrive AppFolderの `payroll/index.enc` が現行世代を指す。`statements/YYYY.enc` は給与年度（4月〜翌3月）の解析済み正本、`originals/YYYY/MM/` は暗号化原本、`year-end-assist/` は従業員専用領域。鍵変更後は索引が指す `payroll/versions/<generation>/` を使う。旧世代・退役incomeを勝手に消さない。
+- `src/cloud/crypto.ts`・`vault.ts` の暗号形式、用途別AAD、ETag、書込みロック `payroll-write-lock-v1.bin`、世代・復旧証跡を維持。原本を検証後に正本を確定し、結果不明を成功扱い・自動再送・強制解除しない。古いタブの上書きを防止し、同じ項目の競合を黙って解消しない。
+- MSALの専用SPAブリッジ `/auth/redirect.html`、固定依存、フレーム防御を維持。トークンはMSALが管理。ブラウザ記憶は専用IndexedDB `payroll-remembered-browser-key-v1` の明示選択の非抽出CryptoKey、画面間の一時鍵はSharedWorker。手動ロック・サインアウトは関連タブ・鍵・表示を保護する。給与データをブラウザに永続保存しない。
+- 現行の `payroll-index-v2` と年度正本をFinanceが読み取り専用で参照する。勤務先ID・revision・削除履歴を維持し、旧 `payroll/income/` を正本として復活させない。本人・従業員データを混在させない。
+- 年度集計は対象年月、暦年集計は支給日を基準とする。未取得と0円を区別し、交通費・立替経費・年調過不足税額を適切に扱う。勤務先IDは履歴として保持し、実績と見込みを重複させない。PDF重複・勤務先/種別/期間の重複を区別する。
+- 本人用 `.payroll` バックアップの旧ZIP・v1/v2管理情報との互換性、追加/置換復元の区別、従業員専用バックアップを維持する。原本の照合や安全な復旧を省かない。
+- 同一SPA内の画面遷移・共通ヘッダー・PC/スマホUI・ナイトモード・通知に従う。不要な文言・確認・重複通信・過剰設計を増やさない。
+
+## 開発・公開
+
+- 最新main・ローカル差分・既存PR・関連テストを確認する。`npm ci`、`npm run build`、`npm test`、`npm run test:e2e`。E2Eは `scripts/e2e-payroll-spec.mjs`、設定は `scripts/playwright-config.mjs`。UI変更時は呼出元・fixture・E2Eの期待値を併せて確認し、利用者の操作と観測結果で検証する。固定待ち・skip・期待値緩和で不具合を隠さない。架空データを使用する。
+- アプリ改修の正式ZIPは `scripts/create-patch.sh` と `scripts/verify-delivery.sh` の既存手順を用い、隔離環境で適用・検証する。失敗や未実施は明示し、未検証のアプリ改修を正式版と称さない。README/AGENTS等だけの変更は文書差分・リンク・公開内容の確認で足り、ローカルのアプリビルド・回帰・E2E・正式アプリ改修ZIP工程は不要。
+- 既存Gitフックと必須CIは維持する。非公開辞書はリポジトリ外に置き、外部実装環境に提供しない。CIは `.github/workflows/deploy.yml` と `scripts/audit-ci-workflow.mjs` のレビュー済みハッシュ、main専用 `payroll-private-audit` 環境、暗号化成果物の独立監査を維持。main直接push・保護の迂回は禁止。
+- 公開単位のSemVer・履歴は `package.json`、lockfile、`public/release-notes.json` を更新。`CHANGELOG.md`・HTMLのビルド情報は生成し手編集しない。公開日（JST）・PR・統計は確認済みの値だけを使い、過去履歴を作り替えない。文書のみの変更ではバージョンを上げない。
+- 実給与データ・PDF・個人情報・鍵をGitに追加しない。明示した変更だけをステージし、差分・既存監査を確認。利用者のブラウザ・localhost・OneDriveを勝手に操作しない。承認後にPR・マージ・公開を進め、main同期と今回のブランチ整理まで行う。

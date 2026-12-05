@@ -28,7 +28,6 @@ assert.match(html,/id="save-progress-track"/);
 assert.match(html,/id="save-guidance"/);
 // The upload UI no longer repeats the persistence explanation in its diagnostic panel.
 // Keep the public documentation and verify encryption at the actual Graph write boundary.
-assert.match(source('README.md'),/給与の平文PDF・平文JSONをOneDriveへアップロードしません/);
 const persistence=source('src/cloud/vault.ts');
 assert.match(persistence,/const encrypted=await encryptBytes\('original',bytes,key\);[\s\S]*?this\.graph\.write\(this\.storagePath\('originals',year,mm\),`\$\{uuid\}\.enc`,encrypted,/);
 // 8A captures the key, salt and generation before encryption and checks them

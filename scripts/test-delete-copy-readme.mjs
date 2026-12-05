@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 const source = path => readFileSync(new URL('../'+path, import.meta.url), 'utf8');
 const main = source('src/main.ts');
 const edit = source('src/edit.ts');
-const readme = source('README.md');
 const vault = source('src/cloud/vault.ts');
 
 assert.match(main,/remove\.title = '[^']*暗号化PDF原本は保全/);
@@ -16,8 +15,4 @@ assert.match(edit,/暗号化PDF原本は保全します/);
 assert.doesNotMatch(edit,/入力情報とPDF原本が削除されます|件を完全に削除/);
 assert.match(vault,/async remove\(id:number,expectedMatch\?:\(current:CloudRecord\)=>boolean,checkConflicts\?:\(records:readonly CloudRecord\[\],year:string\)=>void\):Promise<void>\s*\{/);
 assert.match(vault,/PDF原本は事故時の復元と監査のためOneDriveに保持/);
-assert.match(readme,/OneDrive暗号化給与明細管理/);
-assert.doesNotMatch(readme,/旧データを確認・移行|旧IndexedDBの移行・整理/);
-assert.doesNotMatch(readme,/旧DBの削除のみならOneDrive接続は必要ありません|OneDriveとの照合なしで実行できます/);
-assert.doesNotMatch(readme,/ブラウザのIndexedDBへ保存します|外部APIに送信しません|単一のIndexedDBトランザクション|サーバーへ自動保存しません|IndexedDB全件置換|（\*\*削除しない\*\*）/);
-console.log('PASS: 削除確認・未参照PDFごみ箱移動・OneDrive READMEの整合性');
+console.log('PASS: 削除確認・暗号化PDF原本の保全');

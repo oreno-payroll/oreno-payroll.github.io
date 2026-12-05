@@ -304,11 +304,11 @@ function mount():GateUI {
  <button id="payroll-cloud-check-reload" type="button" hidden class="payroll-cloud-reload">ページを再読み込み</button>
  </div>
  </div>
- <form id="payroll-cloud-login-form" class="payroll-cloud-form" autocomplete="off" hidden>
+ <form id="payroll-cloud-login-form" class="payroll-cloud-form" autocomplete="on" hidden>
  <p class="payroll-cloud-intro">MicrosoftアカウントでOneDriveに接続します。</p>
  <div id="payroll-cloud-config" class="payroll-cloud-secret payroll-cloud-settings" hidden>
  <label for="payroll-client-id">Client ID</label>
- <input id="payroll-client-id" name="clientId" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required form="payroll-cloud-login-form" />
+ <input id="payroll-client-id" name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required form="payroll-cloud-login-form" />
  <p class="payroll-cloud-setting-help">接続アプリの公開Client IDです。既存の設定はそのまま引き継がれます。</p>
  </div>
  <p id="payroll-login-error" class="payroll-cloud-error" role="alert" hidden></p>

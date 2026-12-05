@@ -1,5 +1,15 @@
 [
   {
+    "version": "2.0.3",
+    "title": "Microsoft接続の自動入力を改善",
+    "summary": "Microsoft接続時と設定画面でClient IDをパスワード管理アプリのユーザー名として認識しやすくしました。",
+    "sections": {
+      "fixes": [
+        "Client ID欄の自動入力を有効化しました。保管庫のパスフレーズ入力と認証・保存方式は従来どおりです。"
+      ]
+    }
+  },
+  {
     "version": "2.0.2",
     "title": "起動時の認証とPDF保存の改善",
     "summary": "起動時に自動で再認証を試み、登録済みPDFの不要な再確認を減らしました。開発時の検証・納品手順も整理しました。",
@@ -17,7 +27,10 @@
         "全検証と実ZIP適用リハーサルを正式パッチの生成条件にしました。",
         "開発ルールを明文化し、E2Eの検証対象と画面初期化の待機条件を整理しました。"
       ]
-    }
+    },
+    "date": "2026-12-03",
+    "dateKind": "merged",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/43"
   },
   {
     "version": "2.0.1",

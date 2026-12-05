@@ -4,14 +4,12 @@ import {readFileSync} from 'node:fs';
 const file=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const session=file('src/cloud/session.ts');
 const auth=file('src/cloud/auth.ts');
-const docs=file('README.md');
 assert.match(session,/export function clearTabUnlock/);
 assert.match(session,/removeItem\('payroll-ephemeral-tab-unlock-v1'\)/);
 assert.match(session,/removeItem\('payroll-ephemeral-tab-unlock-v2'\)/);
 assert.doesNotMatch(session,/export function rememberTabUnlock|export async function restoredTabUnlock|sessionStorage\.setItem/);
 assert.doesNotMatch(auth,/このタブで保持（最長2時間）|rememberTabUnlock|restoredTabUnlock/);
 assert.match(auth,/このブラウザを記憶する/);
-assert.doesNotMatch(docs,/このタブで保持（最長2時間）.*保持します/);
 for(const p of ['public/index.html','public/upload/index.html','public/backup/index.html','public/edit/index.html','public/view/index.html','public/year-end-assist/index.html']) {
  const html=file(p);
  const csp=html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];

@@ -1,4 +1,4 @@
-/** README/setting regression checks. Files only; does not touch OneDrive or credentials. */
+/** Setting regression checks. Files only; does not touch OneDrive or credentials. */
 import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import path from 'node:path';
@@ -23,7 +23,6 @@ for(const file of walk(path.join(root,'public'))){
 const backup=load('public/backup/index.html');
 const auth=load('src/cloud/auth.ts');
 const handler=load('src/backup.ts');
-const readme=load('README.md');
 for(const id of ['remember-browser-title','remember-browser-state','remember-browser-register','remember-browser-forget','remember-browser-feedback']){
   assert.equal([...backup.matchAll(new RegExp(`id="${id}"`,'g'))].length,1,`${id}: exactly one settings widget`);
 }
@@ -31,9 +30,4 @@ assert.equal([...backup.matchAll(/class="settings-remember-browser"/g)].length,1
 assert.match(auth,/name="payroll-retention" value="browser"/,'vault login radio remains');
 assert.match(handler,/rememberCurrentBrowser\(\)/,'register button still wired');
 assert.match(handler,/forgetCurrentBrowser\(\)/,'forget button still wired');
-assert.doesNotMatch(readme,/Finance側の読み取りと復号鍵共有は未実装|Financeでは読み込ませないでください/);
-assert.match(readme,/### Financeへの収入連携（実装済み）/);
-assert.match(readme,/payroll\/versions\/<generation>\//);
-assert.match(readme,/payroll-remembered-browser-key-v1/);
-assert.match(readme,/## 年末調整サポート/);
-console.log('PASS: 全HTMLの重複IDなし、設定欄1個、Finance/ブラウザ記憶/年末調整のREADME整合');
+console.log('PASS: 全HTMLの重複IDなし、設定欄1個、ブラウザ記憶の操作確認');

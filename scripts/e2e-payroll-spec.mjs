@@ -83,7 +83,13 @@ test('dashboard requires a vault unlock before salary data becomes available', a
   const gate = page.locator('#payroll-cloud-gate');
   await expect(gate.getByRole('dialog', { name: '給与データを開く' })).toBeVisible();
   await expect(gate.locator('#payroll-cloud-login-form')).toBeVisible();
+  await expect(gate.locator('#payroll-cloud-login-form')).toHaveAttribute('autocomplete','on');
+  const clientId=gate.locator('#payroll-client-id');
+  await expect(clientId).toBeVisible();
+  await expect(clientId).toHaveAttribute('name','username');
+  await expect(clientId).toHaveAttribute('autocomplete','username');
   await expect(gate.locator('#payroll-cloud-unlock-form')).toBeHidden();
+  await expect(gate.locator('#payroll-passphrase')).toHaveAttribute('autocomplete','current-password');
   for (const id of ['#total-gross','#total-net','#total-taxable','#total-non-taxable']) {
     await expect(page.locator(id)).toHaveText('--');
   }
@@ -926,6 +932,8 @@ test('settings expose Microsoft details and OneDrive cleanup without opening the
  await page.getByRole('button',{name:/^Microsoft接続・認証/}).click();
  await expect(page.locator('#backup-cloud-status')).toContainText('Client ID未設定');
  await expect(page.locator('#backup-cloud-client-id')).toBeVisible();
+ await expect(page.locator('#backup-cloud-client-id')).toHaveAttribute('name','username');
+ await expect(page.locator('#backup-cloud-client-id')).toHaveAttribute('autocomplete','username');
  await expect(page.locator('#backup-cloud-redirect-uri')).toBeVisible();
  await expect(page.locator('#backup-cloud-advanced summary')).toHaveCount(0);
  await expect(page.getByText('Microsoft接続の詳細設定',{exact:true})).toHaveCount(0);

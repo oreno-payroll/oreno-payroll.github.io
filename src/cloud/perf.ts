@@ -1,4 +1,5 @@
 /** Opt-in, transfer timing and aggregate diagnostics. No payroll values, IDs, paths, tokens or URLs. */
+import {MicrosoftSignInRequiredError,MicrosoftTemporaryError,needsMicrosoftInteraction} from './msalPolicy.ts';
 export type SavePerfPhase = 'save-prepare'|'save-connection'|'save-lock'|'save-records'|'save-duplicates'|'save-inventory'|'save-detached'|'save-original'|'save-annual'|'save-finish';
 type Operation = 'payroll-dashboard-initial-display'|'payroll-dashboard-load'|'payroll-pdf-verified'|'payroll-pdf-direct'|'payroll-edit-load'|'payroll-edit-preview'|'payroll-upload'|'payroll-edit'|'payroll-delete'|'yearend-people'|'yearend-year'|'yearend-memo'|'yearend-forecast'|'yearend-pdf-batch';
 type Phase = SavePerfPhase|'dashboard-local-display'|'dashboard-access'|'dashboard-years'|'pdf-access'|'pdf-before'|'pdf-original'|'edit-access'|'edit-inventory'|'edit-preview'|'source-refresh'|'yearend-access'|'yearend-index'|'yearend-profile'|'yearend-context';
@@ -16,6 +17,24 @@ const enabled=():boolean=>{
 // Diagnostics must never change the outcome of a cloud operation.
 function emit(label:string,data:object):void {
   try{console.info(label,JSON.stringify(data));}catch{/* optional diagnostic only */}
+}
+const authPhases=['msal-import','msal-initialize','redirect-handle','account-restore','token-normal','token-force-refresh','redirect-start','redirect-roundtrip','worker-key-generation','worker-key-restore','worker-key-save','vault-unlock'] as const;
+type AuthPhase=typeof authPhases[number];
+type AuthOutcome='success'|'reauth'|'temporary'|'failure'|'start';
+/** Authentication diagnostics are opt-in and serialize only fixed labels and durations. */
+export function observeAuthTiming(phase:AuthPhase,elapsedMs:number,outcome:AuthOutcome):void {
+ if(!enabled()||!authPhases.includes(phase)||!['success','reauth','temporary','failure','start'].includes(outcome)||!Number.isFinite(elapsedMs))return;
+ emit('[Payroll auth]',{phase,elapsedMs:Math.round(Math.max(0,elapsedMs)*10)/10,outcome});
+}
+export async function measureAuth<T>(phase:AuthPhase,work:()=>Promise<T>):Promise<T>{
+ if(!enabled())return work();
+ const started=now();
+ let outcome:AuthOutcome='success';
+ try{return await work();}
+ catch(error){
+  try{outcome=error instanceof MicrosoftSignInRequiredError||needsMicrosoftInteraction(error)?'reauth':error instanceof MicrosoftTemporaryError?'temporary':'failure';}catch{outcome='failure';}
+  throw error;
+ }finally{observeAuthTiming(phase,now()-started,outcome);}
 }
 export function observeGraphTransfer(transport:Transport,elapsedMs:number,method:string,httpStatus:number|null,completed:boolean,category:TransferCategory='other'):void {
   if(!enabled())return;

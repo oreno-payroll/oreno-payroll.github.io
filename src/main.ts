@@ -796,6 +796,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
 function recheckOnReturn(force=false):void{
  if(cacheAccess&&!cacheAccess.current()){clearCachedDashboard();return;}
  if(!scope.active||!dashboardHasView||deletionBusy()||exportingSideZip||navigator.onLine===false)return;
+ if(document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect')?.hidden===false)return;
  if(dashboardLoading){if(force)networkRestoredDuringRead=true;return;}
  if(force||lastDashboardAttemptEpoch!==mutationEpoch()||Date.now()-lastDashboardAttempt>=30_000)void refreshDashboard(true);
 }
@@ -839,7 +840,7 @@ if(refreshActions&&!refreshActions.querySelector('#payroll-refresh-data')) {
  const reconnect=document.createElement('button');reconnect.id='payroll-cache-reconnect';reconnect.type='button';reconnect.className='site-footer__button';reconnect.textContent='Microsoftアカウントを再接続';reconnect.hidden=true;
  reconnect.addEventListener('click',()=>{void(async()=>{
    if(reconnect.disabled)return;reconnect.disabled=true;
-   try{await reconnectMicrosoftAccount();if(scope.active)await refreshDashboard(true);}
+   try{await reconnectMicrosoftAccount(true);if(scope.active)await refreshDashboard(true);}
    catch{if(scope.active)appStatus.show('error','Microsoftアカウントに再接続できませんでした。通信を確認して再試行してください。');}
    finally{reconnect.disabled=false;}
  })();});

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {stripTypeScriptTypes} from 'node:module';
+import {MicrosoftSignInRequiredError,MicrosoftTemporaryError,needsMicrosoftInteraction} from '../src/cloud/msalPolicy.ts';
 const source=fs.readFileSync(new URL('../src/view.ts',import.meta.url),'utf8');
 const history=fs.readFileSync(new URL('../src/ui/notificationHistory.ts',import.meta.url),'utf8');
 const sharedStatus=fs.readFileSync(new URL('../src/ui/appStatus.ts',import.meta.url),'utf8').replace(/^import .*?;\s*$/gm,'');
@@ -10,7 +11,7 @@ const safePdf=fs.readFileSync(new URL('../src/pdf/safePdf.ts',import.meta.url),'
 const navigation=fs.readFileSync(new URL('../src/ui/navigationParams.ts',import.meta.url),'utf8');
 const perf=fs.readFileSync(new URL('../src/cloud/perf.ts',import.meta.url),'utf8');
 // Execute the real diagnostics module in its own scope, just as the bundled viewer does.
-const perfModule='const {observePdfRoute}=(()=>{'+perf.replace(/^export /gm,'')+'\nreturn {observePdfRoute};})();\n';
+const perfModule='const {observePdfRoute}=(()=>{'+perf.replace(/^import .*?;\s*$/gm,'').replace(/^export /gm,'')+'\nreturn {observePdfRoute};})();\n';
 const runnable=stripTypeScriptTypes(perfModule+navigation.replace(/^export /gm,'')+'\n'+history.replace(/^export /gm,'')+'\n'+sharedStatus.replace(/^export /gm,'')+'\n'+safePdf.replace(/^export /gm,'')+'\n'+source.replace(/^import .*?;\s*$/gm,''),{mode:'strip'});
 const pdf=new Blob(['%PDF-1.4\ncloud-test\n'],{type:'application/pdf'});
 const reader={hidden:true,src:'',title:''};const status={hidden:false,dataset:{},children:[],classList:{add(){}},setAttribute(){},removeAttribute(){},replaceChildren(...children){this.children=children;}};
@@ -19,6 +20,7 @@ let unregistered=false;
 const diagnostics=[];
 const location=new URL('https://payroll.example/view/index.html?id=7');
 const ctx={
+ MicrosoftSignInRequiredError,MicrosoftTemporaryError,needsMicrosoftInteraction,
  window:{addEventListener(){},isSecureContext:true,location,history:{state:null,replaceState(_state,_unused,url){location.href=url;}}},
  document:{title:'',createElement,getElementById(id){return id==='pdf-status'?status:id==='pdf-reader'?reader:null;}},
  location,

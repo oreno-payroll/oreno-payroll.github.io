@@ -11,11 +11,11 @@ const bundled=await build({
     "export {PayrollVault} from './src/cloud/vault.ts'",
     "export {GraphError} from './src/cloud/graph.ts'",
     "export {encryptJson,decryptJson} from './src/cloud/crypto.ts'",
-    "export {beginPerfOperation,observeGraphTransfer} from './src/cloud/perf.ts'",
+    "export {beginPerfOperation,observeGraphTransfer,measureAuth,observeAuthTiming} from './src/cloud/perf.ts'",
   ].join(';'),resolveDir:root,sourcefile:'performance-entry.ts',loader:'ts'},
   bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent',
 });
-const {PayrollVault,GraphError,encryptJson,decryptJson,beginPerfOperation,observeGraphTransfer}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
+const {PayrollVault,GraphError,encryptJson,decryptJson,beginPerfOperation,observeGraphTransfer,measureAuth,observeAuthTiming}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].contents).toString('base64'));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const encoder=new TextEncoder();
 class GraphMock {
@@ -120,7 +120,16 @@ try{
   assert.equal(summary.graphRequests,1);assert.equal(summary.encryptedDownloads,1);
   const upload=beginPerfOperation('payroll-upload');upload.mark('save-lock');await wait(1);upload.mark('save-inventory');upload.mark('save-inventory');await wait(1);upload.finish(true);upload.finish(false);
   assert.equal(logs.length,4);const saved=JSON.parse(logs[3][1]);assert.equal(saved.operation,'payroll-upload');assert.equal(saved.phases['save-inventory'].calls,1);assert.ok(saved.phases['save-lock'].ms>=0);
-  assert.doesNotMatch(JSON.stringify(logs),/accessToken|fileName|targetMonth|paymentDate|Authorization|https?:\/\//);
+  const secretError={errorCode:'login_required',message:'synthetic-private-auth-payload'};
+  await assert.rejects(measureAuth('token-normal',async()=>{throw secretError;}),error=>error===secretError);
+  await measureAuth('msal-initialize',async()=>{});
+  observeAuthTiming('redirect-start',0,'start');
+  observeAuthTiming('invalid-label',1,'success');observeAuthTiming('token-normal',1,'invalid-outcome');
+  assert.deepEqual(logs.slice(4).map(entry=>JSON.parse(entry[1]).outcome),['reauth','success','start']);
+  for(const entry of logs.slice(4))assert.deepEqual(Object.keys(JSON.parse(entry[1])).sort(),['elapsedMs','outcome','phase']);
+  assert.doesNotMatch(JSON.stringify(logs),/synthetic-private-auth-payload|accessToken|fileName|targetMonth|paymentDate|Authorization|https?:\/\//);
+  globalThis.sessionStorage={getItem:()=>null};
+  await measureAuth('token-normal',async()=>{});assert.equal(logs.length,7,'disabled diagnostics must not log');
 }finally{
   console.info=originalInfo;
   if(originalSession===undefined)delete globalThis.sessionStorage;else globalThis.sessionStorage=originalSession;

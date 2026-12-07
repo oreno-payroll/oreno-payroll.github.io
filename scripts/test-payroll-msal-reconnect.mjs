@@ -32,11 +32,11 @@ assert.equal(microsoftSilentTemporaryError({errorCode:'something_unrecognized'})
 console.log('PASS: pinned identity, explicit switch, silent timeout vs genuine network outage');
 
 const source=readFileSync(new URL('../src/cloud/auth.ts',import.meta.url),'utf8');
-const start=source.indexOf('export async function reconnectMicrosoftAccount():Promise<void>{');
+const start=source.indexOf('export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<void>{');
 const end=source.indexOf('\ntype GateUI =',start);
 assert.ok(start>0&&end>start,'real reconnect entrypoint exists');
 const js=stripTypeScriptTypes(source.slice(start,end).replace(/^export /,''),{mode:'strip'});
-assert.match(source,/const intent=consumeRedirectIntent\(id\)/,'MSAL callback must consume single-use intent');
+assert.match(source,/const intent=consumeRedirectIntent\(id,Boolean\(result\)\)/,'MSAL callback must consume single-use intent');
 assert.match(source,/selectPayrollAccountAfterRedirect\(app\.getAllAccounts\(\)/,'redirect identity must be checked before pinning');
 assert.match(source,/throw microsoftSilentTemporaryError\(error,offline\(\)\)/,'raw MSAL error must be typed');
 assert.match(source,/stageRedirectIntent\(clientId\(\),\{mode:'switch'\}\)/,'explicit switch must be distinguishable');
@@ -50,7 +50,7 @@ assert.ok(markerStart>=0&&markerEnd>markerStart,'redirect-intent helpers are pre
 const markerSource=stripTypeScriptTypes(source.slice(markerStart,markerEnd),{mode:'strip'});
 const storage=new Map();
 const sessionStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
-const state={sessionStorage,Date,JSON,navigator:{onLine:true},MicrosoftTemporaryError};
+const state={sessionStorage,Date,JSON,navigator:{onLine:true},MicrosoftTemporaryError,observeAuthTiming:()=>{}};
 vm.runInNewContext(`${markerSource}\nglobalThis.stage=stageRedirectIntent;globalThis.take=consumeRedirectIntent;globalThis.clear=clearRedirectIntent;`,state);
 state.stage('client-A',{mode:'reconnect',expectedAccountId:a.homeAccountId});
 assert.equal(state.take('client-B'),null,'other client ID must not inherit the intent');
@@ -66,7 +66,7 @@ storage.set(key,JSON.stringify({mode:'reconnect',expectedAccountId:123,at:Date.n
 assert.equal(state.take('client-A'),null,'malformed account ID must be rejected');
 console.log('PASS: one-time, session-only, client-scoped, expiring Microsoft redirect intents');
 
-async function run({failure=null,offline=false,user=a,pinned=a.homeAccountId,accounts=[a],mutateEpoch=false,redirectFailure=false}={}){
+async function run({failure=null,offline=false,user=a,pinned=a.homeAccountId,accounts=[a],mutateEpoch=false,redirectFailure=false,reauthRequired=false}={}){
  const calls=[];
  let currentUser=user,epoch=20;
  const app={
@@ -78,18 +78,24 @@ async function run({failure=null,offline=false,user=a,pinned=a.homeAccountId,acc
   Error,MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,
   clientId:()=> 'test-client',authEpoch:()=>epoch,getMsal:async()=>app,
   account:()=>currentUser,offline:()=>offline,previousAccountId:()=>pinned,
+  tabLocks:{epoch:()=> 'lock'},requireCurrentLockEpoch:()=>{},
   SCOPES:['Files.ReadWrite.AppFolder'],
   stageRedirectIntent:(_id,intent)=>calls.push(['intent',structuredClone(intent)]),
   clearRedirectIntent:()=>calls.push(['clear']),
-  token:async()=>{calls.push(['token']);if(mutateEpoch)epoch++;if(failure)throw failure;return 'synthetic-token';},
+  token:async(force=false)=>{assert.equal(force,false);calls.push(['token']);if(mutateEpoch)epoch++;if(failure)throw failure;return 'synthetic-token';},
  };
  vm.runInNewContext(`${js}\nglobalThis.testReconnect=reconnectMicrosoftAccount;`,ctx,{filename:'auth-reconnect-test.js'});
  let thrown;
- try{await ctx.testReconnect();}catch(e){thrown=e;}
+ try{await ctx.testReconnect(reauthRequired);}catch(e){thrown=e;}
  return {calls,thrown};
 }
 {
  const v=await run();assert.equal(v.thrown,undefined);assert.deepEqual(v.calls,[['token']]);
+}
+{
+ const v=await run({reauthRequired:true});assert.equal(v.thrown,undefined);
+ assert.deepEqual(v.calls.map(x=>x[0]),['intent','redirect'],'confirmed reauth must not repeat silent token acquisition');
+ assert.deepEqual(v.calls[0][1],{mode:'reconnect',expectedAccountId:a.homeAccountId});
 }
 for(const failure of [new MicrosoftSignInRequiredError(),new MicrosoftTemporaryError('iframe timeout','timeout'),new MicrosoftTemporaryError()]){
  const v=await run({failure});
@@ -142,60 +148,51 @@ assert.ok(initStart>=0&&initEnd>initStart);
 const initJs=stripTypeScriptTypes(source.slice(initStart,initEnd)
  .replaceAll('import.meta.url',JSON.stringify('https://example.test/main.js'))
  .replace('await import(/* @vite-ignore */url)','await loadSyntheticMsal(url)'),{mode:'strip'});
-async function initialize({cached=[],pinned=a.homeAccountId,restored=a,mode='success',intent=null,redirect=null,allow=true,offline=false}={}){
- const calls=[];let accounts=[...cached],pin=pinned,epoch=1,lock=1,late;
+async function initialize({cached=[],pinned=a.homeAccountId,intent=null,redirect=null,changeEpoch=false}={}){
+ const calls=[];let accounts=[...cached],pin=pinned,epoch=1;
  const app={
-  async initialize(){calls.push('initialize');},async handleRedirectPromise(){return redirect?{account:redirect}:null;},
+  async initialize(){calls.push('initialize');},
+  async handleRedirectPromise(){if(changeEpoch)epoch++;return redirect?{account:redirect}:null;},
   getAllAccounts:()=>accounts,getActiveAccount:()=>null,
   setActiveAccount(user){calls.push(['active',user.homeAccountId]);},
-  async ssoSilent(options){
-   calls.push(['sso',structuredClone(options)]);
-   if(mode==='failure')throw new Error('synthetic login_required');
-   if(mode==='interaction')throw {errorCode:'login_required'};
-   if(mode==='timeout')return new Promise(resolve=>{late=()=>{accounts=[restored];resolve({account:restored,accessToken:'synthetic-token'});};});
-   if(mode==='lock')lock++;
-   if(mode==='epoch')epoch++;
-   if(mode==='pin')pin='different-pin';
-   accounts=[restored];return {account:restored,accessToken:'synthetic-token'};
-  },
+  async ssoSilent(){calls.push(['sso']);throw Error('unexpected independent SSO');},
  };
- const ctx={URL,Promise,MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,microsoftSilentTemporaryError,needsMicrosoftInteraction,selectPayrollAccountAfterRedirect,startupSsoIssue:undefined,
-  msal:undefined,msalClientId:undefined,pending:undefined,SCOPES:['Files.ReadWrite.AppFolder'],
+ const ctx={URL,Promise,MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,selectPayrollAccountAfterRedirect,
+  measureAuth:(_phase,work)=>work(),msal:undefined,msalClientId:undefined,pending:undefined,SCOPES:['Files.ReadWrite.AppFolder'],
   clientId:()=> 'fixture',validId:()=>true,authEpoch:()=>epoch,redirectUri:()=> 'https://example.test/auth/redirect.html',
   previousAccountId:()=>pin,pinAccount:(_id,user)=>{pin=user.homeAccountId;calls.push(['pin',pin]);},
-  resetNotificationHistory:()=>calls.push('reset-history'),consumeRedirectIntent:()=>intent,offline:()=>offline,
-  tabLocks:{check:()=>true,epoch:()=>lock},requireCurrentLockEpoch:start=>{if(start!==lock)throw Error('synthetic lock changed');},
+  resetNotificationHistory:()=>calls.push('reset-history'),consumeRedirectIntent:()=>intent,
   loadSyntheticMsal:async()=>({PublicClientApplication:class{constructor(){return app;}}}),
-  setTimeout:(fn,ms)=>{assert.equal(ms,8000);return setTimeout(fn,10);},clearTimeout,
  };
  vm.runInNewContext(`${initJs}\nglobalThis.init=getMsal;`,ctx);
- const results=await Promise.allSettled([ctx.init(allow),ctx.init(allow)]);
- if(results[0].status==='fulfilled')assert.equal(await ctx.init(allow),app,'initialized app reused');
- if(late){late();await new Promise(setImmediate);}
- return {calls,results,pin,issue:ctx.startupSsoIssue?.error};
+ const results=await Promise.allSettled([ctx.init(),ctx.init()]);
+ if(results[0].status==='fulfilled')assert.equal(await ctx.init(),app,'initialized app reused');
+ return {calls,results,pin};
 }
 const count=(v,kind)=>v.calls.filter(c=>Array.isArray(c)&&c[0]===kind).length;
-for(const options of [{cached:[a]},{pinned:''},{offline:true},{allow:false},{intent:{mode:'reconnect',expectedAccountId:a.homeAccountId}},{redirect:a,cached:[a]}]){
- const v=await initialize(options);assert.equal(count(v,'sso'),0,'cache, initial sign-in, offline, sign-out and redirect never attempt SSO');
+for(const options of [{cached:[a]},{pinned:''},{cached:[b]},{},{intent:{mode:'reconnect',expectedAccountId:a.homeAccountId}},{redirect:a,cached:[a]}]){
+ const v=await initialize(options);
+ assert.equal(count(v,'sso'),0,'no independent iframe restoration');
+ assert.equal(v.calls.filter(c=>c==='initialize').length,1,'concurrent initializers share a single operation');
  assert.ok(v.results.every(r=>r.status==='fulfilled'));
 }
 {
- const v=await initialize();assert.equal(count(v,'sso'),1,'parallel callers share exactly one silent restoration');
- assert.deepEqual(v.calls.filter(c=>Array.isArray(c)),[['sso',{scopes:['Files.ReadWrite.AppFolder']}],['active',a.homeAccountId],['pin',a.homeAccountId]]);
- assert.ok(v.results.every(r=>r.status==='fulfilled'));
+ const v=await initialize({cached:[a]});
+ assert.deepEqual(v.calls.filter(c=>Array.isArray(c)),[['active',a.homeAccountId],['pin',a.homeAccountId]]);
 }
-for(const options of [{restored:b},{mode:'failure'},{mode:'timeout'}]){
- const v=await initialize(options);assert.equal(count(v,'sso'),1);assert.equal(count(v,'pin'),0);assert.equal(count(v,'active'),0);
- assert.equal(v.pin,a.homeAccountId,'do not change the pin on failure or mismatch');assert.ok(v.results.every(r=>r.status==='fulfilled'));
+for(const options of [{},{cached:[b]}]){
+ const v=await initialize(options);assert.equal(count(v,'pin'),0);assert.equal(count(v,'active'),0);
+ assert.equal(v.pin,a.homeAccountId,'missing account must not switch the pinned identity');
 }
-for(const mode of ['lock','epoch','pin']){
- const v=await initialize({mode});assert.ok(v.results.every(r=>r.status==='rejected'),'stale auth must not commit');
+for(const options of [{changeEpoch:true,cached:[a]},{cached:[b],redirect:b,intent:{mode:'reconnect',expectedAccountId:a.homeAccountId}}]){
+ const v=await initialize(options);assert.ok(v.results.every(r=>r.status==='rejected'),'stale or mismatched OAuth result must not commit');
  assert.equal(count(v,'active'),0);assert.equal(count(v,'pin'),0);
 }
-assert.equal((await initialize({mode:'interaction'})).issue instanceof MicrosoftSignInRequiredError,true);
-assert.equal((await initialize({mode:'timeout'})).issue?.reason,'timeout');
-assert.ok((await initialize({restored:b})).issue instanceof MicrosoftAccountMismatchError,'a confirmed wrong account is distinct from an absent/expired token');
-console.log('PASS: real MSAL initializer prioritizes cache, shares one bounded SSO attempt, rejects mismatch and stale/late results, preserves explicit sign-out');
+{
+ const v=await initialize({cached:[a,b],redirect:b,intent:{mode:'switch'}});
+ assert.equal(v.pin,b.homeAccountId,'explicit account switch remains supported');
+}
+console.log('PASS: real MSAL initializer prioritizes cache, rejects stale/mismatched redirects and does not attempt independent iframe restoration');
 
 // Exercise the real token acquisition and startup-only redirect paths, not a mock
 // of the retry policy. No live Microsoft account or remote requests.
@@ -216,7 +213,8 @@ function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change
   msal:app,msalClientId:'fixture',pageAuthEpoch:1,clientId:()=> 'fixture',authEpoch:()=>epoch,getMsal:async()=>app,
   account:()=>user,sessionScope:()=> 'fixture:account',previousAccountId:()=>pinned,pinAccount:()=>{},offline:()=>offline,
   tabLocks:{epoch:()=> 'lock'},requireCurrentLockEpoch:()=>{},SCOPES:['Files.ReadWrite.AppFolder'],
-  tokenCache:undefined,tokenPending:undefined,mustRefreshToken:false,startupTokenRefreshUsed:false,
+  tokenCache:undefined,tokenPending:undefined,mustRefreshToken:false,
+  measureAuth:(_phase,work)=>work(),
   STARTUP_RECONNECT_KEY:'fixture-reconnect',setTimeout,clearTimeout,
   sessionStorage:{getItem:key=>{if(storageFails)throw Error('storage');return markers.get(key)??null;},setItem:(key,value)=>markers.set(key,value),removeItem:key=>markers.delete(key)},
   stageRedirectIntent:(_id,intent)=>calls.push('intent:'+intent.expectedAccountId),clearRedirectIntent:()=>calls.push('clear-intent'),
@@ -227,18 +225,19 @@ function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change
 const interaction={errorCode:'login_required'};
 {
  const x=startupFixture({failures:[interaction]});
- assert.deepEqual(await Promise.all([x.token(false,true),x.token(false,true)]),['synthetic-token','synthetic-token']);
- assert.deepEqual(x.calls,['normal','fresh'],'startup retries once, shared by concurrent callers');
+ const results=await Promise.allSettled([x.token(),x.token()]);
+ assert.ok(results.every(r=>r.status==='rejected'&&r.reason instanceof MicrosoftSignInRequiredError));
+ assert.deepEqual(x.calls,['normal'],'concurrent login_required does not trigger a forced refresh');
 }
 for(const options of [{failures:[interaction],pinned:b.homeAccountId},{failures:[interaction],offline:true},{failures:[interaction],change:true},{failures:[{errorCode:'network_error'}]},{failures:[{errorCode:'temporarily_unavailable'}]}]){
- const x=startupFixture(options);await assert.rejects(x.token(false,true));assert.deepEqual(x.calls,['normal']);
+ const x=startupFixture(options);await assert.rejects(x.token());assert.deepEqual(x.calls,['normal']);
 }
 {
- const x=startupFixture({failures:[interaction]});await assert.rejects(x.token());assert.deepEqual(x.calls,['normal'],'ordinary token calls never get startup recovery');
+ const x=startupFixture({failures:[interaction]});await assert.rejects(x.token());assert.deepEqual(x.calls,['normal'],'ordinary acquisition reports interaction required');
 }
 {
- const x=startupFixture({failures:[interaction,interaction,interaction]});
- await assert.rejects(x.token(false,true));await assert.rejects(x.token(false,true));assert.deepEqual(x.calls,['normal','fresh','normal']);
+ const x=startupFixture({failures:[interaction]});
+ await assert.rejects(x.token());assert.deepEqual(x.calls,['normal']);
  assert.equal(await x.reconnect(new MicrosoftSignInRequiredError()),true);
  assert.equal(await x.reconnect(new MicrosoftSignInRequiredError()),false,'one automatic redirect even on OAuth return');
  assert.deepEqual(x.calls.slice(-2),['intent:'+a.homeAccountId,'redirect:'+a.homeAccountId]);
@@ -254,19 +253,19 @@ for(const options of [{failures:[interaction],pinned:b.homeAccountId},{failures:
  };
  const normal=x.token();await started;
  x.ctx.api.invalidateAfter401('old-synthetic-token');
- const first=x.token(true,false,'old-synthetic-token');
+ const first=x.token(true,'old-synthetic-token');
  x.ctx.api.invalidateAfter401('old-synthetic-token');
- const second=x.token(true,false,'old-synthetic-token');
+ const second=x.token(true,'old-synthetic-token');
  release();await normal;
  assert.deepEqual(await Promise.all([first,second]),['new-synthetic-token','new-synthetic-token']);
  assert.deepEqual(x.calls,['normal','fresh'],'simultaneous 401s share one forced acquisition');
  x.ctx.api.invalidateAfter401('old-synthetic-token');
- assert.equal(await x.token(true,false,'old-synthetic-token'),'new-synthetic-token');
+ assert.equal(await x.token(true,'old-synthetic-token'),'new-synthetic-token');
  assert.deepEqual(x.calls,['normal','fresh'],'late 401 must not discard the newer valid token');
 }
 {
  const x=startupFixture({failures:[{errorCode:'monitor_window_timeout'}]});
- await assert.rejects(x.token(false,true),error=>error instanceof MicrosoftTemporaryError&&error.reason==='timeout');
+ await assert.rejects(x.token(),error=>error instanceof MicrosoftTemporaryError&&error.reason==='timeout');
  assert.deepEqual(x.calls,['normal'],'a timed-out acquisition is not immediately repeated');
 }
 for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true}]){
@@ -286,4 +285,4 @@ for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true
  assert.deepEqual(x.calls,['intent:'+a.homeAccountId,'login']);
  const y=startupFixture({user:null,accounts:[b]});assert.equal(await y.reconnect(new MicrosoftSignInRequiredError()),false);assert.deepEqual(y.calls,[]);
 }
-console.log('PASS: startup-only forced refresh, concurrent deduplication, pinned account, bounded redirect, no network/service redirect and manual fallback');
+console.log('PASS: single silent acquisition, concurrent 401 deduplication, pinned account, bounded redirect, no network/service redirect and manual fallback');

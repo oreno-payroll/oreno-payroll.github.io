@@ -190,7 +190,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
  const source=src('src/cloud/auth.ts'),start=source.indexOf('export async function cloudVault('),end=source.indexOf('/** Inspect the current Microsoft account',start);
  let rejectProbe,probeCount=0,promptCount=0,allow=true,connectStarts=0;
  const fakeVault={isUnlocked:()=>true};
- const env={VaultIndexReadError:class extends Error{},msal:undefined,vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,tabLocks:{check:()=>allow},validId:()=>true,clientId:()=> 'fixture',captureOperationAuthorization:()=>()=>allow,
+ const env={VaultIndexReadError:class extends Error{},MicrosoftSignInRequiredError:class extends Error{},MicrosoftTemporaryError:class extends Error{},msal:undefined,vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,tabLocks:{check:()=>allow},validId:()=>true,clientId:()=> 'fixture',captureOperationAuthorization:()=>()=>allow,
   resumeOrPrompt:async(prompt=true)=>{if(!prompt){probeCount++;return await new Promise((_,reject)=>{rejectProbe=reject;});}promptCount++;env.vault=fakeVault;return fakeVault;}};
  const functions=runInNewContext(strip(source.slice(start,end))+'\n({cloudVault,tryResumeCloudVault})',env);
  const background=functions.tryResumeCloudVault(),one=functions.cloudVault(()=>connectStarts++),two=functions.cloudVault();assert.equal(connectStarts,1,'report connecting before awaiting the silent probe');rejectProbe(new Error('silent auth failed'));
@@ -212,7 +212,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
  class RememberedKeyMismatchError extends Error{}
  const firstKey={},secondKey={},salt='fixture';
  let failure='network',reads=[],persistentReads=0,gateCount=0,suspended=0;
- const env={VaultIndexReadError,RememberedKeyMismatchError,MicrosoftSignInRequiredError:class extends Error{},
+ const env={VaultIndexReadError,RememberedKeyMismatchError,MicrosoftSignInRequiredError:class extends Error{},MicrosoftTemporaryError:class extends Error{},measureAuth:(_phase,work)=>work(),
   vault:undefined,unlocking:undefined,backgroundUnlocking:undefined,
   clientId:()=> 'fixture',validId:()=>true,clearTabUnlock:()=>{},captureKeyGeneration:async()=>1,
   getMsal:async()=>({}),account:()=>({}),token:async()=>{},sessionScope:()=> 'fixture',

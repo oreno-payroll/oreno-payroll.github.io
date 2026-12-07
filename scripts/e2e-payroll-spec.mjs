@@ -65,7 +65,7 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  export class PublicClientApplication {
   async initialize(){} async handleRedirectPromise(){return null;}
   getAllAccounts(){return [a];} getActiveAccount(){return active;} setActiveAccount(user){active=user;}
-  async acquireTokenSilent(){window.syntheticCacheAuth.calls++;return new Promise((_,reject)=>{window.syntheticCacheAuth.fail=()=>reject({errorCode:'network_error'});});}
+  async acquireTokenSilent(){window.syntheticCacheAuth.calls++;return new Promise((_,reject)=>{window.syntheticCacheAuth.fail=(code='network_error')=>reject({errorCode:code});});}
   async loginRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
   async acquireTokenRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
  }
@@ -100,9 +100,16 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
- await page.evaluate(()=>window.syntheticCacheAuth.fail());
+ await page.evaluate(()=>window.syntheticCacheAuth.fail('login_required'));
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+ await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
  expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
+ await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ await page.locator('#payroll-cache-reconnect').click();
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.reload();
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await Promise.all([page.waitForNavigation(),page.locator('#payroll-cloud-lock').click()]);
@@ -206,7 +213,7 @@ test('dashboard requires a vault unlock before salary data becomes available', a
 
 // Exercise the actual built startup/gate with a synthetic MSAL vendor module.
 // The existing remembered-key E2E below covers the real encrypted vault resume path.
-for(const scenario of ['cache','same','different','failure','signed-out','refresh','redirect','redirect-exhausted','sso-redirect']){
+for(const scenario of ['cache','missing','different','signed-out','redirect','redirect-exhausted','temporary']){
  test(`Microsoft startup restoration: ${scenario}`,async({page})=>{
   await page.addInitScript(mode=>{
    const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -219,37 +226,46 @@ for(const scenario of ['cache','same','different','failure','signed-out','refres
    contentType:'application/javascript',body:`
    const mode=window.syntheticMsalMode,calls=window.syntheticMsalCalls;
    const a={homeAccountId:'synthetic-account-a'},b={homeAccountId:'synthetic-account-b'};
-   let accounts=['cache','refresh','redirect','redirect-exhausted'].includes(mode)?[a]:[],active=null;
+   let accounts=mode==='different'?[b]:['cache','redirect','redirect-exhausted','temporary'].includes(mode)?[a]:[],active=null;
    export class PublicClientApplication {
     async initialize(){calls.push('initialize');}
     async handleRedirectPromise(){return null;}
     getAllAccounts(){return accounts;}
     getActiveAccount(){return active;}
     setActiveAccount(user){active=user;calls.push('active:'+user.homeAccountId);}
-    async ssoSilent(){calls.push('sso');if(mode==='failure')throw Error('synthetic SSO failure');if(mode==='sso-redirect')throw {errorCode:'login_required'};
-     const user=mode==='different'?b:a;accounts=[user];return {account:user,accessToken:'synthetic-token'};}
+    async ssoSilent(){calls.push('sso');throw Error('unexpected independent SSO');}
     async acquireTokenSilent({account,forceRefresh}){calls.push('token:'+account.homeAccountId);if(forceRefresh)calls.push('fresh');
-     if((mode==='refresh'&&!forceRefresh)||mode==='redirect'||mode==='redirect-exhausted')throw {errorCode:'login_required'};
+     if(mode==='redirect'||mode==='redirect-exhausted')throw {errorCode:'login_required'};
+     if(mode==='temporary'&&calls.filter(c=>c.startsWith('token:')).length===1)throw {errorCode:'network_error'};
      return {account,accessToken:'synthetic-token',expiresOn:new Date(Date.now()+120000)};}
-    async loginRedirect(){if(mode==='sso-redirect'){calls.push('reconnect:sso');throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
-    async acquireTokenRedirect({account}){if(mode==='redirect'){calls.push('reconnect:'+account.homeAccountId);throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+    async loginRedirect(){if(mode==='missing'){calls.push('reconnect:missing');throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+    async acquireTokenRedirect({account}){if(mode==='redirect'||mode==='redirect-exhausted'){calls.push('reconnect:'+account.homeAccountId);throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
    }` }));
   // Root path is the manifest start_url, /index.html is the normal browser URL.
-  await page.goto(scenario==='same'?'/':'/index.html');
+  await page.goto(scenario==='cache'?'/':'/index.html');
   const gate=page.locator('#payroll-cloud-gate');
-  const connected=['cache','same','refresh'].includes(scenario);
+  const connected=scenario==='cache';
   await expect(gate.locator(connected?'#payroll-cloud-unlock-form':'#payroll-cloud-login-form')).toBeVisible();
   await expect(gate.locator(connected?'#payroll-cloud-login-form':'#payroll-cloud-unlock-form')).toBeHidden();
   const state=await page.evaluate(()=>({calls:window.syntheticMsalCalls,pin:localStorage.getItem('payroll-msal-last-account-v1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')}));
   expect(state.calls.filter(c=>c==='initialize')).toHaveLength(1);
-  expect(state.calls.filter(c=>c==='sso')).toHaveLength(['same','different','failure','sso-redirect'].includes(scenario)?1:0);
+  expect(state.calls.filter(c=>c==='sso')).toHaveLength(0);
   expect(state.calls).not.toContain('unexpected-redirect');
   expect(state.calls).not.toContain('active:synthetic-account-b');
-  expect(state.calls.some(c=>c.startsWith('token:'))).toBe(connected||['redirect','redirect-exhausted'].includes(scenario));
-  expect(state.calls.filter(c=>c==='fresh')).toHaveLength(['refresh','redirect','redirect-exhausted'].includes(scenario)?1:0);
+  expect(state.calls.filter(c=>c.startsWith('token:'))).toHaveLength(connected||['redirect','redirect-exhausted','temporary'].includes(scenario)?1:0);
+  expect(state.calls.filter(c=>c==='fresh')).toHaveLength(0);
   expect(state.calls.filter(c=>c==='reconnect:synthetic-account-a')).toHaveLength(scenario==='redirect'?1:0);
-  expect(state.calls.filter(c=>c==='reconnect:sso')).toHaveLength(scenario==='sso-redirect'?1:0);
-  if(!connected)await expect(gate.locator('#payroll-cloud-login-form')).toBeVisible();
+  expect(state.calls.filter(c=>c==='reconnect:missing')).toHaveLength(scenario==='missing'?1:0);
+  if(['redirect','redirect-exhausted'].includes(scenario)){
+   await gate.locator('#payroll-login').click();
+   await expect.poll(()=>page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c==='reconnect:synthetic-account-a').length)).toBe(scenario==='redirect'?2:1);
+   expect(await page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c.startsWith('token:')).length)).toBe(1);
+  }
+  if(scenario==='temporary'){
+   await gate.locator('#payroll-login').click();
+   await expect(gate.locator('#payroll-cloud-unlock-form')).toBeVisible();
+   expect(await page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c.startsWith('token:')).length)).toBe(2);
+  }else if(!connected)await expect(gate.locator('#payroll-cloud-login-form')).toBeVisible();
   expect(state.pin).toBe(scenario==='signed-out'?null:'synthetic-account-a');
  });
 }
@@ -902,7 +918,11 @@ test('PDF picker stays disabled until the upload module has initialized',async({
  const held=new Promise(resolve=>{release=resolve;});
  // Use the canonical SPA entry with the real built upload module. A standalone
  // upload template cannot start the router: only main.js initializes it.
- await page.route('http://127.0.0.1:4177/upload.js',async route=>{
+ // Use the same exact built-entry/shared-chunk transport as the upload reload
+ // tests. The module remains held below, and every readiness assertion stays.
+ await page.route(url=>url.origin==='http://127.0.0.1:4177'&&/^\/(?:main\.js|payroll-shared-[A-Z0-9]+\.js)$/.test(url.pathname),
+  route=>route.fulfill({status:200,contentType:'application/javascript',body:readFileSync(new URL('../dist'+new URL(route.request().url()).pathname,import.meta.url))}));
+ await page.route(url=>url.origin==='http://127.0.0.1:4177'&&url.pathname==='/upload.js',async route=>{
   requested=true;
   await held;
   await route.fulfill({status:200,contentType:'application/javascript',body:readFileSync(uploadBundle)});
@@ -915,6 +935,10 @@ test('PDF picker stays disabled until the upload module has initialized',async({
   await expect(page.locator('#mobile-file-picker')).toHaveCount(0);
   await expect(page.locator('#drop-zone')).toHaveCount(0);
   await expect(page.locator('#upload-guide')).toHaveCount(0);
+ } catch(error) {
+  const state=await page.evaluate(()=>({route:history.state?.payrollRoute,startup:document.getElementById('payroll-startup-status')?.dataset.state,picker:!!document.getElementById('file-input')})).catch(()=>null);
+  console.error('Held upload startup diagnostics:',{requested,state,errors:uploadStartupFailures.get(page)??[]});
+  throw error;
  } finally { release(); }
  await page.waitForLoadState('load');
  const input=await readyUploadInput(page);
@@ -2760,15 +2784,18 @@ test('year detail overlaps annual read but never renders an obsolete profile map
 function rememberedDashboardFixtureScript(stripTypeScriptTypes,lazy=false){
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const clean=s=>s.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,'');
- const auth=read('src/cloud/auth.ts'),start=auth.indexOf('async function resumeOrPrompt('),end=auth.indexOf('/** An asynchronous confirmation',start);
+ const auth=read('src/cloud/auth.ts'),start=auth.indexOf('async function resumeOrPrompt('),end=auth.indexOf('/** A PDF may leave the opener',start);
  if(start<0||end<=start)throw Error('auth fixture boundary changed');
  const connect=auth.slice(auth.indexOf('export async function cloudVault('),auth.indexOf('/** Background directory loading')).replace(/^export /,'');
  const store=read('src/storage/payrollStore.ts'),a=store.indexOf('const freshReadOnlyOptions'),b=store.indexOf('export async function assertSummaryDisplayCurrent',a);
  if(a<0||b<=a)throw Error('dashboard fixture boundary changed');
- return stripTypeScriptTypes('(()=>{'+['src/cloud/crypto.ts','src/cloud/snapshot.ts','src/cloud/vault.ts'].map(p=>clean(read(p))).join('\n')+`
+ return stripTypeScriptTypes('(()=>{'+['src/cloud/crypto.ts','src/cloud/snapshot.ts','src/cloud/msalPolicy.ts','src/cloud/vault.ts'].map(p=>clean(read(p))).join('\n')+`
  const validateEmployerDirectory=rows=>structuredClone(rows),MAX_RECORDS=2000,MAX_TOTAL_PDF_BYTES=1000000000;
  const scope='synthetic-dashboard',clientId=()=> 'fixture',validId=()=>true,clearTabUnlock=()=>{},captureKeyGeneration=async()=>undefined;
- const getMsal=async()=>({}),account=()=>({}),token=async()=>{},sessionScope=()=>scope;
+ const fixtureUser={homeAccountId:'synthetic-account-a'};
+ const getMsal=async()=>msal??(msal={}),account=()=>fixtureUser,token=async()=>{},sessionScope=()=>scope;
+ const previousAccountId=()=>fixtureUser.homeAccountId,offline=()=>false;
+ const measureAuth=(_phase,work)=>work();
  const tabLocks={epoch:()=>'',canResume:()=>true,check:()=>true,acceptUnlock:()=>true,canAutoResumePersistent:()=>true,suspendPersistentAutoResume:()=>{}};
  const restoredKey=async()=>null,readRememberedBrowserKey=async()=>({key:fixtureKey,salt,generation:null});
  const requireCurrentLockEpoch=()=>{},rememberKey=async()=>{},installHomeLock=()=>{};
@@ -2778,7 +2805,7 @@ function rememberedDashboardFixtureScript(stripTypeScriptTypes,lazy=false){
  let stage='fixture-initialized',missingYear='';
  const graph={async read(parts,name){stage='graph-read:'+name;reads.push(name);const f=name===missingYear?null:files[name];return f?{...f,etag:name==='index.enc'?(sessionStorage.getItem('fixture-root-version')??f.etag):f.etag}:null;},async metadata(parts,name){return this.read(parts,name);},async listFolder(){lists++;return Object.entries(files).filter(([name])=>name!=='index.enc'&&name!==missingYear).map(([name,f])=>({name,id:f.id,etag:f.etag,size:f.size,folder:false}));},async write(){throw Error('writes prohibited');}};
  const payrollGraph=()=>graph;
- `+auth.slice(start,end)+'\n'+connect+'\n'+store.slice(a,b).replace(/\bexport\s+/g,'')+`
+ `+auth.slice(start,end).replace(/\bexport\s+/g,'')+'\n'+connect+'\n'+store.slice(a,b).replace(/\bexport\s+/g,'')+`
  window.homeReloadFixture={ready:false,reads,get lists(){return lists;},get stage(){return stage;},registered:[],progress:[],async peopleMemory(){const path=['payroll','year-end-assist'],epoch=mutationEpoch();reads.length=0;await vault.rememberPeopleNavigation(path,[{displayName:'Synthetic employee'}],epoch,fixtureKey,salt);const first=await vault.previewPeopleNavigation();first[0].displayName='local change';const second=await vault.previewPeopleNavigation();const persisted=sessionStorage.getItem('payroll-yearend-navigation-snapshot-v1');invalidateNavigationSnapshot();return {name:second[0].displayName,reads:[...reads],persisted,invalidated:await vault.previewPeopleNavigation()===null};},async select(year,allYears=false,forceFresh=false){reads.length=0;this.progress.length=0;await loadRecordSummaries({priorityYears:[year],allYears,forceFresh,onRegisteredYears:years=>this.registered=years,onProgress:message=>this.progress.push({message,reads:[...reads]})});return {reads:[...reads],registered:this.registered,fullInventory:vault.records().length};},remoteUpdate(year){const name=year+'.enc';files[name]={...files[name],etag:'fixture-changed'};},async missing(year){missingYear=year+'.enc';try{await this.select(year);return false;}catch{return true;}finally{missingYear='';}},async refresh(){reads.length=0;await loadRecordSummaries({forceFresh:true});return {reads:[...reads],cache:sessionStorage.getItem('payroll-navigation-snapshot-v1')};},async verifyInventory(){reads.length=0;lists=0;await vault.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true});return {reads:[...reads],lists};}};
  void(async()=>{
   let seed=JSON.parse(sessionStorage.getItem('fixture-encrypted-remote')??'null');

@@ -10,6 +10,7 @@ import {readRememberedBrowserKey,saveRememberedBrowserKey,forgetRememberedBrowse
 import {captureDisplayCachePublisher,openDisplayCache,type DisplayCacheSnapshot} from './displayCache';
 import {activateNotificationHistory,resetNotificationHistory} from '../ui/notificationHistory';
 import {createAppStatus} from '../ui/appStatus';
+import {measureAuth,observeAuthTiming} from './perf.ts';
 import {bindPayrollGraphIdentity,rememberedAccountKey,pickPayrollAccount,selectPayrollAccountAfterRedirect,needsMicrosoftInteraction,microsoftSilentTemporaryError,microsoftDiagnostic,MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,type MicrosoftConnectionStatus,type PayrollRedirectIntent} from './msalPolicy.ts';
 const CLIENT_KEY='finance-onedrive-public-client-id-v1';
 // A BFCache page must never keep using a vault from a previously selected account.
@@ -27,7 +28,6 @@ interface Msal {
  getActiveAccount():Account|null;
  setActiveAccount(account:Account):void;
  loginRedirect(request:{scopes:string[];prompt?:string}):Promise<void>;
- ssoSilent(request:{scopes:string[]}):Promise<Token>;
  acquireTokenSilent(request:{scopes:string[];account:Account;forceRefresh?:boolean}):Promise<Token>;
  acquireTokenRedirect(request:{scopes:string[];account:Account}):Promise<void>;
  logoutRedirect(request?:{postLogoutRedirectUri?:string}):Promise<void>;
@@ -42,8 +42,6 @@ let backgroundUnlocking:Promise<PayrollVault>|undefined;
 let tokenCache:{scope:string;value:string;validUntil:number}|undefined;
 let tokenPending:{scope:string;force:boolean;promise:Promise<string>}|undefined;
 let mustRefreshToken=false;
-let startupTokenRefreshUsed=false;
-let startupSsoIssue:{app:Msal;error:MicrosoftSignInRequiredError|MicrosoftTemporaryError}|undefined;
 const STARTUP_RECONNECT_KEY='payroll-msal-startup-reconnect-v1';
 let remoteLockInProgress=false;
 const tabLocks=createTabLockCoordinator(()=>{
@@ -91,11 +89,12 @@ const offline=():boolean=>typeof navigator!=='undefined'&&navigator.onLine===fal
 function stageRedirectIntent(id:string,intent:PayrollRedirectIntent):void {
  try{sessionStorage.setItem(REDIRECT_INTENT_PREFIX+id,JSON.stringify({...intent,at:Date.now()}));}
  catch{throw new MicrosoftTemporaryError('Microsoft再接続のアカウント確認情報を保存できません。ブラウザのセッション保存設定を確認してください。');}
+ observeAuthTiming('redirect-start',0,'start');
 }
 function clearRedirectIntent(id:string):void{
  try{sessionStorage.removeItem(REDIRECT_INTENT_PREFIX+id);}catch{}
 }
-function consumeRedirectIntent(id:string):PayrollRedirectIntent|null {
+function consumeRedirectIntent(id:string,returned=false):PayrollRedirectIntent|null {
  let raw:string|null=null;
  try{raw=sessionStorage.getItem(REDIRECT_INTENT_PREFIX+id);sessionStorage.removeItem(REDIRECT_INTENT_PREFIX+id);}
  catch{return null;}
@@ -105,6 +104,7 @@ function consumeRedirectIntent(id:string):PayrollRedirectIntent|null {
   if(!['reconnect','signin','switch'].includes(value.mode)||!Number.isFinite(value.at)||
      value.at>Date.now()||Date.now()-value.at>15*60_000)return null;
   if(value.mode==='reconnect'&&(!value.expectedAccountId||typeof value.expectedAccountId!=='string'))return null;
+  if(returned)observeAuthTiming('redirect-roundtrip',Date.now()-value.at,'success');
   return {mode:value.mode,...(value.mode==='reconnect'?{expectedAccountId:value.expectedAccountId}:{})};
  }catch{return null;}
 }
@@ -112,7 +112,7 @@ function account(app:Msal):Account|undefined {
  const accounts=app.getAllAccounts();
  return pickPayrollAccount(accounts,previousAccountId(clientId()),app.getActiveAccount(),null);
 }
-async function getMsal(allowSessionRestore=true):Promise<Msal> {
+async function getMsal():Promise<Msal> {
  const id=clientId(),startAuthEpoch=authEpoch();
  if(msal&&msalClientId===id)return msal;
  if(msalClientId!==id){msal=undefined;msalClientId=undefined;}
@@ -120,46 +120,26 @@ async function getMsal(allowSessionRestore=true):Promise<Msal> {
  pending=(async()=>{
   if(!validId(id))throw new Error('Financeと同じMicrosoft Entra Client IDを入力してください。');
   const url=new URL('./vendor/msal/msal-browser.bundle.js',import.meta.url).href;
-  const lib=await import(/* @vite-ignore */url) as MsalBundle;
+  const lib=await measureAuth('msal-import',async()=>await import(/* @vite-ignore */url)) as MsalBundle;
   const app=new lib.PublicClientApplication({
-   auth:{clientId:id,authority:'https://login.microsoftonline.com/consumers',redirectUri:redirectUri(),postLogoutRedirectUri:new URL('./',import.meta.url).href,navigateToLoginRequestUrl:false},
+   auth:{clientId:id,authority:'https://login.microsoftonline.com/consumers',redirectUri:redirectUri(),postLogoutRedirectUri:new URL('./',import.meta.url).href},
    // MSAL v5 controls token encryption, expiration and refresh. Do not implement our own durable tokens.
    cache:{cacheLocation:'localStorage'},
   });
-  await app.initialize();
-  const result=await app.handleRedirectPromise();
+  await measureAuth('msal-initialize',()=>app.initialize());
+  // Preserve MSAL v5's existing return navigation behavior.
+  const result=await measureAuth('redirect-handle',()=>app.handleRedirectPromise());
   if(clientId()!==id||authEpoch()!==startAuthEpoch)throw new MicrosoftSignInRequiredError();
-  const intent=consumeRedirectIntent(id);
+  const intent=consumeRedirectIntent(id,Boolean(result));
   const pinned=previousAccountId(id);
-  let restoreError:MicrosoftSignInRequiredError|MicrosoftTemporaryError|undefined;
-  let selected=selectPayrollAccountAfterRedirect(app.getAllAccounts(),pinned,app.getActiveAccount(),result?.account??null,intent);
-  // One attempt per initialization, shared by all callers through pending.
-  // Never restore an unknown account, or interfere with an explicit OAuth redirect.
-  if(!selected&&pinned&&!result&&!intent&&allowSessionRestore&&!offline()&&tabLocks.check()){
-   const startLockEpoch=tabLocks.epoch();
-   let timer:ReturnType<typeof setTimeout>|undefined;
-   try{
-    // MSAL v5 uses the existing dedicated redirect bridge; no top-level redirect.
-    const restored=await Promise.race([
-     app.ssoSilent({scopes:SCOPES}),
-     new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),8_000);}),
-    ]);
-    if(restored?.accessToken&&restored.account?.homeAccountId===pinned&&
-       app.getAllAccounts().some(user=>user.homeAccountId===pinned))selected=restored.account;
-    else if(restored?.account?.homeAccountId&&restored.account.homeAccountId!==pinned)restoreError=new MicrosoftAccountMismatchError();
-    else if(restored===null)restoreError=new MicrosoftTemporaryError('Microsoftのサイレント認証が時間内に完了しませんでした。','timeout');
-   }catch(error){restoreError=needsMicrosoftInteraction(error)?new MicrosoftSignInRequiredError():microsoftSilentTemporaryError(error,offline());}
-   finally{if(timer!==undefined)clearTimeout(timer);}
-   requireCurrentLockEpoch(startLockEpoch);
-   if(previousAccountId(id)!==pinned)throw new MicrosoftSignInRequiredError();
-  }
+  const selected=await measureAuth('account-restore',async()=>selectPayrollAccountAfterRedirect(app.getAllAccounts(),pinned,app.getActiveAccount(),result?.account??null,intent));
+  if(previousAccountId(id)!==pinned)throw new MicrosoftSignInRequiredError();
   if(clientId()!==id||authEpoch()!==startAuthEpoch)throw new MicrosoftSignInRequiredError('Microsoftの接続設定が変更されました。再接続してください。');
   if(selected){
    // A missing or changed pin cannot prove that a restored tab belongs to the same user.
    if(previousAccountId(id)!==selected.homeAccountId)resetNotificationHistory();
    app.setActiveAccount(selected);pinAccount(id,selected);
   }
-  startupSsoIssue=!selected&&restoreError?{app,error:restoreError}:undefined;
   msalClientId=id;
   return (msal=app);
  })();
@@ -174,7 +154,7 @@ function invalidateAfter401(rejected?:string):void {
  if(!tokenPending?.force)mustRefreshToken=true;
 }
 /** All background paths stay non-interactive, including the Graph 401 recovery. */
-async function token(forceRefresh=false,startup=false,rejected?:string):Promise<string> {
+async function token(forceRefresh=false,rejected?:string):Promise<string> {
  const startLockEpoch=tabLocks.epoch(),initialAuthEpoch=authEpoch();
  requireCurrentLockEpoch(startLockEpoch);
  const app=await getMsal(),user=account(app);
@@ -203,7 +183,7 @@ async function token(forceRefresh=false,startup=false,rejected?:string):Promise<
   const acquire=async(force:boolean):Promise<Token>=>{
    let timer:ReturnType<typeof setTimeout>|undefined;
    try{
-    return await Promise.race([app.acquireTokenSilent({scopes:SCOPES,account:user,...(force?{forceRefresh:true}:{})}),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new MicrosoftTemporaryError('Microsoftの認証処理が時間内に完了しませんでした。','timeout')),30_000);})]);
+    return await measureAuth(force?'token-force-refresh':'token-normal',()=>Promise.race([app.acquireTokenSilent({scopes:SCOPES,account:user,...(force?{forceRefresh:true}:{})}),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new MicrosoftTemporaryError('Microsoftの認証処理が時間内に完了しませんでした。','timeout')),30_000);})]));
    }catch(error){
     requireCurrentLockEpoch(startLockEpoch);
     if(authEpoch()!==startAuthEpoch||clientId()!==id||account(app)?.homeAccountId!==user.homeAccountId)throw new MicrosoftSignInRequiredError();
@@ -213,19 +193,8 @@ async function token(forceRefresh=false,startup=false,rejected?:string):Promise<
     throw microsoftSilentTemporaryError(error,offline());
    }finally{if(timer!==undefined)clearTimeout(timer);}
   };
-  let result:Token;
-  try{result=await acquire(forceRefresh);}
-  catch(error){
-   // Startup alone may repeat a failed silent acquisition with a fresh token.
-   // The existing in-flight request shares the retry with concurrent callers.
-   if(!startup||forceRefresh||startupTokenRefreshUsed||offline()||
-      previousAccountId(id)!==user.homeAccountId||
-      !(error instanceof MicrosoftSignInRequiredError))throw error;
-   requireCurrentLockEpoch(startLockEpoch);
-   if(authEpoch()!==startAuthEpoch||clientId()!==id||account(app)?.homeAccountId!==user.homeAccountId)throw error;
-   startupTokenRefreshUsed=true;
-   result=await acquire(true);
-  }
+  // MSAL owns silent renewal. Do not repeat a failed acquisition at startup.
+  const result=await acquire(forceRefresh);
   requireCurrentLockEpoch(startLockEpoch);
   if(authEpoch()!==startAuthEpoch||clientId()!==id||account(app)?.homeAccountId!==user.homeAccountId)
    throw new MicrosoftSignInRequiredError('接続アカウントが変更されました。もう一度接続を確認してください。');
@@ -251,7 +220,7 @@ function payrollGraph():PayrollGraph {
   const user=account(app);if(!user)return undefined;
   return {clientId:clientId(),accountId:user.homeAccountId,authEpoch:authEpoch(),lockEpoch:tabLocks.epoch()};
  });
- const boundToken=async(force=false,rejected?:string):Promise<string>=>{guard();const result=await token(force,false,rejected);guard();return result;};
+ const boundToken=async(force=false,rejected?:string):Promise<string>=>{guard();const result=await token(force,rejected);guard();return result;};
  return new PayrollGraph(()=>boundToken(),undefined,()=>{
   // A retired instance must not invalidate the new account's navigation cache.
   try{guard();}catch{return;}
@@ -262,8 +231,8 @@ function payrollGraph():PayrollGraph {
  },guard,true);
 }
 /** Called only from an explicit user click. Background operations never redirect. */
-export async function reconnectMicrosoftAccount():Promise<void>{
- const id=clientId(),epoch=authEpoch(),app=await getMsal(),user=account(app);
+export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<void>{
+ const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),app=await getMsal(),user=account(app);
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。通信を確認して再試行してください。','network');
  if(!user){
   const pinned=previousAccountId(id);
@@ -274,11 +243,14 @@ export async function reconnectMicrosoftAccount():Promise<void>{
   }catch(error){clearRedirectIntent(id);throw error;}
   return;
  }
- try{await token(true);return;}
- catch(error){
-  if(error instanceof MicrosoftTemporaryError){if(error.reason==='network'||error.reason==='service')throw error;}
-  else if(!(error instanceof MicrosoftSignInRequiredError))throw error;
+ if(!reauthRequired){
+  try{await token();return;}
+  catch(error){
+   if(error instanceof MicrosoftTemporaryError){if(error.reason==='network'||error.reason==='service')throw error;}
+   else if(!(error instanceof MicrosoftSignInRequiredError))throw error;
+  }
  }
+ requireCurrentLockEpoch(lockEpoch);
  // Silent iframe timeouts can require a top-level login, but only after a user click.
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。通信を確認して再試行してください。','network');
  if(clientId()!==id||authEpoch()!==epoch||account(app)?.homeAccountId!==user.homeAccountId)
@@ -350,6 +322,7 @@ function mount():GateUI {
  return {panel,checking:el('payroll-cloud-checking'),checkMessage:el('payroll-cloud-check-message'),retry:el('payroll-cloud-check-retry'),reload:el('payroll-cloud-check-reload'),id:el('payroll-client-id'),settings:el('payroll-cloud-config'),editSettings:el('payroll-cloud-edit-id'),password:el('payroll-passphrase'),browser:el('payroll-remember-browser'),remembered:el('payroll-open-remembered'),loginError:el('payroll-login-error'),unlockError:el('payroll-unlock-error'),button:el('payroll-unlock'),login:el('payroll-login'),loginForm:el('payroll-cloud-login-form'),unlockForm:el('payroll-cloud-unlock-form')};
 }
 function showAccount(ui:GateUI, state:'checking'|'connected'|'disconnected'|'reauth'|'temporary'|'error'):void {
+ ui.loginForm.dataset.connectionState=state;
  ui.checking.hidden=state!=='checking';
  if(state==='checking'){ui.checkMessage.textContent='Microsoftへの接続状態を確認中…';ui.retry.hidden=true;ui.reload.hidden=true;}
  ui.loginForm.hidden=state==='connected'||state==='checking';
@@ -373,7 +346,8 @@ async function showRememberedOption(ui:GateUI):Promise<void>{
 }
 function clearGateError(target:HTMLElement):void {target.textContent='';target.hidden=true;}
 function showGateError(target:HTMLElement, message:string):void {target.textContent=message;target.hidden=false;}
-async function beginUnlock(canStartupReconnect?:()=>boolean):Promise<PayrollVault> {
+type GateCheck={app?:Msal;error?:unknown;current:()=>boolean};
+async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):Promise<PayrollVault> {
  const ui=mount();ui.id.value=clientId();
  const hasClientId=validId(clientId());
  // UI-only generation token. A delayed MSAL result must not overwrite a
@@ -413,12 +387,13 @@ async function beginUnlock(canStartupReconnect?:()=>boolean):Promise<PayrollVaul
    ui.login.textContent='Microsoft接続を確認中…';
    try{
     const id=ui.id.value.trim();if(!validId(id))throw new Error('Client IDの形式が不正です。');
+    const direct=clientId()===id&&ui.loginForm.dataset.connectionState==='reauth';
     if(clientId()!==id)await saveCloudClientId(id);
-    await reconnectMicrosoftAccount();
+    await reconnectMicrosoftAccount(direct);
     const app=await getMsal(),user=account(app);
     if(user){showAccount(ui,'connected');void showRememberedOption(ui);ui.password.focus();return;}
    }catch(e){
-    showAccount(ui,e instanceof MicrosoftTemporaryError?'temporary':e instanceof MicrosoftSignInRequiredError?'reauth':'error');
+    showAccount(ui,e instanceof MicrosoftTemporaryError?'temporary':e instanceof MicrosoftSignInRequiredError||ui.loginForm.dataset.connectionState==='reauth'?'reauth':'error');
     showGateError(ui.loginError,microsoftDiagnostic(e,offline()).message);
    }
    finally{if(!ui.loginForm.hidden)ui.login.disabled=false;}
@@ -552,15 +527,27 @@ async function beginUnlock(canStartupReconnect?:()=>boolean):Promise<PayrollVaul
     ui.checkMessage.textContent='Microsoftの応答に時間がかかっています。';ui.retry.hidden=false;ui.reload.hidden=false;
    }
   },7000);
-  void getMsal().then(async app=>{
+  // Reuse the completed authentication check from the same unlock attempt.
+  const connection=checked
+   ?checked.current()?(checked.app?Promise.resolve(checked.app):Promise.reject(checked.error)):Promise.reject(new MicrosoftSignInRequiredError())
+   :getMsal();
+  void connection.then(async app=>{
    if(!active())return;
+   if(checked&&!checked.current())throw new MicrosoftSignInRequiredError();
    const user=account(app);
    if(!user){
-    if(canStartupReconnect&&startupSsoIssue?.app===app&&await tryStartupReconnect(app,undefined,startupSsoIssue.error,()=>active()&&canStartupReconnect()&&ui.id.value.trim()===clientId()))return;
-    if(active())showAccount(ui,'disconnected');return;
+    const error=checked?.error??(offline()?new MicrosoftTemporaryError('ネットワークに接続されていません。','network'):new MicrosoftSignInRequiredError());
+    if(canStartupReconnect&&await tryStartupReconnect(app,undefined,error,()=>active()&&canStartupReconnect()&&ui.id.value.trim()===clientId()))return;
+    if(active()){
+     const pinned=Boolean(previousAccountId(clientId()));
+     showAccount(ui,pinned?(error instanceof MicrosoftTemporaryError?'temporary':'reauth'):'disconnected');
+     if(pinned)showGateError(ui.loginError,microsoftDiagnostic(error,offline()).message);
+    }
+    return;
    }
    try{
-    await token(false,true);
+    if(checked?.error)throw checked.error;
+    if(!checked)await token();
     if(!active())return;
     showAccount(ui,'connected');void showRememberedOption(ui);ui.password.focus();
    }catch(error){
@@ -572,7 +559,7 @@ async function beginUnlock(canStartupReconnect?:()=>boolean):Promise<PayrollVaul
    }
   }).catch(e=>{
    if(!active())return;
-   showAccount(ui,'error');showGateError(ui.loginError,microsoftDiagnostic(e,offline()).message);
+   showAccount(ui,e instanceof MicrosoftSignInRequiredError?'reauth':e instanceof MicrosoftTemporaryError?'temporary':'error');showGateError(ui.loginError,microsoftDiagnostic(e,offline()).message);
   }).finally(()=>{
    if(active()&&checkSlowTimer!==undefined){clearTimeout(checkSlowTimer);checkSlowTimer=undefined;}
   });
@@ -617,32 +604,39 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
  };
  clearTabUnlock();
  const startEpoch=tabLocks.epoch();
- const workerGeneration=await captureKeyGeneration();
+ const workerGeneration=await measureAuth('worker-key-generation',()=>captureKeyGeneration());
+ let checked:GateCheck|undefined;
  let indexReadFailure:VaultIndexReadError|undefined;
  let resumeFailure:unknown;
  if(validId(id)) {
   try {
-   const app=await getMsal();
+   const authorized=captureOperationAuthorization();
+   let app:Msal;
+   try{app=await getMsal();}catch(error){checked={error,current:authorized};throw error;}
    const user=account(app);
-   if(!user&&!allowPrompt&&startupSsoIssue?.app===app)throw startupSsoIssue.error;
+   checked={app,current:()=>authorized()&&msal===app&&account(app)?.homeAccountId===user?.homeAccountId};
+   if(!user&&previousAccountId(id)){
+    checked.error=offline()?new MicrosoftTemporaryError('ネットワークに接続されていません。','network'):new MicrosoftSignInRequiredError();
+    throw checked.error;
+   }
    if(user) {
     // Before restoring a memory or remembered key, validate MSAL identity.
     // Network/auth failure is handled by the gate, never by a background redirect.
-    await token(false,true);
+    try{await token();}catch(error){checked.error=error;throw error;}
     const scope=sessionScope(id,user);
     // The discontinued tab storage is never read; expire all old raw-key records.
     clearTabUnlock();
     const eligible=tabLocks.canResume();
-    const session=eligible?await restoredKey(scope,workerGeneration):null;
+    const session=eligible?await measureAuth('worker-key-restore',()=>restoredKey(scope,workerGeneration)):null;
     if(session) {
      try {
       const candidate=new PayrollVault(payrollGraph());
       candidate.setNavigationScope(scope);
-      await candidate.unlockWithKey(session.key,session.salt);
+      await measureAuth('vault-unlock',()=>candidate.unlockWithKey(session.key,session.salt));
       requireCurrentLockEpoch(startEpoch);
       if(!tabLocks.acceptUnlock(startEpoch))throw new Error('別のタブで保管庫がロックされました。');
       vault=candidate;
-      await rememberKey(scope,session.key,session.salt,workerGeneration);
+      await measureAuth('worker-key-save',()=>rememberKey(scope,session.key,session.salt,workerGeneration));
       requireCurrentLockEpoch(startEpoch);
       installHomeLock(scope);reportResume('shared-worker');
       return candidate;
@@ -664,7 +658,7 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
        const candidate=new PayrollVault(payrollGraph());
        candidate.setNavigationScope(scope);
        try {
-        await candidate.unlockWithKey(stored.key,stored.salt);
+        await measureAuth('vault-unlock',()=>candidate.unlockWithKey(stored.key,stored.salt));
         if(candidate.rememberedKeyGeneration()!==stored.generation)throw new RememberedKeyMismatchError();
        }catch(error){
         if(error instanceof RememberedKeyMismatchError){
@@ -677,7 +671,7 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
        }
        requireCurrentLockEpoch(startEpoch);
        const session=candidate.sessionKey();
-       await rememberKey(scope,session.key,session.salt,workerGeneration);
+       await measureAuth('worker-key-save',()=>rememberKey(scope,session.key,session.salt,workerGeneration));
        requireCurrentLockEpoch(startEpoch);
        if(!tabLocks.acceptUnlock(startEpoch))throw new Error('ロック状態が変更されました。');
        vault=candidate;installHomeLock(scope);reportResume('remembered-browser');return candidate;
@@ -695,7 +689,7 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
  }
  if(indexReadFailure&&!allowPrompt)throw indexReadFailure;
  if(!allowPrompt)throw resumeFailure??new MicrosoftSignInRequiredError();
- return beginUnlock(canStartupReconnect);
+ return beginUnlock(canStartupReconnect,checked);
 }
 /** An asynchronous confirmation must not authorize an operation after an account or lock change. */
 export function captureOperationAuthorization():()=>boolean {
@@ -723,13 +717,20 @@ export async function cloudVault(onConnectStart?:()=>void,canStartupReconnect?:(
  onConnectStart?.();
  // A silent probe cannot satisfy an interactive request if it fails.
  let failedIndexRead=false;
+ let failedAuth:GateCheck|undefined;
  if(backgroundUnlocking){
   const probe=backgroundUnlocking,authorized=captureOperationAuthorization();
-  try{await probe;}catch(error){failedIndexRead=error instanceof VaultIndexReadError;}
+  try{await probe;}catch(error){
+   failedIndexRead=error instanceof VaultIndexReadError;
+   if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError){
+    const app=msal,user=app&&account(app);
+    failedAuth={app,error,current:()=>authorized()&&msal===app&&(!app||account(app)?.homeAccountId===user?.homeAccountId)};
+   }
+  }
   if(!authorized())throw new Error('別のタブで保管庫がロックされました。');
   if(vault?.isUnlocked())return vault;
  }
- if(!unlocking)unlocking=failedIndexRead?beginUnlock():resumeOrPrompt(true,canStartupReconnect);
+ if(!unlocking)unlocking=failedIndexRead?beginUnlock():failedAuth?beginUnlock(canStartupReconnect,failedAuth):resumeOrPrompt(true,canStartupReconnect);
  const operation=unlocking;
  try{return await operation;}finally{if(unlocking===operation)unlocking=undefined;}
 }
@@ -782,11 +783,6 @@ export async function cloudVaultForDisplaySync():Promise<PayrollVault>{
  if(typeof window!=='undefined'&&window.top!==window.self||!tabLocks.check())throw new MicrosoftSignInRequiredError();
  if(vault?.isUnlocked())return vault;
  if(unlocking)return unlocking;
- // A transient SSO failure must not permanently pin an empty MSAL instance.
- // Restart only at a new display-sync boundary, never within the same request.
- if(msal&&!account(msal)&&startupSsoIssue?.app===msal&&startupSsoIssue.error instanceof MicrosoftTemporaryError){
-  msal=undefined;msalClientId=undefined;startupSsoIssue=undefined;
- }
  const operation=resumeOrPrompt(false);unlocking=operation;backgroundUnlocking=operation;
  try{return await operation;}finally{if(unlocking===operation)unlocking=undefined;if(backgroundUnlocking===operation)backgroundUnlocking=undefined;}
 }
@@ -894,7 +890,12 @@ export async function cloudConnectionState():Promise<{clientId:string;user:strin
  if(!validId(id))return {clientId:id,user:null,status:'disconnected'};
  try{
   const app=await getMsal(),user=account(app),label=user?.username??(user?'Microsoftアカウント':null);
-  if(!user)return {clientId:id,user:null,status:'disconnected'};
+  if(!user){
+   if(!previousAccountId(id))return {clientId:id,user:null,status:'disconnected'};
+   const error=offline()?new MicrosoftTemporaryError('ネットワークに接続されていません。','network'):new MicrosoftSignInRequiredError();
+   const diagnostic=microsoftDiagnostic(error,offline());
+   return {clientId:id,user:null,status:offline()?'temporary':'reauth',error:diagnostic.message,diagnosticCode:diagnostic.code};
+  }
   try {await token();return {clientId:id,user:label,status:'connected'};}
   catch(error){
    const diagnostic=microsoftDiagnostic(error,offline());
@@ -961,7 +962,7 @@ export async function signOutMicrosoftAccount(onRedirectReady?:()=>void):Promise
   clearSharedWorkerKeys:()=>clearAllKeys(),
   clearRememberedBrowserKeys:()=>forgetAllRememberedBrowserKeys(),
   logoutMicrosoft:async()=>{
-   const app=await getMsal(false);
+   const app=await getMsal();
    // getMsal may pin an account during initialization: remove that pin as well.
    try{localStorage.removeItem(rememberedAccountKey(clientId()));}catch{}
    // Disable the edit-page navigation warning only after local keys are erased.

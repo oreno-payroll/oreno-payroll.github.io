@@ -24,7 +24,7 @@ const showEnd=auth.indexOf('\nasync function showRememberedOption(',showStart);
 assert.ok(showStart>=0&&showEnd>showStart);
 const showJs=compile(auth.slice(showStart,showEnd));
 const makeUI=()=>{
- const el=()=>({hidden:false,disabled:false,textContent:'',value:'',isConnected:true,focus(){this.focused=true},addEventListener(type,fn){this.listeners??={};this.listeners[type]=fn}});
+ const el=()=>({dataset:{},hidden:false,disabled:false,textContent:'',value:'',isConnected:true,focus(){this.focused=true},addEventListener(type,fn){this.listeners??={};this.listeners[type]=fn}});
  return {panel:el(),checking:el(),checkMessage:el(),retry:el(),reload:el(),loginForm:el(),unlockForm:el(),login:el(),button:el(),remembered:el(),password:el(),loginError:el()};
 };
 const show={};runInNewContext(`${showJs}\nglobalThis.invoke=showAccount`,show);
@@ -57,12 +57,13 @@ async function simulate(mode){
  const callbacks=new Map();let msalResolve,msalReject;
  const msal=new Promise((resolve,reject)=>{msalResolve=resolve;msalReject=reject;});
  let loaded=0,reloads=0,remembered=0,errors=[];
- const ctx={fakeUi:ui,Promise,Error,canStartupReconnect:undefined,
+ const ctx={fakeUi:ui,Promise,Error,canStartupReconnect:undefined,checked:undefined,
   getMsal:()=>msal,account:()=>({homeAccountId:'SYNTHETIC'}),token:async()=>{if(mode==='failure')throw new Error('simulated HTTP 503');return 'synthetic-token';},
   showRememberedOption:()=>{remembered++;return Promise.resolve();},
   clearGateError:e=>{e.hidden=true;e.textContent='';},
   showGateError:(e,m)=>{errors.push(m);e.hidden=false;e.textContent=m;},
   MicrosoftSignInRequiredError:class extends Error{},
+  MicrosoftTemporaryError:class extends Error{},
   microsoftDiagnostic:()=>({message:'Microsoft認証の初期化に失敗しました。'}),
   offline:()=>false,
   setTimeout:(f,ms)=>{assert.equal(ms,7000);callbacks.set(1,f);return 1;},

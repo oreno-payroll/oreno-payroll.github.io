@@ -667,6 +667,7 @@ async function refreshCloudSettings():Promise<boolean>{
   state.status==='temporary'?(state.error??'Microsoft認証を確認できませんでした。再接続してください。'):
   state.clientId?'Microsoftアカウントが未接続':'Client ID未設定';
  cloudState.dataset.error=String(state.status==='reauth'||state.status==='temporary');
+ cloudState.dataset.connectionState=state.status;
  cloudDiagnostic.hidden=!state.diagnosticCode;
  cloudDiagnostic.textContent=state.diagnosticCode?`診断コード：${state.diagnosticCode}（認証情報・個人情報は含みません）`:'';
  cloudLogin.textContent=state.user?'別のアカウントに切り替え':'Microsoftに接続';
@@ -702,8 +703,8 @@ cloudSave.addEventListener('click',()=>{void(async()=>{
 cloudReconnect.addEventListener('click',()=>{void(async()=>{
  if(busy)return;
  busy=true;updateButtons();
- try{await reconnectMicrosoftAccount();await refreshCloudSettings();}
- catch(error){const info=microsoftDiagnostic(error,typeof navigator!=='undefined'&&navigator.onLine===false);cloudState.textContent=info.message;cloudDiagnostic.hidden=false;cloudDiagnostic.textContent=`診断コード：${info.code}`;cloudState.dataset.error='true';}
+ try{await reconnectMicrosoftAccount(cloudState.dataset.connectionState==='reauth');await refreshCloudSettings();}
+ catch(error){const info=microsoftDiagnostic(error,typeof navigator!=='undefined'&&navigator.onLine===false);cloudState.textContent=info.message;cloudDiagnostic.hidden=false;cloudDiagnostic.textContent=`診断コード：${info.code}`;cloudState.dataset.error='true';cloudState.dataset.connectionState=info.code==='AUTH_REAUTH'||cloudState.dataset.connectionState==='reauth'?'reauth':'temporary';}
  finally{busy=false;updateButtons();}
 })()});
 cloudLogin.addEventListener('click',()=>{void(async()=>{

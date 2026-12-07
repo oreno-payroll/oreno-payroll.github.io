@@ -15,7 +15,7 @@ const output=await build({
  ].join(';'),resolveDir:root,loader:'ts',sourcefile:'phase03-entry.ts'},
  plugins:[{name:'synthetic-auth-only',setup(ctx){
   ctx.onResolve({filter:/^\.\.\/cloud\/auth$/},()=>({path:'phase03-auth',namespace:'synthetic'}));
-  ctx.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function cloudVault(){return globalThis.__phase03Vault;}',loader:'js'}));
+  ctx.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function cloudVault(){return globalThis.__phase03Vault;} export const cloudVaultForDisplaySync=cloudVault;',loader:'js'}));
  }}],bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent',
 });
 const mod=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64'));

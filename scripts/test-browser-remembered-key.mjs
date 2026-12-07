@@ -4,30 +4,35 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {deriveKey,createSalt,encryptJson,decryptJson} from '../src/cloud/crypto.ts';
-import {BROWSER_KEY_DB,readRememberedBrowserKey,saveRememberedBrowserKey,forgetRememberedBrowserKey,forgetAllRememberedBrowserKeys} from '../src/cloud/rememberedBrowser.ts';
+import {BROWSER_KEY_DB,readRememberedBrowserKey,saveRememberedBrowserKey,forgetRememberedBrowserKey,forgetAllRememberedBrowserKeys,readDisplayCacheLease,replaceDisplayCacheCiphertext,isDisplayCacheLeaseCurrent} from '../src/cloud/rememberedBrowser.ts';
 import {createTabLockCoordinator} from '../src/cloud/tabLock.ts';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const files=new Map();let calls=0;
-// Minimal IndexedDB transaction simulation: preserve structured-cloned CryptoKeys across sessions.
+// Request queue with transaction completion after all nested requests settle.
+// Real IndexedDB upgrade/atomicity is additionally covered by Chromium E2E.
 const storage={
  open(dbName,version){
   calls++;
   const req={},has=files.has(dbName);
   if(!has)files.set(dbName,new Map());
   const records=files.get(dbName);
+  const stores=new Map([['keys',records],['display',records.display??=new Map()]]);
   const db={
-   objectStoreNames:{contains(name){return name==='keys';}},
-   createObjectStore(name,options){assert.equal(name,'keys');assert.equal(options.keyPath,'scope');},
-   transaction(name,mode){
-    assert.equal(name,'keys');assert.ok(['readonly','readwrite'].includes(mode));
-    const tx={objectStore(){return {
-     get(scope){const r={};queueMicrotask(()=>{r.result=records.has(scope)?structuredClone(records.get(scope)):undefined;r.onsuccess?.();queueMicrotask(()=>tx.oncomplete?.());});return r;},
-     put(value){assert.equal(mode,'readwrite');records.set(value.scope,structuredClone(value));queueMicrotask(()=>tx.oncomplete?.());return {};},
-     delete(scope){assert.equal(mode,'readwrite');records.delete(scope);queueMicrotask(()=>tx.oncomplete?.());return {};},
-     clear(){assert.equal(mode,'readwrite');records.clear();queueMicrotask(()=>tx.oncomplete?.());return {};},
+   objectStoreNames:{contains(name){return stores.has(name);}},
+   createObjectStore(name,options){assert.ok(['keys','display'].includes(name));assert.equal(options.keyPath,'scope');},
+   transaction(names,mode){
+    const allowed=Array.isArray(names)?names:[names];
+    assert.ok(['readonly','readwrite'].includes(mode));
+    let pending=0;
+    const enqueue=action=>{pending++;const r={};queueMicrotask(()=>{action(r);r.onsuccess?.();if(--pending===0)queueMicrotask(()=>{if(!pending)tx.oncomplete?.();});});return r;};
+    const tx={objectStore(name){assert.ok(allowed.includes(name));const rows=stores.get(name);return {
+     get(scope){return enqueue(r=>{r.result=rows.has(scope)?structuredClone(rows.get(scope)):undefined;});},
+     put(value){assert.equal(mode,'readwrite');return enqueue(()=>rows.set(value.scope,structuredClone(value)));},
+     delete(scope){assert.equal(mode,'readwrite');return enqueue(()=>rows.delete(scope));},
+     clear(){assert.equal(mode,'readwrite');return enqueue(()=>rows.clear());},
     };}};
     return tx;
-   },close(){} ,onversionchange:null,
+   },close(){},onversionchange:null,
   };
   req.result=db;queueMicrotask(()=>{if(!has)req.onupgradeneeded?.();req.onsuccess?.();});return req;
  },
@@ -42,7 +47,7 @@ await assert.rejects(()=>crypto.subtle.exportKey('raw',key));
 await saveRememberedBrowserKey(scope,key,salt,null);
 assert.deepEqual([...files.keys()],[BROWSER_KEY_DB],'keys stay in a dedicated DB');
 const entry=files.get(BROWSER_KEY_DB).get(scope);
-assert.deepEqual(Object.keys(entry).sort(),['generation','key','salt','scope','vault','version']);
+assert.deepEqual(Object.keys(entry).sort(),['cacheRevision','generation','key','salt','scope','vault','version']);
 assert.equal(entry.key.extractable,false);
 assert.ok(!JSON.stringify(entry).includes('only-a-test-strong-passphrase'),'stored metadata has no passphrase');
 assert.equal(await readRememberedBrowserKey(otherScope),null,'another Microsoft account must not inherit the key');
@@ -108,6 +113,30 @@ assert.equal(await readRememberedBrowserKey(otherScope),null);
 assert.equal(files.get(BROWSER_KEY_DB).size,0,'shared-device logout removes all account-scoped saved keys');
 console.log('PASS: remote index failure preserves saved key, explicit full logout removes all saved keys');
 
+// Storage/crypto boundary, no live cloud or application state.
+await saveRememberedBrowserKey(scope,key,salt,null);
+const lease=await readDisplayCacheLease(scope);
+assert.ok(lease);assert.equal(lease.ciphertext,null);
+const cacheRevision=crypto.randomUUID();
+const displayCiphertext=await encryptJson('display-cache',{fixture:'synthetic only'},lease.remembered.key);
+assert.equal(await replaceDisplayCacheCiphertext(lease,cacheRevision,displayCiphertext,()=>true),true);
+assert.equal(await isDisplayCacheLeaseCurrent(lease),false);
+const current=await readDisplayCacheLease(scope);
+assert.equal(current.ciphertext,displayCiphertext);
+assert.deepEqual(await decryptJson('display-cache',current.ciphertext,current.remembered.key),{fixture:'synthetic only'});
+await assert.rejects(()=>decryptJson('index',current.ciphertext,current.remembered.key));
+assert.equal(await replaceDisplayCacheCiphertext(lease,crypto.randomUUID(),displayCiphertext,()=>true),false);
+assert.equal(await replaceDisplayCacheCiphertext(current,crypto.randomUUID(),null,()=>false),false);
+await forgetRememberedBrowserKey(scope);
+assert.equal(await readDisplayCacheLease(scope),null);
+assert.equal(files.get(BROWSER_KEY_DB).display.has(scope),false);
+await saveRememberedBrowserKey(scope,key,salt,null);
+assert.equal(await replaceDisplayCacheCiphertext(current,crypto.randomUUID(),displayCiphertext,()=>true),false);
+assert.equal((await readDisplayCacheLease(scope)).ciphertext,null);
+await forgetAllRememberedBrowserKeys();
+console.log('PASS: display ciphertext uses a separate domain; stale cache revisions cannot overwrite or survive key revocation');
+
+
 const global=new Map();let n=1;
 const env=()=>({
  local:{getItem:k=>global.get(k)??null,setItem:(k,v)=>global.set(k,String(v)),removeItem:k=>global.delete(k)},
@@ -151,7 +180,7 @@ assert.match(auth,/tabLocks\.permitPersistentAutoResume\(startEpoch\)/);
 assert.match(auth,/tabLocks\.broadcast\(\)/,'manual lock remains global');
 assert.match(auth,/refreshSessionAfterKeyRotation\(\)/);
 assert.match(vault,/RememberedKeyMismatchError/);
-const automaticFailure=auth.match(/catch\(error\)\{\s*if\(error instanceof VaultIndexReadError\)indexReadFailure=error;\s*\/\* Graph\/MSAL\/IndexedDB temporary errors must not erase a valid saved key\. \*\/\s*\}/);
+const automaticFailure=auth.match(/catch\(error\)\{\s*resumeFailure=error;\s*if\(error instanceof VaultIndexReadError\)indexReadFailure=error;\s*\/\* Graph\/MSAL\/IndexedDB temporary errors must not erase a valid saved key\. \*\/\s*\}/);
 assert.ok(automaticFailure,'temporary failures are retained for recovery without revoking the saved key');
 assert.doesNotMatch(auth,/if\(error instanceof RememberedKeyMismatchError\)\s*\{[^}]*forgetRememberedBrowserKey/s,'remote index mismatch must not revoke a valid browser key');
 assert.match(auth,/clearRememberedBrowserKeys:\(\)=>forgetAllRememberedBrowserKeys\(\)/,'explicit logout must revoke all browser memories');

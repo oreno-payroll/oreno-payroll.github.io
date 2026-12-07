@@ -544,6 +544,62 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
  console.log('PASS Round 4B-1: authoritative completion publishes only SPA memory; zero-read return, copy isolation, new vault, epoch, checkpoint and lock safety');
 }
 
+// Encrypted-cache publication boundary: the persistence implementation is
+// exercised separately by the browser fixture using real IndexedDB + WebCrypto.
+{
+ const v=new PayrollVault(graph);v.setNavigationScope('synthetic:durable-display');
+ await v.unlockWithKey(key,salt);
+ let previous=null,captures=0,publishes=0,failPublication=false;
+ v.setDisplayCacheCapture(async()=>{
+  captures++;
+  return {previous,publish:async(snapshot,current)=>{
+   if(failPublication)throw Error('synthetic storage unavailable');
+   assert.equal(current(),true);previous=structuredClone(snapshot);publishes++;
+  }};
+ });
+ await v.loadDisplayYears(['2026']);
+ assert.equal(publishes,1);assert.deepEqual([...previous.years],years);
+ assert.deepEqual(previous.annual.map(row=>row.year),['2026']);
+ assert.equal(v.records().length,0,'display publication cannot create a write inventory');
+ await v.loadDisplayYears(['2026']);assert.equal(captures,1,'memory-only view does not access IndexedDB');
+ await v.loadDisplayYears(['2025'],false,true);
+ assert.deepEqual(previous.annual.map(row=>row.year).sort(),['2025','2026'],'cold/force-fresh narrower view retains version-checked prior years');
+ const prior=previous,old=files.get('payroll/statements/2026.enc');
+ const oldMetadata=graph.metadata;
+ try{
+  graph.metadata=async(parts,name)=>name==='2025.enc'?null:oldMetadata(parts,name);
+  await assert.rejects(v.loadDisplayYears(['2025'],false,true),/読み込み中に変更/);
+  assert.equal(previous,prior,'contradictory annual proof cannot replace the cache or display');
+  graph.metadata=oldMetadata;
+  files.delete('payroll/statements/2026.enc');
+  await assert.rejects(v.loadDisplayYears(['2026'],false,true),/明細ファイルがありません/);
+  assert.equal(previous,prior,'failed retrieval retains the last complete observation');
+ }finally{files.set('payroll/statements/2026.enc',old);graph.metadata=oldMetadata;}
+ failPublication=true;
+ assert.ok((await v.loadDisplayYears(['2026'],false,true)).records.length,'storage error cannot break online display');
+ assert.equal(previous,prior);
+ failPublication=false;
+ await v.confirmAuthoritativeWrite(rows=>assert.equal(rows.length,years.length));
+ assert.equal(previous.annual.length,years.length,'only the confirmed write publishes full inventory');
+ // A cold remembered view of four unchanged years needs one annual inventory
+ // plus the closing root proof, never four individual metadata/body reads.
+ reset();const sameDisplay=await v.loadDisplayYears(['2026'],true,true);
+ assert.equal(sameDisplay.records.length,years.length);assert.equal(calls.list.length,1);
+ assert.deepEqual(calls.read,['payroll/index.enc']);assert.deepEqual(calls.meta,['payroll/index.enc']);
+ const yearPath='payroll/statements/2023.enc',priorFile=files.get(yearPath);
+ try{
+  put(yearPath,doc([]));reset();const changed=await v.loadDisplayYears(['2026'],true,true);
+  assert.equal(changed.records.length,years.length-1);assert.equal(calls.list.length,2,'a downloaded change requires a fresh closing annual proof');
+  assert.deepEqual(calls.read.sort(),['payroll/index.enc',yearPath]);assert.deepEqual(calls.meta,['payroll/index.enc']);
+ }finally{files.set(yearPath,priorFile);}
+ await v.loadDisplayYears(['2026'],true,true);
+ const final=previous,oldEpoch=epoch;
+ graph.markUploadCheckpoint=async()=>{epoch='durable-cache-invalidated';};
+ try{await v.confirmAuthoritativeWrite(()=>{});assert.equal(previous,final,'invalidated checkpoint must not replace durable cache');}
+ finally{delete graph.markUploadCheckpoint;epoch=oldEpoch;v.lock();}
+ console.log('PASS: durable-cache publication follows completed live reads and confirmed writes, retains checked coverage, isolates errors and rejects stale observations');
+}
+
 // Display is an observed snapshot, not a write inventory. Old advisory
 // fields are ignored. A partial view can contain the source of an interrupted
 // move until the destination is read; authoritative mutation checks still see

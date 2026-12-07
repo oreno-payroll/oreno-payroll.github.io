@@ -5,6 +5,7 @@
  * Live Serverはdist/を公開ルートにする。
  */
 import * as esbuild from "esbuild";
+import {writeOfflineShell} from "./offline-shell.mjs";
 import { writeChangelog } from "./generate-changelog.mjs";
 import { watch } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -105,8 +106,10 @@ await fs.writeFile(path.join(distDir, "build-info.js"),
 
 if (!watchMode) {
   await esbuild.build(options);
+  writeOfflineShell(distDir);
   console.log("[build] dist/ に出力しました。");
 } else {
+  writeOfflineShell(distDir,true);
   const context = await esbuild.context(options);
   await context.watch();
 

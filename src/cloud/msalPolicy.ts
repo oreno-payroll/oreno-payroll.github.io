@@ -7,6 +7,7 @@ export class MicrosoftSignInRequiredError extends Error {
  readonly kind='reauth';
  constructor(message='Microsoftアカウントの再認証が必要です。再接続ボタンから認証してください。'){super(message);this.name='MicrosoftSignInRequiredError';}
 }
+export class MicrosoftAccountMismatchError extends MicrosoftSignInRequiredError {}
 export type MicrosoftTemporaryReason='network'|'timeout'|'service'|'other';
 export class MicrosoftTemporaryError extends Error {
  readonly kind='temporary';
@@ -50,7 +51,7 @@ export function selectPayrollAccountAfterRedirect<T extends PayrollMsalAccount>(
  accounts:T[],previousId:string,active:T|null,redirected:T|null,intent:PayrollRedirectIntent|null,
 ):T|undefined {
  if(redirected?.homeAccountId&&intent?.mode==='reconnect'&&redirected.homeAccountId!==intent.expectedAccountId)
-  throw new MicrosoftSignInRequiredError('再接続で以前と異なるMicrosoftアカウントが返されました。元のアカウントで再接続するか、設定から明示的にアカウントを切り替えてください。');
+  throw new MicrosoftAccountMismatchError('再接続で以前と異なるMicrosoftアカウントが返されました。元のアカウントで再接続するか、設定から明示的にアカウントを切り替えてください。');
  const approved=Boolean(redirected)&&(
   intent?.mode==='switch'||
   (intent?.mode==='signin'&&!previousId)||

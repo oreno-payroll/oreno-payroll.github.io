@@ -31,7 +31,7 @@ assert.match(src('src/upload.ts'),/employerLoad\.textContent=employerLoadFailed\
 assert.match(src('src/upload.ts'),/catch\(error\)\{if\(!scope.active\)return false;employerLoadFailed=true/);
 assert.match(src('src/upload.ts'),/employerDirectory=fresh;employerLoadFailed=false/);
 assert.match(src('src/upload.ts'),/entry\.employerChosen=true/);assert.match(src('src/upload.ts'),/void refreshEmployerChoices\(false\)/);
-assert.match(src('src/cloud/auth.ts'),/if\(!allowPrompt\)throw new MicrosoftSignInRequiredError\(\);\s*return beginUnlock\(canStartupReconnect\);/);
+assert.match(src('src/cloud/auth.ts'),/if\(!allowPrompt\)throw resumeFailure\?\?new MicrosoftSignInRequiredError\(\);\s*return beginUnlock\(canStartupReconnect\);/);
 assert.match(src('src/edit.ts'),/refreshEmployerSelect\(record\?\.employerId\)/);
 assert.match(src('src/backup.ts'),/vault\.writeEmployerDirectory\(expected,next\)/);
 const backup=src('src/backup.ts'),markup=src('public/backup/index.html');

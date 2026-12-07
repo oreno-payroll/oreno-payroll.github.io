@@ -15,7 +15,7 @@ const result=await build({stdin:{contents:[
  "export {bindPayrollGraphIdentity,MicrosoftSignInRequiredError} from './src/cloud/msalPolicy.ts'",
 ].join(';'),resolveDir:root,loader:'ts',sourcefile:'integrity-entry.ts'},plugins:[{name:'synthetic-auth-only',setup(ctx){
  ctx.onResolve({filter:/^\.\.\/cloud\/auth$/},()=>({path:'integrity-auth',namespace:'synthetic'}));
- ctx.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function cloudVault(){return globalThis.__p1p7Vault;}',loader:'js'}));
+ ctx.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function cloudVault(){return globalThis.__p1p7Vault;} export const cloudVaultForDisplaySync=cloudVault;',loader:'js'}));
 }}],bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent'});
 const {PayrollVault,PayrollGraph,GraphError,decryptJson,encryptJson,encryptBytes,getRecordSummary,updateRecordMetadata,recordSignature,saveRecordsSkippingDuplicates,deleteRecords,inspectAdditiveRestore,restoreAdditiveRecords,inspectReplacementRestoreBaseline,replaceAllRecords,inspectEmployerAssignment,assignEmployers,prepareOptionalZeros,reconcilePayrollZeroResolution,inspectUploadRecovery,uploadRecoveryAttempt,requireSafeUploadRecovery,bindPayrollGraphIdentity,MicrosoftSignInRequiredError}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
 const enc=new TextEncoder();

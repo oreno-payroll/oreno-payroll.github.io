@@ -13,7 +13,7 @@ const built=await build({stdin:{contents:[
 ].join(';'),resolveDir:base,sourcefile:'ce-test-entry.ts',loader:'ts'},
  plugins:[{name:'mock-auth',setup(ctx){
   ctx.onResolve({filter:/^\.\.\/cloud\/auth$/},()=>({namespace:'test',path:'ce-auth'}));
-  ctx.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export async function cloudVault(){return globalThis.__ceVault;}',loader:'js'}));
+  ctx.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export async function cloudVault(){return globalThis.__ceVault;} export const cloudVaultForDisplaySync=cloudVault;',loader:'js'}));
  }}],bundle:true,platform:'node',format:'esm',target:'es2022',write:false,logLevel:'silent'});
 const mod=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const {PayrollVault,encryptJson,encryptBytes,createSalt,deriveKey,getRecordSummary,getOriginalForVerifiedEdit,recordSignature,inspectReplacementConflicts,loadRecordSummaries}=mod;

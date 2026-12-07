@@ -1,7 +1,7 @@
 /** Opt-in, transfer timing and aggregate diagnostics. No payroll values, IDs, paths, tokens or URLs. */
 export type SavePerfPhase = 'save-prepare'|'save-connection'|'save-lock'|'save-records'|'save-duplicates'|'save-inventory'|'save-detached'|'save-original'|'save-annual'|'save-finish';
-type Operation = 'payroll-dashboard-load'|'payroll-pdf-verified'|'payroll-pdf-direct'|'payroll-edit-load'|'payroll-edit-preview'|'payroll-upload'|'payroll-edit'|'payroll-delete'|'yearend-people'|'yearend-year'|'yearend-memo'|'yearend-forecast'|'yearend-pdf-batch';
-type Phase = SavePerfPhase|'dashboard-years'|'pdf-access'|'pdf-before'|'pdf-original'|'edit-access'|'edit-inventory'|'edit-preview'|'source-refresh'|'yearend-access'|'yearend-index'|'yearend-profile'|'yearend-context';
+type Operation = 'payroll-dashboard-initial-display'|'payroll-dashboard-load'|'payroll-pdf-verified'|'payroll-pdf-direct'|'payroll-edit-load'|'payroll-edit-preview'|'payroll-upload'|'payroll-edit'|'payroll-delete'|'yearend-people'|'yearend-year'|'yearend-memo'|'yearend-forecast'|'yearend-pdf-batch';
+type Phase = SavePerfPhase|'dashboard-local-display'|'dashboard-access'|'dashboard-years'|'pdf-access'|'pdf-before'|'pdf-original'|'edit-access'|'edit-inventory'|'edit-preview'|'source-refresh'|'yearend-access'|'yearend-index'|'yearend-profile'|'yearend-context';
 export type TransferCategory = 'folder'|'inventory'|'index'|'profile'|'annual'|'original'|'lock'|'other';
 type Transport = 'graph-api'|'encrypted-download'|'encrypted-upload';
 const counters:Record<Transport,number>={'graph-api':0,'encrypted-download':0,'encrypted-upload':0};

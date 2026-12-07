@@ -9,6 +9,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {auditWorkflow} from './audit-ci-workflow.mjs';
 import {auditDist, classifyDistGitleaks} from './audit-dist.mjs';
+import {writeOfflineShell,shellWorkerName} from './offline-shell.mjs';
 // A reviewed false positive must not create a generic rule, path, or line bypass.
 const reviewedHash='7603931c55f5b499f26396b12b627b2aba5c5344ee29d7c658231adc2676eb0e';
 const publicExpression=['uO','y.OIDC_DEFAULT_SCOPES'].join('=');
@@ -77,6 +78,7 @@ try{
  writeFileSync(path.join(target,'vendor/msal/msal-browser.bundle.js'),'/* verified bundle example */');
  writeFileSync(path.join(target,'auth/redirect-bridge.js'),'/* verified bridge example */');
  writeFileSync(path.join(target,'pdf.worker.min.mjs'),'/* benign worker */');
+ writeOfflineShell(target);
  process.env.PAYROLL_PRIVATE_TERMS_B64=Buffer.from('do-not-publish-test-name').toString('base64');
  assert.equal((await auditDist({root:temp,requirePrivateTerms:true,verifyBundles:false})).problems.length,0);
  // Manifest is copied byte-for-byte and scanned as text by the artifact audit.
@@ -84,6 +86,7 @@ try{
   cpSync(path.join(root,'public',filename),path.join(temp,'public',filename));
   cpSync(path.join(temp,'public',filename),path.join(target,filename));
  }
+ writeOfflineShell(target);
  assert.deepEqual((await auditDist({root:temp,verifyBundles:false,requirePrivateTerms:true})).problems,[]);
  // Source templates are bundled, never published as standalone documents.
  for(const rel of ['upload/index.html','edit/index.html','backup/index.html','year-end-assist/index.html']){
@@ -137,9 +140,10 @@ try{
  const label='2026/11/22 17:40:11 · local';
  writeFileSync(path.join(target,'build-info.js'),
    `document.querySelectorAll('[data-build-version]').forEach(el => { el.textContent = "v1.1.1"; });\ndocument.querySelectorAll('[data-build-details]').forEach(el => { el.textContent = ${JSON.stringify(label)}; el.title = 'このブラウザが読み込んでいるPayrollのビルド情報'; });\n`);
+ writeOfflineShell(target);
  const verify=async()=>await auditDist({root:temp,verifyBundles:true,requirePrivateTerms:true});
  assert.deepEqual((await verify()).problems,[],'complete legitimate build must pass');
- for(const filename of ['main.js','vendor/msal/msal-browser.bundle.js','auth/redirect-bridge.js','build-info.js']){
+ for(const filename of ['main.js','vendor/msal/msal-browser.bundle.js','auth/redirect-bridge.js','build-info.js',shellWorkerName]){
   const file=path.join(target,filename),original=readFileSync(file);
   try{
    writeFileSync(file,Buffer.concat([original,Buffer.from('\n;console.log("tamper")')]));

@@ -4,7 +4,7 @@ import {isValidPayrollSemantics,type PayrollStatementSemantics} from './payrollS
 import {isValidPayrollZeroResolution,type PayrollZeroResolutionV1} from './payrollZeroResolution';
 import {validEmployerId} from './employerIdentity';
 import {employerDirectorySignature,employerAssignmentSignature,mergeEmployerDirectories,type EmployerEntry} from './employerDirectory';
-import {cloudVault} from '../cloud/auth';
+import {cloudVault,cloudVaultForDisplaySync,type CachedDashboardAccess} from '../cloud/auth';
 import {beginPerfOperation} from '../cloud/perf';
 import type {CloudRecord,DetachedOriginalReport,EditRecoveryPlan,EditRecoveryResult} from '../cloud/vault';
 import type {PayrollWriteState} from '../cloud/graph';
@@ -90,6 +90,10 @@ export interface DashboardLoadOptions {
  priorityYears?:readonly string[];
  allYears?:boolean;
  onRegisteredYears?:(years:string[])=>void;
+ onLoadedYears?:(years:string[])=>void;
+ background?:CachedDashboardAccess;
+ /** Non-interactive refresh of an already visible dashboard. */
+ silent?:boolean;
  onProgress?:(status:string)=>void;
  canStartupReconnect?:()=>boolean;
  onEmployerDirectory?:(directory:EmployerEntry[])=>void;
@@ -98,18 +102,21 @@ export interface DashboardLoadOptions {
 export async function loadRecordSummaries(options?:DashboardLoadOptions):Promise<SavedPayrollSummary[]> {
  if(!options){const vault=await cloudVault();return vault.refresh(freshReadOnlyOptions);}
  const start=performance.now();
- const vault=await cloudVault(()=>options.onProgress?.('OneDriveへの接続を確認しています…'),options.canStartupReconnect);
  const perf=beginPerfOperation('payroll-dashboard-load');let completed=false;
  try{
-  const display=await perf.measure('dashboard-years',()=>vault.loadDisplayYears(options.priorityYears??[],options.allYears??options.priorityYears===undefined,options.forceFresh,(loaded,total)=>{
+  const vault=await perf.measure('dashboard-access',()=>options.background||options.silent?cloudVaultForDisplaySync():cloudVault(()=>options.onProgress?.('OneDriveへの接続を確認しています…'),options.canStartupReconnect));
+  options.background?.assertLive(vault);
+  const display=await perf.measure('dashboard-years',()=>vault.loadDisplayYears(options.priorityYears??[],options.allYears??options.priorityYears===undefined,options.forceFresh||Boolean(options.background&&vault.hasDisplayYears()),(loaded,total)=>{
    options.onProgress?.(`OneDriveから年度別データを読み込み中：${loaded}/${total}年度（経過 ${Math.round((performance.now()-start)/1000)}秒）`);
   },()=>options.onProgress?.('OneDriveから明細を読み込んでいます…')));
-  options.onRegisteredYears?.(display.years);options.onEmployerDirectory?.(display.directory);
+  options.background?.assertLive(vault);
+  options.onRegisteredYears?.(display.years);options.onLoadedYears?.(display.loadedYears);options.onEmployerDirectory?.(display.directory);
   completed=true;return display.records;
  }finally{perf.finish(completed);}
 }
-export async function assertSummaryDisplayCurrent():Promise<void>{
- const vault=await cloudVault();
+export async function assertSummaryDisplayCurrent(background?:CachedDashboardAccess,silent=false):Promise<void>{
+ const vault=background||silent?await cloudVaultForDisplaySync():await cloudVault();
+ background?.assertLive(vault);
  if(!vault.hasDisplayYears())throw new Error('明細の読み込み中に保管庫が変更されました。最新データを確認してください。');
 }
 /** Display only. Mutations still require the existing live locked preflight. */

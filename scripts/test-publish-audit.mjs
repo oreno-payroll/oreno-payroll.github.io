@@ -70,7 +70,7 @@ const icoLength=favicon.readUInt32LE(firstEntry+8),icoOffset=favicon.readUInt32L
 assert.equal(pngFirstAlpha(favicon.subarray(icoOffset,icoOffset+icoLength)),0,'ICO has a transparent corner');
 
 // PWA metadata must be the same from all application pages, without an auth
-// redirect manifest or an offline caching worker. Icons are real PNG assets.
+// redirect manifest. The static shell worker is generated, not copied from public/. Icons are real PNG assets.
 const manifest=JSON.parse(fs.readFileSync(path.join(root,'public/manifest.webmanifest'),'utf8'));
 assert.deepEqual([manifest.id,manifest.start_url,manifest.scope,manifest.display,manifest.name,manifest.short_name,manifest.lang],['./','./','./','standalone','Payroll','Payroll','ja']);
 assert.equal(manifest.theme_color,'#f5f7fb');

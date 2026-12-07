@@ -7,6 +7,7 @@ const DOMAINS = {
   year: 'Payroll OneDrive annual records v1',
   original: 'Payroll OneDrive PDF original v1',
   income: 'Payroll OneDrive income v1',
+  'display-cache': 'Payroll local display cache v1',
   'assist-index': 'Payroll year-end third-party index v1',
   'assist-profile': 'Payroll year-end third-party person v1',
   'assist-year': 'Payroll year-end third-party calendar-year v1',

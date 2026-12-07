@@ -45,13 +45,13 @@ console.log('PASS: immediate confirm, cancellation, stale/auth rejection, double
 // Use the actual home rendering path. Only a current, successful deletion
 // bypasses the cloud reload; the same render path updates the empty state,
 // employer labels, filters, totals and freshness metadata.
-const refreshSource=main.slice(main.indexOf('async function refreshDashboard('),main.indexOf('// Back/forward cache'));
+const refreshSource=main.slice(main.indexOf('async function refreshDashboard('),main.indexOf('// Foreground events'));
 for(const mode of ['current','invalidated','partial','explicit','selection-failure','selection-invalidated']){
  let loads=0,cacheReads=0,renders=0,epoch='after';
  const directory=[{id:'synthetic-employer'}],rows=[{id:8,form:{job:'main'}}];
  const indicator={dataset:{}},control={disabled:false};
  const selecting=mode.startsWith('selection-');
- const ctx={scope:{active:true},capturePdfHandoffAuthorization:()=>()=>true,dashboardLoading:false,dashboardHasView:true,dashboardStale:false,dashboardMutationEpoch:selecting?epoch:'before',saved:[{id:7,form:{job:'side'}}],employerDirectory:[],legacyDirectory:[],initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',exportingSideZip:false,
+ const ctx={dashboardLoadedYears:[],cacheAccess:null,cacheSelectionRevision:0,lastDashboardAttempt:0,lastDashboardAttemptEpoch:'',networkRestoredDuringRead:false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,scope:{active:true},capturePdfHandoffAuthorization:()=>()=>true,dashboardLoading:false,dashboardHasView:true,dashboardStale:false,dashboardMutationEpoch:selecting?epoch:'before',saved:[{id:7,form:{job:'side'}}],employerDirectory:[],legacyDirectory:[],initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',exportingSideZip:false,
   appStatus:{element:{dataset:{}},begin:()=>({}),show(){},clear(){}},document:{getElementById:()=>indicator,querySelector:()=>control,querySelectorAll:()=>[]},
   periodLabel:{setAttribute(){},removeAttribute(){},style:{removeProperty(){}}},yearSelect:{disabled:false},bonusToggle:{},forecastToggle:{},sideZipButton:{},registrationPanel:{},
   deletionBusy:()=>false,renderList(){},dashboardFreshnessLabel:x=>x,updateDeletionControls(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,updatePeriodControls(){},

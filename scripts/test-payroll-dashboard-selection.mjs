@@ -61,7 +61,7 @@ const A='emp_'+'a'.repeat(32),B='emp_'+'b'.repeat(32);records[0].employerId=A;re
 const el=id=>{if(!fields.has(id))fields.set(id,{textContent:''});return fields.get(id);};
 const button={disabled:false,title:''};
 const bonusToggle={checked:true};
-const ctx={saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},updateDeletionControls(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
+const ctx={dashboardHasView:false,dashboardLoadedYears:[],registeredYears:[],cacheAccess:null,saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},updateDeletionControls(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
 runInNewContext(stripTypeScriptTypes(selector+render+update,{mode:'strip'})+'\nglobalThis.doRender=render;globalThis.exportSelection=()=>selectedPeriodRecords().filter(r=>r.form.job===\'side\');',ctx);
 ctx.doRender();assert.equal(el('total-gross').textContent,'180000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);assert.equal(button.textContent,'PDFをZIP保存（全2件）');
 bonusToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'120000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(lists.get('side'),[3,4]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);
@@ -81,6 +81,17 @@ ctx.renderForecastExplanation=()=>{};ctx.dashboardStale=false;ctx.forecastToggle
 assert.equal(el('main-gross').textContent,'100000');assert.equal(el('side-gross').textContent,'45000');assert.equal(el('total-gross').textContent,'145000');assert.deepEqual(lists.get('side'),[12,13]);
 ctx.forecastToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'125000');
 ctx.forecastToggle.checked=true;bonusToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'120000');assert.deepEqual(lists.get('side'),[12,13]);
+// A registered but unfetched year is not zero; calendar and active forecasts
+// require all registered shards, while a known absent year is a verified empty.
+const cacheSource=readFileSync(new URL('../src/cloud/displayCache.ts',import.meta.url),'utf8');
+const hasDisplayCoverage=runInNewContext(stripTypeScriptTypes(cacheSource.slice(cacheSource.indexOf('export function hasDisplayCoverage('),cacheSource.indexOf('export function cachedDisplayRecords(')).replace('export ',''),{mode:'strip'})+'\nhasDisplayCoverage',{});
+assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2025,false),false);
+assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2026,false),true);
+assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2024,false),true);
+assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2026,true),false);
+assert.equal(hasDisplayCoverage(['2025','2026'],['2025','2026'],2026,true),true);
+let unavailable='';Object.assign(ctx,{dashboardHasView:true,registeredYears:['2025','2026'],dashboardLoadedYears:['2026'],cacheAccess:{current:()=>true,snapshot:{years:['2025','2026'],annual:[{year:'2026'}]}},displayedYear:2025,hasDisplayCoverage,needsAllYears:(_year,mode,forecast)=>mode==='calendar'||forecast,clearDashboardFigures:message=>{unavailable=message;}});
+ctx.doRender();assert.match(unavailable,/未取得/);ctx.cacheAccess=null;ctx.dashboardHasView=false;
 // Execute the real detail action: actual records, forecast-only values and the guarded edit route.
 const drilldown=src.slice(src.indexOf('function showMissingRecords('),src.indexOf('function updateSummary('));
 let request,guard,authorized=true;

@@ -489,7 +489,7 @@ export class PayrollGraph {
     this.encryptedReadCacheBytes+=bytes;
   }
 
-  constructor(private readonly token: string | (() => Promise<string>), private readonly http: typeof fetch = (url, init) => globalThis.fetch(url, init), private readonly onMutation:()=>void=()=>{}, private readonly unauthorized?:{invalidate:()=>void;refresh:()=>Promise<string>},private readonly assertCurrent:()=>void=()=>{},private readonly enforceOperationLock=true) {}
+  constructor(private readonly token: string | (() => Promise<string>), private readonly http: typeof fetch = (url, init) => globalThis.fetch(url, init), private readonly onMutation:()=>void=()=>{}, private readonly unauthorized?:{invalidate:(rejected:string)=>void;refresh:(rejected:string)=>Promise<string>},private readonly assertCurrent:()=>void=()=>{},private readonly enforceOperationLock=true) {}
   /** Graph API replies contain only small metadata/receipts. Signed downloads use the same deadline with their own size limit. */
   private async fetchGraphResponse(url:string,init:RequestInit,ms:number,transport:'graph-api'|'encrypted-upload'='graph-api',category:TransferCategory='other'):Promise<Response>{
     const started=performance.now();let status:number|null=null,completed=false;
@@ -544,11 +544,11 @@ export class PayrollGraph {
         throw error;
       }
       if(r.status===401&&this.unauthorized&&!renewed&&(!readBudget||!readBudget.renewed)){
-        this.unauthorized.invalidate();
+        this.unauthorized.invalidate(bearer);
         if(readonly){
           // 期限切れ認証は別系統の一回限りの再取得。書き込みは再送しない。
           observeGraphRetry();renewed=true;if(readBudget)readBudget.renewed=true;
-          try{bearer=await withinGraphDeadline(READ_TIMEOUT_MS,()=>this.unauthorized!.refresh());}catch(error){if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError)throw error;throw new GraphReadStageError('auth',error);}
+          try{bearer=await withinGraphDeadline(READ_TIMEOUT_MS,()=>this.unauthorized!.refresh(bearer));}catch(error){if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError)throw error;throw new GraphReadStageError('auth',error);}
           this.assertCurrent();
           continue;
         }
@@ -923,7 +923,7 @@ export class PayrollGraph {
       return {...cached.file};
     }
     if(location.rootRelative&&(item.name!==name||item.folder))throw new GraphDiagnosticError('graph-item','暗号ファイルの直接参照先が一致しません。');
-    if(verified&&item.id&&item.eTag&&item.id===verified.id&&item.eTag===verified.etag&&
+    if(verified&&!item.folder&&item.id&&item.eTag&&item.id===verified.id&&item.eTag===verified.etag&&
        Number.isSafeInteger(item.size)&&item.size!>0&&item.size!<=limit&&item.size===verified.size){
       if(stale())throw new GraphDiagnosticError('graph-version','読み込み中に保存操作が完了しました。再読み込みしてください。');
       if(owner===this.writeOwner&&!item.folder)this.rememberUpdatePath(parts,name,verified,directChild);

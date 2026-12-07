@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {findSensitiveContent} from './audit-rules.mjs';
+import {offlineShellSource,shellWorkerName} from './offline-shell.mjs';
 
 const project=fileURLToPath(new URL('../',import.meta.url));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -68,7 +69,7 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
   for(const filename of readdirSync(path.join(root,'src')).filter(x=>/\.ts$/.test(x)&&!x.endsWith('.d.ts'))){
     expected.set(filename.replace(/\.ts$/,'.js'),{kind:'generated'});
   }
-  for(const f of ['build-info.js','vendor/msal/msal-browser.bundle.js','auth/redirect-bridge.js']){
+  for(const f of ['build-info.js','vendor/msal/msal-browser.bundle.js','auth/redirect-bridge.js',shellWorkerName]){
     if(expected.has(f))throw new Error(`生成物パスの重複: ${f}`);
     expected.set(f,{kind:'generated'});
   }
@@ -112,6 +113,13 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
       if(!/http-equiv=["']Content-Security-Policy["']/i.test(html))problems.push(`CSPがありません: ${rel}`);
       if(/<script\b[^>]*\bsrc=["']https?:\/\//i.test(html))problems.push(`外部JavaScript参照: ${rel}`);
     }
+  }
+  // The worker is deterministic and may cache only audited build assets.
+  if(observed.has(shellWorkerName)){
+    try{
+      if(utf8(readFileSync(path.join(dist,shellWorkerName)))!==offlineShellSource(dist,[...expected.keys()]))
+        problems.push('静的オフライン起動コードが正式ビルドと一致しません');
+    }catch{problems.push('静的オフライン起動コードを検証できません');}
   }
   // Compile again from the exact npm dependencies and source entries. A correctly
   // named (or large) JavaScript file is NOT sufficient; its bytes must match.

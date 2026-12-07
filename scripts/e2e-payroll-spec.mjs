@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { exerciseDisplayCache, seedDashboardDisplayCache } from "./display-cache-browser-fixture.mjs";
 
 const uploadBundle = new URL('../dist/upload.js', import.meta.url);
 const uploadStartupFailures = new WeakMap();
@@ -42,6 +45,109 @@ test.beforeEach(async ({ page }) => {
       await route.continue();
     }
   });
+});
+
+test('encrypted display cache upgrades keys, publishes verified live observations and revokes stale revisions',async({page})=>{
+ const bundle=await build({stdin:{contents:"export * from './src/cloud/crypto.ts'; export * from './src/cloud/rememberedBrowser.ts'; export * from './src/cloud/displayCache.ts'; export {PayrollVault} from './src/cloud/vault.ts';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
+ await page.route('**/__payroll-display-cache-test.js',route=>route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text}));
+ await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Cache test</title>'}));
+ await page.goto('/__payroll-display-cache.html');
+ expect(await page.evaluate(exerciseDisplayCache)).toBe('PASS');
+});
+
+test('remembered dashboard renders before delayed authentication, keeps local filters and locks cached data',async({page})=>{
+ const bundle=await build({stdin:{contents:"export * from './src/cloud/crypto.ts'; export * from './src/cloud/rememberedBrowser.ts'; export * from './src/cloud/displayCache.ts';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
+ await page.route('**/__payroll-display-cache-test.js',route=>route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text}));
+ await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic cache seed</title>'}));
+ await page.route('**/vendor/msal/msal-browser.bundle.js',route=>route.fulfill({contentType:'application/javascript',body:`
+ const a={homeAccountId:'synthetic-account-a'};let active=null;
+ window.syntheticCacheAuth={calls:0,redirects:0,fail:null};
+ export class PublicClientApplication {
+  async initialize(){} async handleRedirectPromise(){return null;}
+  getAllAccounts(){return [a];} getActiveAccount(){return active;} setActiveAccount(user){active=user;}
+  async acquireTokenSilent(){window.syntheticCacheAuth.calls++;return new Promise((_,reject)=>{window.syntheticCacheAuth.fail=()=>reject({errorCode:'network_error'});});}
+  async loginRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
+  async acquireTokenRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
+ }
+ `}));
+ await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache);
+ await page.goto('/index.html#mode=fiscal&year=2026');
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await expect(page.locator('#main-records')).toContainText('synthetic-2026.pdf');
+ await expect.poll(()=>page.evaluate(()=>typeof window.syntheticCacheAuth?.fail==='function')).toBe(true);
+ await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','rechecking');
+ await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
+ await expect(page.locator('#main-records [data-record-id]')).toBeDisabled();
+ await expect(page.locator('#fiscal-year')).toBeEnabled();
+ await page.locator('#fiscal-year').selectOption('2024');
+ await expect(page.locator('#total-gross')).toHaveText('65,432円');
+ await page.locator('#fiscal-year').selectOption('2025');
+ await expect(page.locator('#total-gross')).toHaveText('--');
+ await expect(page.locator('#main-records')).toContainText('未取得');
+ await page.locator('#fiscal-year').selectOption('2026');
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await page.locator('#mode-calendar').click();
+ await expect(page.locator('#total-gross')).toHaveText('--');
+ await page.locator('#mode-fiscal').click();
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await page.evaluate(()=>window.syntheticCacheAuth.fail());
+ await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
+ // Reconnection and the immediately following foreground notifications must
+ // share a single pending synchronization, without hiding the cached data.
+ await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await page.evaluate(()=>window.syntheticCacheAuth.fail());
+ await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
+ await page.reload();
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await Promise.all([page.waitForNavigation(),page.locator('#payroll-cloud-lock').click()]);
+ await expect(page.locator('#total-gross')).toHaveText('--');
+ await expect(page.locator('#main-records')).not.toContainText('synthetic-2026.pdf');
+ expect(await page.evaluate(()=>localStorage.getItem('payroll-browser-auto-unlock-epoch-v1'))).toBeNull();
+});
+
+// Keep interception-based fixtures in the default blocked-worker context;
+// only this cold-start test allows the real production service worker.
+test.describe('offline installed app shell',()=>{
+ test.use({serviceWorkers:'allow'});
+ test('cold start without network serves static shell and remembered salary cache',async({page,context})=>{
+  const bundle=await build({stdin:{contents:"export * from './src/cloud/crypto.ts'; export * from './src/cloud/rememberedBrowser.ts'; export * from './src/cloud/displayCache.ts';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
+  await page.route('**/__payroll-display-cache-test.js',route=>route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text}));
+  await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic cache seed</title>'}));
+  await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache);
+  // Published HTTPS auto-registers. Register the same production worker
+  // explicitly on the isolated HTTP loopback origin for this E2E.
+  await page.evaluate(async()=>{await navigator.serviceWorker.register('/payroll-app-sw.js',{updateViaCache:'none'});});
+  // Install static assets online without initiating a real Microsoft request.
+  // Only this first page reports offline to the app; the worker uses the real network.
+  await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
+  await page.goto('/index.html#mode=fiscal&year=2026');
+  await expect(page.locator('#total-gross')).toHaveText('123,456円');
+  await expect.poll(()=>page.evaluate(async()=>(await navigator.serviceWorker.getRegistration())?.active?.state==='activated'),{timeout:20_000}).toBe(true);
+  const stored=await page.evaluate(async()=>{
+   const names=(await caches.keys()).filter(name=>name.startsWith('payroll-static-shell-v1:'));
+   return (await Promise.all(names.map(async name=>(await (await caches.open(name)).keys()).map(request=>new URL(request.url).pathname)))).flat();
+  });
+  expect(stored).toContain('/index.html');expect(stored).toContain('/main.js');expect(stored).toContain('/release-notes.json');
+  expect(stored.every(name=>!/(?:\.pdf$|\.enc$|__payroll|\/auth\/|\/view\/)/.test(name))).toBe(true);
+  await page.close();await context.setOffline(true);
+  const cold=await context.newPage();
+  const response=await cold.goto('/index.html#mode=fiscal&year=2026');
+  expect(response?.fromServiceWorker()).toBe(true);
+  expect(await cold.evaluate(()=>navigator.onLine)).toBe(false);
+  await expect(cold.locator('#total-gross')).toHaveText('123,456円');
+  await expect(cold.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+  await cold.locator('#fiscal-year').selectOption('2024');
+  await expect(cold.locator('#total-gross')).toHaveText('65,432円');
+  await expect(cold.locator('#payroll-cloud-gate')).toHaveCount(0);
+  await expect(cold.locator('#main-records [data-record-id]')).toBeDisabled();
+  await cold.close();
+ });
 });
 
 test('PWA manifest and app icons resolve on all application pages',async({page})=>{
@@ -367,6 +473,40 @@ async function readyUploadInput(page) {
   throw error;
  }
  return input;
+}
+
+// These two business-state tests deliberately discard an unsaved PDF on reload.
+// Keep the real canonical navigation and module evaluation, but serve the exact
+// built entry and shared chunks directly as for upload.js in beforeEach. A
+// transient loopback transfer must not masquerade as a consent/state regression.
+// The separate SPA reload/failure and offline-shell tests keep their own paths.
+async function reloadUploadDiscardingDraft(page) {
+ const match=url=>url.origin==='http://127.0.0.1:4177'&&/^\/(?:main\.js|payroll-shared-[A-Z0-9]+\.js)$/.test(url.pathname);
+ const serve=route=>route.fulfill({status:200,contentType:'application/javascript',body:readFileSync(new URL('../dist'+new URL(route.request().url()).pathname,import.meta.url))});
+ const unexpectedDialogs=[];
+ const confirmDiscard=dialog=>{
+  if(dialog.type()==='beforeunload')return dialog.accept();
+  unexpectedDialogs.push(dialog.type());return dialog.dismiss();
+ };
+ await page.route(match,serve);
+ page.on('dialog',confirmDiscard);
+ try {
+  const response=await page.reload({waitUntil:'domcontentloaded'});
+  expect(response?.ok()).toBe(true);
+  await readyUploadInput(page);
+  expect(await page.evaluate(()=>history.state?.payrollRoute)).toBe('/index.html?screen=upload');
+  await expect(page.locator('.file-list__item')).toHaveCount(0);
+  expect(unexpectedDialogs).toEqual([]);
+ } catch(error) {
+  // The delivery gate removes its temporary worktree on failure, so retain
+  // a useful synthetic-only diagnosis in the console log itself.
+  const state=await page.evaluate(()=>({route:history.state?.payrollRoute,uploadPicker:!!document.getElementById('file-input'),startup:document.getElementById('payroll-startup-status')?.dataset.state,notice:document.querySelector('.app-status:not([hidden])')?.getAttribute('data-state')})).catch(()=>null);
+  console.error('Upload reload diagnostics:',state,uploadStartupFailures.get(page)??[]);
+  throw error;
+ } finally {
+  page.off('dialog',confirmDiscard);
+  await page.unroute(match,serve);
+ }
 }
 
 // Exercise the real built route modules and shared document, without live credentials.
@@ -843,8 +983,9 @@ test('zero consent rejects stale inputs and never auto-selects itself',async({pa
  await expect(zero).not.toBeChecked();
  await expect(confirmation).not.toBeChecked();
  await expect(page.locator('#save-all')).toBeDisabled();
- await page.reload();
+ await reloadUploadDiscardingDraft(page);
  await expect(zero).not.toBeChecked();
+ await expect(page.locator('#zero-approval')).toBeHidden();
 });
 
 // Without a connected vault, neither a role nor an employer is inferred from an unrecognized PDF.
@@ -871,7 +1012,7 @@ test('employer selection uses names and requires an available directory',async({
  await page.locator('#review-form input[name="job"][value="side"] + span').click();
  await expect(side).toBeChecked();await expect(employer).toHaveValue('');
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
- await page.reload();await expect(employer).toHaveValue('');
+ await reloadUploadDiscardingDraft(page);await expect(employer).toHaveValue('');
 });
 
 // A long modal scrolls its body only; header and footer stay in the viewport.
@@ -2710,22 +2851,25 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const required=s=>document.querySelector(s),yearSelect=required('#fiscal-year'),bonusToggle=required('#include-bonus'),forecastToggle=required('#include-forecast'),fiscalModeButton=required('#mode-fiscal'),calendarModeButton=required('#mode-calendar'),periodLabel=required('#fiscal-period'),registrationPanel=required('#monthly-registration'),sideZipButton=required('#download-side-zip');
  const scope=new ScreenScope(),record={id:1,form:{job:'side'}},visibleCounts={main:50,side:50};
  let saved=[],registeredYears=[],employerDirectory=[],legacyDirectory=[],displayedYear=2026,initialYear=2026,periodMode='fiscal',exportingSideZip=false,valid=true,epoch='fixture',fail=false,lockDuringZip=false,downloads=0,releaseZip;
- const refresh=document.createElement('button');refresh.id='payroll-refresh-data';document.body.append(refresh);refresh.addEventListener('click',()=>void refreshDashboard(true));
+ const refresh=document.createElement('button');refresh.id='payroll-refresh-data';refresh.type='button';refresh.className='site-footer__button';refresh.textContent='最新データを確認';document.body.append(refresh);refresh.addEventListener('click',()=>void refreshDashboard(true));
  const freshness=document.createElement('span');freshness.id='payroll-data-freshness';document.body.append(freshness);
  const toast=document.createElement('output');toast.id='fixture-toast';document.body.append(toast);
  const appStatus={element:toast,begin:()=>({generation:0}),show:(kind,m)=>{toast.dataset.state=kind;toast.textContent=m;},clear(){}};
  const notificationGeneration=()=>0,noticeReason=()=>undefined,authEpoch=()=> 'fixture',mutationEpoch=()=>epoch,capturePdfHandoffAuthorization=()=>()=>valid,captureOperationAuthorization=()=>()=>valid;
  const currentPeriodYear=()=>2026,currentFiscalYear=()=>2026,deletionBusy=()=>false,legacyEmployers=()=>[],persistPeriodSelection=()=>{},takeNavigationNotice=()=>null,navigationFeedback=()=>null,dashboardFreshnessLabel=x=>x;
+ const isCachedDisplayRevoked=()=>false,isCachedDisplayReauth=()=>false;
+ const hasDisplayCoverage=(years,loaded,year,allYears)=>allYears?years.every(y=>loaded.includes(y)):!years.includes(String(year))||loaded.includes(String(year));
+ let pauseRead=false,releaseRead;
  const selectedPeriodRecords=()=>saved,recordSignature=r=>String(r.id),assertSummaryDisplayCurrent=async()=>{if(!valid)throw Error('locked');};
- const loadRecordSummaries=async opts=>{if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');opts.onRegisteredYears(['2024','2026']);return [record];};
+ const loadRecordSummaries=async opts=>{if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');if(pauseRead)await new Promise(r=>{releaseRead=r;});opts.onRegisteredYears(['2024','2026']);opts.onLoadedYears(['2024','2026']);return [record];};
  const getOriginalForBatchExport=async()=>{await new Promise(r=>{releaseZip=r;});return new Blob(['synthetic']);};
  const createSidePdfZip=async()=>{if(lockDuringZip)valid=false;return new Blob(['synthetic']);};
  const originalClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)downloads++;else originalClick.call(this);};
  const updateYearOptions=()=>{yearSelect.replaceChildren();for(const y of registeredYears){const o=document.createElement('option');o.value=y;o.textContent=y;yearSelect.append(o);}};
  const render=()=>{const periodRecords=selectedPeriodRecords();${section('  const exportCount =','  const forecast =')}renderList('main',[]);renderList('side',[]);updateDeletionControls();};
- `+section('function updateDeletionControls()',"scope.on(window,'beforeunload'")+section('function renderList(', '  // Keep slips in month order')+'}\n'+section("sideZipButton.addEventListener('click'",'function updateYearOptions()')+section("let dashboardMutationEpoch='';",'// Back/forward cache')+`
+ `+section('function updateDeletionControls()',"scope.on(window,'beforeunload'")+section('function renderList(', '  // Keep slips in month order')+'}\n'+section("sideZipButton.addEventListener('click'",'function updateYearOptions()')+section("let dashboardMutationEpoch='';",'// Foreground events')+`
  yearSelect.addEventListener('change',()=>{const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);void refreshDashboard(false,undefined,undefined,{year,mode:periodMode,forecast:false});});
- window.auditDashboard={ready:false,setFail:()=>{fail=true;},lockZip:()=>{lockDuringZip=true;},releaseZip:()=>releaseZip(),get downloads(){return downloads;},get loading(){return dashboardLoading;},get exporting(){return exportingSideZip;},get valid(){return valid;}};
+ window.auditDashboard={ready:false,pauseRead:()=>{pauseRead=true;},releaseRead:()=>{pauseRead=false;releaseRead();},get readPaused(){return Boolean(pauseRead&&releaseRead);},setFail:()=>{fail=true;},lockZip:()=>{lockDuringZip=true;},releaseZip:()=>releaseZip(),get downloads(){return downloads;},get loading(){return dashboardLoading;},get exporting(){return exportingSideZip;},get valid(){return valid;}};
  scope.blockWhile(()=>deletionBusy()||exportingSideZip);
  void refreshDashboard().then(()=>{window.auditDashboard.ready=true;});
  })();`,{mode:'strip'});
@@ -2736,6 +2880,13 @@ test('audit dashboard keeps previous year usable and guards selected PDF ZIP',as
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>window.auditDashboard?.ready??false)).toBe(true);
  await expect(page.locator('#main-records')).toContainText('この期間の明細はありません');
  await expect(page.locator('#side-records')).toContainText('条件に一致する明細はありません');
+ await page.evaluate(()=>window.auditDashboard.pauseRead());await page.locator('#payroll-refresh-data').click();
+ await expect.poll(()=>page.evaluate(()=>window.auditDashboard.readPaused)).toBe(true);
+ await expect(page.locator('#fiscal-year')).toBeEnabled();await page.locator('#fiscal-year').selectOption('2024');
+ await expect(page.locator('#fiscal-year')).toHaveValue('2024');await page.evaluate(()=>window.auditDashboard.releaseRead());
+ await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
+ await expect(page.locator('#fiscal-year')).toHaveValue('2024');await page.locator('#fiscal-year').selectOption('2026');
+ await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
  await page.evaluate(()=>window.auditDashboard.setFail());await page.locator('#fiscal-year').selectOption('2024');
  await expect(page.locator('#fixture-toast')).toContainText('synthetic missing year');await expect(page.locator('#fiscal-year')).toHaveValue('2026');
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','verified');
@@ -2760,7 +2911,7 @@ function individualPdfNavigationFixture(stripTypeScriptTypes,screen){
  return stripTypeScriptTypes(`(()=>{
  ${screenScopeFixture()}
  const scope=new ScreenScope(),record={id:7,fileName:'synthetic.pdf'},target=record;
- let valid=true,pending=false,finished=false,release,fail,downloads=0,notices=0,errors=0,pdfDownloading=false,saving=false,deletionConfirming=false,leavingAfterSave=false,exportingSideZip=false;
+ let cacheAccess=null,valid=true,pending=false,finished=false,release,fail,downloads=0,notices=0,errors=0,pdfDownloading=false,saving=false,deletionConfirming=false,leavingAfterSave=false,exportingSideZip=false;
  const deletionBusy=()=>false,canUseRecord=()=>valid,editAuthorized=()=>valid,captureOperationAuthorization=()=>()=>valid,capturePdfHandoffAuthorization=()=>()=>valid;
  const recordSignature=()=> 'synthetic',safePdfFileName=name=>name,noticeReason=()=>undefined,authorizationFailure=()=>!valid,discardUnauthorizedRecord=()=>{errors++;},showError=()=>{errors++;};
  const appStatus={begin:()=>({}),show:()=>{notices++;},loading:()=>{notices++;},success:()=>{notices++;}};

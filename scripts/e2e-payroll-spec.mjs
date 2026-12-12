@@ -171,6 +171,15 @@ test('PWA manifest and app icons resolve on all application pages',async({page})
   const links=[...html.matchAll(/<link rel="manifest" href="([^"]+)"/g)];
   expect(links).toHaveLength(1);
   expect(new URL(links[0][1],origin+pathname).href).toBe(origin+'/manifest.webmanifest');
+  for(const [rel,type,name] of [['icon','image/x-icon','favicon.ico'],['icon','image/svg+xml','favicon.svg'],['apple-touch-icon',null,'apple-touch-icon.png']]){
+   const tags=[...html.matchAll(/<link[^>]+>/g)].map(x=>x[0]);
+   const tag=tags.find(x=>x.includes(`rel="${rel}"`)&&(!type||x.includes(`type="${type}"`)));
+   expect(tag).toBeDefined();
+   const href=tag.match(/href="([^"]+)"/)[1];
+   const iconUrl=new URL(href,origin+pathname).href;
+   expect(iconUrl).toBe(origin+'/'+name);
+   expect((await page.request.get(iconUrl)).ok()).toBe(true);
+  }
  }
  // The four former documents must not be published, even as redirect stubs.
  for(const old of ['/upload/index.html','/edit/index.html','/backup/index.html','/year-end-assist/index.html']){
@@ -185,6 +194,10 @@ test('PWA manifest and app icons resolve on all application pages',async({page})
    const image=new Image();image.src=new URL(icon.src,url).href;await image.decode();
    return {width:image.naturalWidth,height:image.naturalHeight};
   }));
+  for(const [selector,size] of [['link[rel="icon"][type="image/svg+xml"]',100],['link[rel="apple-touch-icon"]',180]]){
+   const image=new Image();image.src=document.querySelector(selector).href;await image.decode();
+   if(image.naturalWidth!==size||image.naturalHeight!==size)throw Error('App icon dimensions mismatch');
+  }
   return {name:manifest.name,display:manifest.display,start:new URL(manifest.start_url,url).href,scope:new URL(manifest.scope,url).href,id:new URL(manifest.id,url).href,images};
  });
  expect(result).toEqual({name:'Payroll',display:'standalone',start:origin+'/',scope:origin+'/',id:origin+'/',images:[{width:192,height:192},{width:512,height:512}]});

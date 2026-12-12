@@ -5,10 +5,10 @@ const textFile=/\.(?:ts|tsx|mjs|cjs|js|json|webmanifest|md|html|css|yml|yaml|xml
 const textSpecial=new Set(['.gitignore','.gitleaksignore','.githooks/pre-commit','.githooks/pre-push']);
 // Reviewed binary assets only; a historical filename alone is not authorization.
 const approvedIcons=new Map([
- ['public/favicon.ico','84117581fc615f7e9b2906a9e7da76faa9653cd4'],
- ['public/apple-touch-icon.png','6c6b6ba16012e26aed9cee88e2c5bb131824d2dc'],
- ['public/icon-192.png','aad7298c0be11eb176e33aabdbea84c1935a3687'],
- ['public/icon-512.png','378493a170c1798ff334bb81c6a195df29ab0aeb'],
+ ['public/favicon.ico',new Set(['84117581fc615f7e9b2906a9e7da76faa9653cd4','2a748866ddf56c73a6e79cbb87b22b5ab0a987ac'])],
+ ['public/apple-touch-icon.png',new Set(['6c6b6ba16012e26aed9cee88e2c5bb131824d2dc','b0d860f9d8fff750b6d6be9c1501c09aa4aca8d3'])],
+ ['public/icon-192.png',new Set(['aad7298c0be11eb176e33aabdbea84c1935a3687','69bbbd9c527df655ba9db6d42f4028ece50ef798'])],
+ ['public/icon-512.png',new Set(['378493a170c1798ff334bb81c6a195df29ab0aeb','8cd111bfd3466082962f333bd0e5ba0ae7e75afe'])],
 ]);
 const decoder=new TextDecoder('utf-8',{fatal:true});
 export function scanGitHistoryTerms(root,dictionary){
@@ -38,7 +38,7 @@ export function scanGitHistoryTerms(root,dictionary){
    const executableAllowed=/^\.githooks\/(?:pre-commit|pre-push)$/.test(name)||/^scripts\/[^/]+\.sh$/.test(name);
    const validMode=type==='blob'&&(mode==='100644'||(mode==='100755'&&executableAllowed));
    const icon=approvedIcons.get(name);
-   if(!validMode || (icon ? mode!=='100644'||id!==icon : !textFile.test(name)&&!textSpecial.has(name))){
+   if(!validMode || (icon ? mode!=='100644'||!icon.has(id) : !textFile.test(name)&&!textSpecial.has(name)&&name!=='public/favicon.svg')){
     const key=`${mode}:${id}:${name}`;
     if(!badEntries.has(key)){badEntries.add(key);findings.push(`Git履歴に不許可の形式・特殊ファイル：${id.slice(0,12)}（パス非表示）`);}
     continue;

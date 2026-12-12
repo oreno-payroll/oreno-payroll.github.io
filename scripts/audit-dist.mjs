@@ -51,7 +51,7 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
   const tracked=verifyBundles?new Set(execFileSync('git',['ls-files','-z','--','public'],{cwd:root})
     .toString('utf8').split('\0').filter(Boolean)):new Set(requiredPublic.map(rel=>'public/'+rel));
   const approvedPublic=rel=>/^(?:[^/]+\/)*[^/]+\.(?:html|css)$/.test(rel)||
-    ['release-notes.json','favicon.ico','apple-touch-icon.png','icon-192.png','icon-512.png','manifest.webmanifest','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
+    ['release-notes.json','favicon.ico','favicon.svg','apple-touch-icon.png','icon-192.png','icon-512.png','manifest.webmanifest','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
   const templateFiles=new Set(['upload/index.html','edit/index.html','backup/index.html','year-end-assist/index.html']);
   for(const rel of requiredPublic){
     if(!tracked.has('public/'+rel)||!approvedPublic(rel)){

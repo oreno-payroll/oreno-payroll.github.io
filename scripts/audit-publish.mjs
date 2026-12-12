@@ -15,6 +15,7 @@ const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root })
   .toString('utf8').split('\0').filter(Boolean);
 const required = [
   'public/favicon.ico',
+  'public/favicon.svg',
   'public/apple-touch-icon.png',
   'public/icon-192.png',
   'public/icon-512.png',
@@ -46,6 +47,7 @@ const allowed = (file) => [
   || /^src\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.tsx?$/.test(file)
   || /^public\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:html|css)$/.test(file)
   || file === 'public/release-notes.json'
+  || file === 'public/favicon.svg'
   || file === 'public/favicon.ico'
   || file === 'public/apple-touch-icon.png'
   || file === 'public/icon-192.png'
@@ -99,10 +101,11 @@ for (const file of required) {
   untrackedVendor.push(file);
 }
 const reviewedIcons = new Map([
-  ['public/favicon.ico', 'b06ca0c9bedb2193a918a61d39ddc6ce1e21f7c570742b67041ba57c360555fa'],
-  ['public/apple-touch-icon.png', 'd53c3d124cc364447214027bf6dcc8090cedf74a083f0ea8390d2bf368535fa6'],
-  ['public/icon-192.png', '08a5e90d2d018f49618cd6192241e19bad32939dc30acf29d42081ff3ee211ba'],
-  ['public/icon-512.png', '369721eaf5b46e23e28393cccd8014154d690dd0002c9385095bd44a43ba6127'],
+  ['public/favicon.svg', 'f0f4f64f7420b3dd799bc26770c95254693beb390551b680afc1c8d12fda1c90'],
+  ['public/favicon.ico', 'a0e7f11ecd05f2f7315bfd65b6db3d795c8022be2045c923dea2d138db380d01'],
+  ['public/apple-touch-icon.png', 'd57d00544d1bd4d813b97262ddeaf77aaa8d4337522e5ac149f3572b724ef895'],
+  ['public/icon-192.png', '13aa3678c9398ccd94629e987a5f690c5249b753b05cb42ad87b074220fa2784'],
+  ['public/icon-512.png', '7d8b7946e49e00270a215d8d9de808dcd184350c95865bb5e0447f3c0247fb5b'],
 ]);
 for (const file of [...tracked, ...untrackedVendor]) {
   if (!allowed(file)) {
@@ -119,7 +122,7 @@ for (const file of [...tracked, ...untrackedVendor]) {
       if (createHash('sha256').update(bytes).digest('hex') !== expected)
         problems.push(`アプリアイコンが監査済みの内容と一致しません: ${file}`);
     } catch { problems.push(`アプリアイコンを読み取れません: ${file}`); }
-    continue;
+    if(file!=='public/favicon.svg')continue;
   }
   // 通常は作業ディレクトリを検査。--stagedならコミット予定のGit indexを検査。
   let contents;

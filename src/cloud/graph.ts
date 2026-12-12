@@ -97,6 +97,17 @@ export interface PayrollWriteState {attempted:boolean;uncertain:boolean;complete
 class GraphReadStageError extends Error {
   constructor(readonly stage:'auth'|'transport',cause:unknown){super(stage,{cause});this.name='GraphReadStageError';}
 }
+/** Only known read transport failures or retryable HTTP responses qualify.
+ * Never downgrade an authentication, format, identity or version error. */
+export function isTemporaryDisplayConfirmationError(error:unknown):boolean {
+ for(let depth=0;depth<6&&error instanceof Error;depth++,error=error.cause){
+  if(error instanceof GraphError)return TEMPORARY_READ_STATUSES.has(error.status);
+  if(error instanceof GraphReadStageError)return error.stage==='transport'&&(error.cause instanceof TypeError||error.cause instanceof GraphTimeoutError);
+  if(error instanceof GraphTimeoutError)return true;
+  if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError||error instanceof GraphDiagnosticError)return false;
+ }
+ return false;
+}
 class GraphLockError extends Error {constructor(message:string,options?:ErrorOptions){super(message,options);this.name='GraphLockError';}}
 class GraphWriteUncertainError extends Error {constructor(options?:ErrorOptions){super('保存結果を確認できません。',options);this.name='GraphWriteUncertainError';}}
 const LOCK_RETAINED='書き込みロックが残っている可能性があります。再保存せず、設定の書き込みロック復旧手順を確認してください。';

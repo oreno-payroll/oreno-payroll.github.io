@@ -1,7 +1,11 @@
 /** Graph read/retry and encrypted cache regression; synthetic HTTP only. */
 import assert from 'node:assert/strict';
-import {PayrollGraph,GraphError} from '../src/cloud/graph.ts';
+import {PayrollGraph,GraphError,isTemporaryDisplayConfirmationError} from '../src/cloud/graph.ts';
 import {noticeReason} from '../src/ui/notificationHistory.ts';
+// Only typed closing-read transport failures qualify, not authorization/format errors.
+for(const status of [408,429,500,502,503,504])assert.equal(isTemporaryDisplayConfirmationError(new GraphError(status,'synthetic')),true);
+for(const status of [400,401,403,404,409,412])assert.equal(isTemporaryDisplayConfirmationError(new GraphError(status,'synthetic')),false);
+assert.equal(isTemporaryDisplayConfirmationError(new Error('synthetic malformed data')),false);
 // Metadata JSON and missing files
 {
 const signed='https://my.microsoftpersonalcontent.com/test-safe-no-credentials';
@@ -40,6 +44,7 @@ function fixture({badFolder=0,badFile=0,notFound=false}={}) {
   assert.match(error.message,/年度暗号ファイル情報の照会/);
   assert.match(error.message,/3回試行/);
   assert.equal(noticeReason(error),'graph-json');
+  assert.equal(isTemporaryDisplayConfirmationError(error),false);
   assert.doesNotMatch(error.message,/fake-token|my\.microsoftpersonalcontent\.com|broken/);
   return true;
  });

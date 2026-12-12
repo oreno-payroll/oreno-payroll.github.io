@@ -1,5 +1,7 @@
 /** Platform-independent synthetic check for core CE behavior. */
 import assert from 'node:assert/strict';
+import {GraphError,GraphTimeoutError,isTemporaryDisplayConfirmationError} from '../src/cloud/graph.ts';
+import {MicrosoftAccountMismatchError,MicrosoftSignInRequiredError,MicrosoftTemporaryError} from '../src/cloud/msalPolicy.ts';
 import {validateEmployerDirectory} from '../src/storage/employerDirectory.ts';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -31,7 +33,7 @@ const graph={
 };
 let clockOffset=0;
 class FixtureDate extends Date{static now(){return Date.now()+clockOffset;}}
-const common={Date:FixtureDate,validateEmployerDirectory,crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Map,Set,WeakMap,Promise,console,performance,
+const common={GraphError,GraphTimeoutError,isTemporaryDisplayConfirmationError,MicrosoftAccountMismatchError,MicrosoftSignInRequiredError,MicrosoftTemporaryError,Date:FixtureDate,validateEmployerDirectory,crypto:webcrypto,structuredClone,TextEncoder,TextDecoder,Uint8Array,Buffer,Blob,Map,Set,WeakMap,Promise,console,performance,
  envelopeSalt:()=>salt,parseEnvelope:()=>({salt}),decryptJson:async(_,t)=>JSON.parse(t),encryptJson:async(_,v)=>JSON.stringify(v),decryptBytes:async()=>pdf,
  isCollision:()=>false,mutationEpoch:()=>epoch,clearNavigationSnapshot:()=>{},
  fiscalYearOfTargetMonth:v=>Number(v.slice(0,4)),isValidPayrollSemantics:()=>true,validEmployerId:v=>v===undefined||(typeof v==='string'&&/^emp_[0-9a-f]{32}$/.test(v)),payrollPeriodKey:rec=>rec.form.paymentDate,
@@ -570,6 +572,17 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
   graph.metadata=async(parts,name)=>name==='2025.enc'?null:oldMetadata(parts,name);
   await assert.rejects(v.loadDisplayYears(['2025'],false,true),/読み込み中に変更/);
   assert.equal(previous,prior,'contradictory annual proof cannot replace the cache or display');
+  await assert.rejects(v.loadDisplayYears(['2025'],false,true,undefined,undefined,true),/読み込み中に変更/);
+  graph.metadata=async(parts,name)=>{if(name==='index.enc')throw new GraphError(503,'synthetic');return oldMetadata(parts,name);};
+  await assert.rejects(v.loadDisplayYears(['2025'],false,true),error=>error.status===503,'strict non-dashboard consumers must reject');
+  const degraded=await v.loadDisplayYears(['2025'],false,true,undefined,undefined,true);
+  assert.deepEqual(Array.from(degraded.records,r=>r.id),prior.annual.find(item=>item.year==='2025').document.records.map(r=>r.id));assert.equal(degraded.unconfirmed(),true);
+  assert.equal(v.hasDisplayYears(),false);assert.equal(v.captureUploadDisplay(),null);
+  assert.equal(previous,prior,'unconfirmed display must not publish');
+  graph.metadata=async(parts,name)=>{if(name==='2025.enc')return null;if(name==='2026.enc')throw new GraphError(503,'synthetic');return oldMetadata(parts,name);};
+  await assert.rejects(v.loadDisplayYears(['2025'],false,true,undefined,undefined,true),/読み込み中に変更/,'mismatch cannot be masked by transient failure');
+  graph.metadata=async(parts,name)=>{if(name==='index.enc')throw new GraphError(403,'synthetic');return oldMetadata(parts,name);};
+  await assert.rejects(v.loadDisplayYears(['2025'],false,true,undefined,undefined,true),error=>error.status===403);
   graph.metadata=oldMetadata;
   files.delete('payroll/statements/2026.enc');
   await assert.rejects(v.loadDisplayYears(['2026'],false,true),/明細ファイルがありません/);

@@ -96,6 +96,7 @@ export interface DashboardLoadOptions {
  silent?:boolean;
  onProgress?:(status:string)=>void;
  canStartupReconnect?:()=>boolean;
+ onUnconfirmedDisplay?:(current:()=>boolean)=>void;
  onEmployerDirectory?:(directory:EmployerEntry[])=>void;
 }
 /** Dashboard startup reuses only the freshly verified index, never for saving or editing. */
@@ -108,10 +109,11 @@ export async function loadRecordSummaries(options?:DashboardLoadOptions):Promise
   options.background?.assertLive(vault);
   const display=await perf.measure('dashboard-years',()=>vault.loadDisplayYears(options.priorityYears??[],options.allYears??options.priorityYears===undefined,options.forceFresh||Boolean(options.background&&vault.hasDisplayYears()),(loaded,total)=>{
    options.onProgress?.(`OneDriveから年度別データを読み込み中：${loaded}/${total}年度（経過 ${Math.round((performance.now()-start)/1000)}秒）`);
-  },()=>options.onProgress?.('OneDriveから明細を読み込んでいます…')));
+  },()=>options.onProgress?.('OneDriveから明細を読み込んでいます…'),Boolean(options.onUnconfirmedDisplay)));
   options.background?.assertLive(vault);
+  if(display.unconfirmed){if(!display.unconfirmed())throw new Error('明細の読み込み中に保管庫が変更されました。');options.onUnconfirmedDisplay?.(display.unconfirmed);}
   options.onRegisteredYears?.(display.years);options.onLoadedYears?.(display.loadedYears);options.onEmployerDirectory?.(display.directory);
-  completed=true;return display.records;
+  completed=!display.unconfirmed;return display.records;
  }finally{perf.finish(completed);}
 }
 export async function assertSummaryDisplayCurrent(background?:CachedDashboardAccess,silent=false):Promise<void>{

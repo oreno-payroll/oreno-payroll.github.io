@@ -62,7 +62,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
  let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={navigator:{onLine:true},isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
+ const ctx={navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},tryDashboardReconnect:async()=>false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,

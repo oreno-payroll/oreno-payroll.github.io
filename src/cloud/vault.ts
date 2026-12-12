@@ -1,5 +1,5 @@
 import {createSalt,deriveKey,encryptBytes,decryptBytes,encryptJson,decryptJson,envelopeSalt,parseEnvelope} from './crypto';
-import {PayrollGraph,GraphWriteRejectedError,isCollision,type RemoteFile,type VerifiedFileVersion,type CloudFolderItem,type PayrollWriteState} from './graph';
+import {PayrollGraph,GraphError,GraphWriteRejectedError,isCollision,isTemporaryDisplayConfirmationError,type RemoteFile,type VerifiedFileVersion,type CloudFolderItem,type PayrollWriteState} from './graph';
 import type {SavedPayrollRecord,SavedPayrollSummary} from '../storage/payrollStore';
 import {hasVerifiedUploadPdfHash} from '../storage/uploadRecovery';
 import {fiscalYearOfTargetMonth} from '../forecast/payrollCalendar';
@@ -9,6 +9,7 @@ import {isValidPayrollZeroResolution} from '../storage/payrollZeroResolution';
 import {validEmployerId} from '../storage/employerIdentity';
 import {validateEmployerDirectory,employerDirectorySignature,employerAssignmentSignature,mergeEmployerDirectories,type EmployerEntry} from '../storage/employerDirectory';
 import {clearNavigationSnapshot,invalidateNavigationSnapshot,mutationEpoch} from './snapshot';
+import {MicrosoftAccountMismatchError,MicrosoftSignInRequiredError,MicrosoftTemporaryError} from './msalPolicy';
 import type {DisplayCachePublisher} from './displayCache';
 import {MAX_RECORDS,MAX_TOTAL_PDF_BYTES} from '../storage/storageLimits';
 import {PayrollPartialSuccessError} from '../storage/operationError';
@@ -254,20 +255,30 @@ export class PayrollVault {
     const path=this.pathFor(observation.index,'statements');
     const older=publisher.previous?.annual.filter(item=>observation.index.years.includes(item.year)&&!docs.has(item.year))??[];
     const candidates=[...annual,...older];
-    let cursor=0,consistent=true,closingError:unknown;
+    let cursor=0,consistent=true;
+    const closingErrors:unknown[]=[];
     const retained:typeof annual=[];
     const closing=closingInventory??(candidates.length>=3?await this.readDisplayVersionInventory(observation.index):undefined);
     await Promise.all(Array.from({length:Math.min(4,candidates.length)},async()=>{
-     while(consistent&&current()&&cursor<candidates.length){
+     while(consistent&&!closingErrors.length&&current()&&cursor<candidates.length){
       const pos=cursor++,item=candidates[pos];
       try{
        const version=closing?closing.get(`${item.year}.enc`)??null:await this.graph.metadata(path,`${item.year}.enc`,true);
        if(!matches(version,item.version)){if(pos<annual.length)consistent=false;continue;}
        if(pos>=annual.length)retained.push(item);
-      }catch(error){consistent=false;closingError=error;}
+      }catch(error){closingErrors.push(error);}
      }
     }));
-    if(!consistent||!current())throw closingError??new Error('年度明細が読み込み中に変更されました。最新データを確認してください。');
+    // Parallel replies may disagree. Never let a temporary failure mask a
+    // confirmed mismatch or an access/identity error from another request.
+    const revoked=closingErrors.find(error=>error instanceof MicrosoftAccountMismatchError||error instanceof GraphError&&error.status===403);
+    if(revoked)throw revoked;
+    const authFailure=closingErrors.find(error=>error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError||error instanceof GraphError&&error.status===401);
+    if(authFailure)throw authFailure;
+    if(!consistent||!current())throw new Error('年度明細が読み込み中に変更されました。最新データを確認してください。');
+    const hardFailure=closingErrors.findIndex(error=>!isTemporaryDisplayConfirmationError(error));
+    if(hardFailure>=0)throw closingErrors[hardFailure];
+    if(closingErrors.length)throw closingErrors[0];
     if(!matches(await this.graph.metadata(['payroll'],'index.enc'),observation.file)||!current())throw new Error('索引が読み込み中に変更されました。最新データを確認してください。');
     annual.push(...retained.sort((a,b)=>a.year.localeCompare(b.year)));
    }
@@ -1040,7 +1051,7 @@ export class PayrollVault {
  /** Read-only coverage. Missing indexed files are errors, not empty years.
   * Calendar/forecast callers can request full coverage without changing the write inventory.
   * No background prefetch or remote write. Only verified observations may be persisted. */
- async loadDisplayYears(requested:readonly string[],allYears=false,forceFresh=false,onProgress?:(loaded:number,total:number,year:string)=>void,onReadStart?:()=>void):Promise<{records:CloudRecord[];years:string[];loadedYears:string[];directory:EmployerEntry[]}>{
+ async loadDisplayYears(requested:readonly string[],allYears=false,forceFresh=false,onProgress?:(loaded:number,total:number,year:string)=>void,onReadStart?:()=>void,allowUnconfirmed=false):Promise<{records:CloudRecord[];years:string[];loadedYears:string[];directory:EmployerEntry[];unconfirmed?:()=>boolean}>{
   const key=this.unlocked(),salt=this.salt,epoch=mutationEpoch(),scope=this.snapshotScope,request=++this.displayRequest;
   const prior=forceFresh?undefined:this.currentDisplayYears();
   const assertCurrent=()=>{
@@ -1108,7 +1119,17 @@ export class PayrollVault {
    const root=observation??(this.verifiedIndex&&same(this.verifiedIndex.index,index)?{index,file:this.verifiedIndex.file}:undefined);
    const current=()=>request===this.displayRequest&&this.key===key&&this.salt===salt&&this.snapshotScope===scope&&epoch===mutationEpoch();
    if(root){
-    const verified=await this.publishDisplayObservation(publish,root,docs,versions,current,false,true,downloaded?undefined:inventory);
+    let verified:Awaited<ReturnType<PayrollVault['publishDisplayObservation']>>;
+    try{verified=await this.publishDisplayObservation(publish,root,docs,versions,current,false,true,downloaded?undefined:inventory);}
+    catch(error){
+     assertCurrent();
+     if(!allowUnconfirmed||!isTemporaryDisplayConfirmationError(error))throw error;
+     // Only the dashboard may show the already authenticated, fully retrieved
+     // rows as unconfirmed. Never publish, reuse for mutations or install them
+     // as live display coverage. Keep the old persistent cache untouched.
+     this.displayYears=undefined;
+     return {records:this.recordsFromDocuments(docs),years:[...index.years],loadedYears:[...docs.keys()],directory:validateEmployerDirectory(index.employers??[]),unconfirmed:current};
+    }
     // Reuse other still-current cached years as local coverage, not as a
     // write inventory. A changed unrequested year remains unfetched.
     for(const item of verified)if(!docs.has(item.year)){

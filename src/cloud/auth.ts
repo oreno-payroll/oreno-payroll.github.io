@@ -205,8 +205,6 @@ async function token(forceRefresh=false,rejected?:string):Promise<string> {
   if(Number.isFinite(expiresAt)&&expiresAt>now+60_000)
    tokenCache={scope,value:result.accessToken,validUntil:Math.min(expiresAt-60_000,now+30_000)};
   pinAccount(id,user);
-  // A successful token completes the startup redirect chain.
-  try{sessionStorage.removeItem(STARTUP_RECONNECT_KEY);}catch{}
   return result.accessToken;
  })();
  tokenPending={scope,force:forceRefresh,promise:operation};
@@ -235,6 +233,8 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
  const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),app=await getMsal(),user=account(app);
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。通信を確認して再試行してください。','network');
  if(!user){
+  requireCurrentLockEpoch(lockEpoch);
+  if(clientId()!==id||authEpoch()!==epoch||account(app))throw new MicrosoftSignInRequiredError();
   const pinned=previousAccountId(id);
   // A stale pinned account can be reauthenticated, but another account must not replace it.
   stageRedirectIntent(id,pinned?{mode:'reconnect',expectedAccountId:pinned}:{mode:'signin'});
@@ -259,12 +259,12 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
  try{await app.acquireTokenRedirect({scopes:SCOPES,account:user});}
  catch(error){clearRedirectIntent(id);throw error;}
 }
-/** Only the initial, unmounted-data dashboard may navigate automatically.
- * The session marker survives the OAuth round trip; failure leaves manual recovery. */
+/** A dashboard may recover its pinned account once, including when a local view is visible.
+ * Keep the budget through the entire OAuth + OneDrive round trip, not just token acquisition. */
 async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown,canNavigate:()=>boolean):Promise<boolean>{
  const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),pinned=previousAccountId(id);
  if(!pinned||(user?pinned!==user.homeAccountId:app.getAllAccounts().length!==0)||epoch!==pageAuthEpoch||offline()||!canNavigate()||
-    !(error instanceof MicrosoftSignInRequiredError))return false;
+    !isCachedDisplayReauth(error)||isCachedDisplayRevoked(error))return false;
  try{
   if(sessionStorage.getItem(STARTUP_RECONNECT_KEY)!==null)return false;
   sessionStorage.setItem(STARTUP_RECONNECT_KEY,'1');
@@ -277,6 +277,16 @@ async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown
   else await app.loginRedirect({scopes:SCOPES});
   return true;
  }catch{clearRedirectIntent(id);return false;}
+}
+/** Only the active dashboard invokes this after a failed non-interactive read.
+ * No background token/Graph caller or editor can initiate an interactive redirect. */
+export async function tryDashboardReconnect(error:unknown,canNavigate:()=>boolean):Promise<boolean>{
+ const app=msal;
+ return app?tryStartupReconnect(app,account(app),error,canNavigate):false;
+}
+/** A verified live dashboard, not a cached view or an access token, completes recovery. */
+export function completeDashboardReconnect():void {
+ try{sessionStorage.removeItem(STARTUP_RECONNECT_KEY);}catch{}
 }
 type GateUI = {panel:HTMLElement;checking:HTMLElement;checkMessage:HTMLElement;retry:HTMLButtonElement;reload:HTMLButtonElement;id:HTMLInputElement;settings:HTMLElement;editSettings:HTMLButtonElement;password:HTMLInputElement;browser:HTMLInputElement;remembered:HTMLButtonElement;loginError:HTMLElement;unlockError:HTMLElement;button:HTMLButtonElement;login:HTMLButtonElement;loginForm:HTMLFormElement;unlockForm:HTMLFormElement};
 function mount():GateUI {
@@ -802,7 +812,7 @@ export function isCachedDisplayRevoked(error:unknown):boolean {
 }
 export function isCachedDisplayReauth(error:unknown):boolean {
  for(let depth=0;depth<6&&error instanceof Error;depth++,error=error.cause){
-  if(error instanceof MicrosoftSignInRequiredError||error instanceof GraphError&&error.status===401)return true;
+  if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError&&error.reason==='timeout'||error instanceof GraphError&&error.status===401)return true;
  }
  return false;
 }

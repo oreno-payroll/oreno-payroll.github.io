@@ -66,8 +66,8 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
   async initialize(){} async handleRedirectPromise(){return null;}
   getAllAccounts(){return [a];} getActiveAccount(){return active;} setActiveAccount(user){active=user;}
   async acquireTokenSilent(){window.syntheticCacheAuth.calls++;return new Promise((_,reject)=>{window.syntheticCacheAuth.fail=(code='network_error')=>reject({errorCode:code});});}
-  async loginRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
-  async acquireTokenRedirect(){window.syntheticCacheAuth.redirects++;throw Error('unexpected redirect');}
+  async loginRedirect(){throw Error('unexpected account selection');}
+  async acquireTokenRedirect({account}){if(account.homeAccountId!==a.homeAccountId)throw Error('wrong account');window.syntheticCacheAuth.redirects++;throw Error('synthetic redirect unavailable');}
  }
  `}));
  await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache);
@@ -103,11 +103,13 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.evaluate(()=>window.syntheticCacheAuth.fail('login_required'));
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
  await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
- expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
- await page.locator('#payroll-cache-reconnect').click();
- await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
+ // The primary refresh button now recovers the already known auth failure
+ // using the same explicit redirect route, without a third silent request.
+ await page.locator('#payroll-refresh-data').click();
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(2);
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.reload();
@@ -2884,7 +2886,7 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const appStatus={element:toast,begin:()=>({generation:0}),show:(kind,m)=>{toast.dataset.state=kind;toast.textContent=m;},clear(){}};
  const notificationGeneration=()=>0,noticeReason=()=>undefined,authEpoch=()=> 'fixture',mutationEpoch=()=>epoch,capturePdfHandoffAuthorization=()=>()=>valid,captureOperationAuthorization=()=>()=>valid;
  const currentPeriodYear=()=>2026,currentFiscalYear=()=>2026,deletionBusy=()=>false,legacyEmployers=()=>[],persistPeriodSelection=()=>{},takeNavigationNotice=()=>null,navigationFeedback=()=>null,dashboardFreshnessLabel=x=>x;
- const isCachedDisplayRevoked=()=>false,isCachedDisplayReauth=()=>false;
+ const isCachedDisplayRevoked=()=>false,isCachedDisplayReauth=()=>false,completeDashboardReconnect=()=>{};
  const hasDisplayCoverage=(years,loaded,year,allYears)=>allYears?years.every(y=>loaded.includes(y)):!years.includes(String(year))||loaded.includes(String(year));
  let pauseRead=false,releaseRead;
  const selectedPeriodRecords=()=>saved,recordSignature=r=>String(r.id),assertSummaryDisplayCurrent=async()=>{if(!valid)throw Error('locked');};

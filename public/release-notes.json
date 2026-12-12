@@ -1,6 +1,19 @@
 [
   {
+    "version": "2.1.2",
+    "title": "Payrollのアプリアイコンを刷新",
+    "summary": "Pモノグラムを採用し、ブラウザとホーム画面のアイコンを統一しました。",
+    "sections": {
+      "ux": [
+        "ファビコン、iOSホーム画面用アイコン、Android・PWA用アイコンを新しいデザインに統一しました。"
+      ]
+    }
+  },
+  {
     "version": "2.1.1",
+    "date": "2026-12-12",
+    "dateKind": "merged",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/48",
     "title": "Microsoft再接続と表示同期の復旧",
     "summary": "記憶済みブラウザでもMicrosoft認証を自動復旧し、最新データの確認を再開できるようにしました。",
     "sections": {

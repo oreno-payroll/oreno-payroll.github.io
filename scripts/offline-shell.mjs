@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const shellWorkerName='payroll-app-sw.js';
-const shellFile=rel=>/^(?:index\.html|[a-z][a-z0-9-]*\.js|styles\/[a-z0-9-]+\.css|manifest\.webmanifest|release-notes\.json|favicon\.ico|apple-touch-icon\.png|icon-(?:192|512)\.png|vendor\/msal\/msal-browser\.bundle\.js)$/i.test(rel)&&rel!==shellWorkerName;
+const shellFile=rel=>/^(?:index\.html|[a-z][a-z0-9-]*\.js|styles\/[a-z0-9-]+\.css|manifest\.webmanifest|release-notes\.json|favicon\.(?:ico|svg)|apple-touch-icon\.png|icon-(?:192|512)\.png|vendor\/msal\/msal-browser\.bundle\.js)$/i.test(rel)&&rel!==shellWorkerName;
 function files(dir,prefix=''){
  return readdirSync(dir,{withFileTypes:true}).flatMap(ent=>{
   const rel=prefix+ent.name;

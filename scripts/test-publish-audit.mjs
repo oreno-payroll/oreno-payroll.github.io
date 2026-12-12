@@ -39,6 +39,7 @@ for (const [relative, prefix] of [
 ]) {
   const html = fs.readFileSync(path.join(root, relative), 'utf8');
   assert.ok(html.includes(`rel="icon" type="image/x-icon" href="${prefix}favicon.ico"`), relative);
+  assert.ok(html.includes(`rel="icon" type="image/svg+xml" href="${prefix}favicon.svg"`), relative);
   assert.ok(html.includes(`rel="apple-touch-icon" sizes="180x180" href="${prefix}apple-touch-icon.png"`), relative);
 }
 const favicon = fs.readFileSync(path.join(root, 'public/favicon.ico'));
@@ -104,7 +105,7 @@ try {
   'scripts/msal-entry.mjs','scripts/msal-redirect-bridge.mjs','scripts/audit-msal.mjs',
   'public/auth/redirect.html','public/frame-guard.js',
   'public/view/index.html','public/view/pdf-sw.js','src/view.ts','src/export/sidePdfs.ts',
-  'public/payroll-cloud-session.js','public/favicon.ico','public/apple-touch-icon.png',
+  'public/payroll-cloud-session.js','public/favicon.ico','public/favicon.svg','public/apple-touch-icon.png',
   'public/manifest.webmanifest','public/icon-192.png','public/icon-512.png',
  ];
  for(const relative of required){

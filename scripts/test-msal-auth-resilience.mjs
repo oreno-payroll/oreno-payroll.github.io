@@ -19,12 +19,12 @@ for(const error of [{errorCode:'network_error'},{errorCode:'no_network_connectiv
 console.log('PASS: only formal MSAL interaction signals require login; transport failures do not');
 const endpoint='/me/drive/special/approot';
 function testGraph(method,statuses){
- let sent=0,refreshes=0,invalidated=0,reads=[];
+ let sent=0,refreshes=0,invalidated=0,recoveries=0,reads=[];
  const graph=new PayrollGraph(async()=> 'cached-token',async (url,init)=>{
   sent++;reads.push({url,init});const status=statuses.shift()??200;
   return new Response(JSON.stringify(status===200?{id:'folder1'}:{error:{code:'invalidAuthenticationToken'}}),{status,headers:{'content-type':'application/json'}});
- },()=>{}, {invalidate(){invalidated++;},async refresh(){refreshes++;return 'fresh-token';}}, undefined, false);
- return {graph,records:()=>({sent,refreshes,invalidated,reads}),method};
+ },()=>{}, {invalidate(){invalidated++;},async refresh(){refreshes++;return 'fresh-token';}}, undefined, false, async()=>{recoveries++;});
+ return {graph,records:()=>({sent,refreshes,invalidated,recoveries,reads}),method};
 }
 {
  const x=testGraph('GET',[401,200]);
@@ -42,13 +42,13 @@ console.log('PASS: Graph GET/HEAD 401 refreshes token and retries at most one ti
 for(const method of ['POST','PUT','PATCH','DELETE']){
  const x=testGraph(method,[401,200]);
  await assert.rejects(x.graph['request'](endpoint,{method,body:method==='DELETE'?undefined:'x'}),e=>e instanceof GraphError&&e.status===401);
- assert.equal(x.records().sent,1,method+' must never retry');assert.equal(x.records().refreshes,0);assert.equal(x.records().invalidated,1);
+ assert.equal(x.records().sent,1,method+' must never retry');assert.equal(x.records().refreshes,0);assert.equal(x.records().invalidated,1);assert.equal(x.records().recoveries,0);
 }
 console.log('PASS: Graph mutations never retry or force token refresh on 401');
 {
  const x=testGraph('GET',[401,401,200]);
  await assert.rejects(x.graph['request'](endpoint,{method:'GET'}),e=>e instanceof GraphError&&e.status===401);
- assert.equal(x.records().sent,2);
+ assert.equal(x.records().sent,2);assert.equal(x.records().recoveries,1);
 }
 {
  const x=testGraph('GET',[403,200]);

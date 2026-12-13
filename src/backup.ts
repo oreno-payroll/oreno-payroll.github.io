@@ -1260,6 +1260,11 @@ settingsNavigation=mountSettingsNavigation($<HTMLElement>('settings-menu').close
  if(view==='auth')prepareAuthView();
  if(view==='employers'&&(!employers||!bulkAuthorized?.()))void loadEmployerDirectory(false);
 },scope.signal);
+scope.on(window,'online',()=>{
+ if(busy)return;
+ if(!$<HTMLElement>('settings-auth-panel').hidden&&cloudState.dataset.error==='true')prepareAuthView();
+ if(!$<HTMLElement>('settings-employers-panel').hidden&&(!employers||!bulkAuthorized?.()))void loadEmployerDirectory(false);
+});
 settingsNavigation.setBusy(busy);
 mountNotificationHistory(document,scope.signal);
 mountReleaseHistory(scope.signal);

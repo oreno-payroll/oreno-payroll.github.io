@@ -1,3 +1,4 @@
+import {pendingReconnectView} from '../cloud/auth';
 import {createAppStatus,disposeAppStatuses} from './appStatus';
 import {activateScreenLocation,navigationLocation,readNavigationParams} from './navigationParams';
 // esbuild embeds these reviewed local files as text. No runtime HTML request is
@@ -258,13 +259,16 @@ class Router{
  private stopProgress?:()=>void;
  constructor(page:PayrollPage,mount:Mount){
   this.page=page;this.index=historyIndex()??0;
-  const physical=new URL(location.href),restored=screenHistoryRoute(appRoot(),physical,history.state);
+  const physical=new URL(location.href),reconnect=pendingReconnectView();
+  const returnedRoute=reconnect&&screenHistoryRoute(appRoot(),physical,reconnect);
+  const restored=returnedRoute??screenHistoryRoute(appRoot(),physical,history.state);
   const requested=restored??screenRouteUrl(appRoot(),physical)??routeUrl(appRoot(),'main');
-  this.home=homeRouteFor(appRoot(),requested,rememberedHome(appRoot(),history.state));
+  this.home=homeRouteFor(appRoot(),requested,rememberedHome(appRoot(),returnedRoute?reconnect:history.state));
   absoluteHead();
   // Reloading the fixed URL uses the root HTML. Restore the selected screen
   // without starting the dashboard's authentication/read before that screen.
   setIndex(this.index,requested,true,this.home);
+  if(returnedRoute&&reconnect&&payrollRoute(appRoot(),requested)==='main')history.replaceState({...history.state,payrollReconnectScroll:reconnect.scrollY},'');
   document.addEventListener('click',this.click);
   window.addEventListener('popstate',this.pop);
   document.getElementById('payroll-startup-status')?.remove();

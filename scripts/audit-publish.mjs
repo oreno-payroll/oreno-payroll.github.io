@@ -60,7 +60,13 @@ const allowed = (file) => [
   || /^scripts\/[a-zA-Z0-9_-]+\.(?:mjs|js|cjs|sh)$/.test(file);
 const problems = [];
 // Do not print untrusted paths from the local commit gate.
-const reportProblem=s=>snapshot?'公開パス・内容の検査に不合格（パス非表示）':s;
+const reportProblem=s=>{
+ if(!snapshot)return s;
+ // All messages are constructed locally; only retain the fixed category,
+ // never the path (which may itself contain private data).
+ const end=s.indexOf(': ');
+ return (end<0?s:s.slice(0,end))+'（パス非表示）';
+};
 const indexEntries = execFileSync('git',['ls-files','--stage','-z'],{cwd:root})
   .toString('utf8').split('\0').filter(Boolean);
 for (const row of indexEntries) {

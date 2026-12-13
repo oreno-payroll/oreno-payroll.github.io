@@ -500,7 +500,7 @@ export class PayrollGraph {
     this.encryptedReadCacheBytes+=bytes;
   }
 
-  constructor(private readonly token: string | (() => Promise<string>), private readonly http: typeof fetch = (url, init) => globalThis.fetch(url, init), private readonly onMutation:()=>void=()=>{}, private readonly unauthorized?:{invalidate:(rejected:string)=>void;refresh:(rejected:string)=>Promise<string>},private readonly assertCurrent:()=>void=()=>{},private readonly enforceOperationLock=true) {}
+  constructor(private readonly token: string | (() => Promise<string>), private readonly http: typeof fetch = (url, init) => globalThis.fetch(url, init), private readonly onMutation:()=>void=()=>{}, private readonly unauthorized?:{invalidate:(rejected:string)=>void;refresh:(rejected:string)=>Promise<string>},private readonly assertCurrent:()=>void=()=>{},private readonly enforceOperationLock=true,private readonly recoverReadAuth?:(error:unknown)=>Promise<void>) {}
   /** Graph API replies contain only small metadata/receipts. Signed downloads use the same deadline with their own size limit. */
   private async fetchGraphResponse(url:string,init:RequestInit,ms:number,transport:'graph-api'|'encrypted-upload'='graph-api',category:TransferCategory='other'):Promise<Response>{
     const started=performance.now();let status:number|null=null,completed=false;
@@ -522,7 +522,7 @@ export class PayrollGraph {
     if(!readonly&&!lockControl){this.requireWriteOwner();this.clearEncryptedReadCache(originalScope);this.onMutation();}
     let bearer:string;
     try{bearer=typeof this.token==='function'?await withinGraphDeadline(READ_TIMEOUT_MS,()=>typeof this.token==='function'?this.token():Promise.resolve(this.token)):this.token;}
-    catch(error){if(readonly&&!(error instanceof MicrosoftSignInRequiredError)&&!(error instanceof MicrosoftTemporaryError))throw new GraphReadStageError('auth',error);throw error;}
+    catch(error){if(readonly&&!this.writeLockBusy)await this.recoverReadAuth?.(error);if(readonly&&!(error instanceof MicrosoftSignInRequiredError)&&!(error instanceof MicrosoftTemporaryError))throw new GraphReadStageError('auth',error);throw error;}
     let dispatched=false,conditional=accept304&&!this.ordinaryReadPaths.has(path),conditionalFailed=false;
     this.assertCurrent();
     const graphUrl=`${BASE}${path}`;
@@ -559,7 +559,7 @@ export class PayrollGraph {
         if(readonly){
           // 期限切れ認証は別系統の一回限りの再取得。書き込みは再送しない。
           observeGraphRetry();renewed=true;if(readBudget)readBudget.renewed=true;
-          try{bearer=await withinGraphDeadline(READ_TIMEOUT_MS,()=>this.unauthorized!.refresh(bearer));}catch(error){if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError)throw error;throw new GraphReadStageError('auth',error);}
+          try{bearer=await withinGraphDeadline(READ_TIMEOUT_MS,()=>this.unauthorized!.refresh(bearer));}catch(error){if(!this.writeLockBusy)await this.recoverReadAuth?.(error);if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError)throw error;throw new GraphReadStageError('auth',error);}
           this.assertCurrent();
           continue;
         }
@@ -579,6 +579,7 @@ export class PayrollGraph {
         let code = '';
         try { const v = await r.json() as {error?:{code?:string}}; code = (v.error?.code ?? '').slice(0,80); } catch {}
         this.assertCurrent();
+        if(readonly&&r.status===401&&!this.writeLockBusy)await this.recoverReadAuth?.(new GraphError(r.status,code));
         throw !readonly&&!lockControl&&rejectedWriteStatus(r.status)
           ? new GraphWriteRejectedError(r.status,code) : new GraphError(r.status,code);
       }

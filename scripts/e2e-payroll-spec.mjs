@@ -61,13 +61,13 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic cache seed</title>'}));
  await page.route('**/vendor/msal/msal-browser.bundle.js',route=>route.fulfill({contentType:'application/javascript',body:`
  const a={homeAccountId:'synthetic-account-a'};let active=null;
- window.syntheticCacheAuth={calls:0,redirects:0,fail:null};
+ window.syntheticCacheAuth={calls:0,redirects:0,fail:null,failRedirect:null};
  export class PublicClientApplication {
   async initialize(){} async handleRedirectPromise(){return null;}
   getAllAccounts(){return [a];} getActiveAccount(){return active;} setActiveAccount(user){active=user;}
   async acquireTokenSilent(){window.syntheticCacheAuth.calls++;return new Promise((_,reject)=>{window.syntheticCacheAuth.fail=(code='network_error')=>reject({errorCode:code});});}
   async loginRedirect(){throw Error('unexpected account selection');}
-  async acquireTokenRedirect({account}){if(account.homeAccountId!==a.homeAccountId)throw Error('wrong account');window.syntheticCacheAuth.redirects++;throw Error('synthetic redirect unavailable');}
+  async acquireTokenRedirect({account}){if(account.homeAccountId!==a.homeAccountId)throw Error('wrong account');window.syntheticCacheAuth.redirects++;return new Promise((_,reject)=>{window.syntheticCacheAuth.failRedirect=()=>reject(Error('synthetic redirect unavailable'));});}
  }
  `}));
  await page.clock.setFixedTime(new Date(2026,11,13,12));
@@ -126,6 +126,10 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.locator('#main-records .statement-item').scrollIntoViewIfNeeded();
  const beforeAuthFailure=await page.evaluate(()=>window.scrollY);
  await page.evaluate(()=>window.syntheticCacheAuth.fail('login_required'));
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
+ await expect(readToast).toBeVisible();
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await page.evaluate(()=>window.syntheticCacheAuth.failRedirect());
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await expect(page.locator('#monthly-registration')).toHaveJSProperty('open',true);
@@ -133,13 +137,7 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  expect(Math.abs(await page.evaluate(()=>window.scrollY)-beforeAuthFailure)).toBeLessThanOrEqual(2);
  await expect(page.locator('#payroll-refresh-data')).toHaveText('Microsoftアカウントを再接続');
  await expect(page.locator('.app-status[data-state=error]')).toContainText('Microsoftアカウントへの再接続が必要です');
- expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
- await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
- expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
- // The single footer button now recovers the already known auth failure
- // using the same explicit redirect route, without another silent request.
- await page.locator('#payroll-refresh-data').click();
- await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.reload();
@@ -2742,12 +2740,12 @@ test('single upload waits for authoritative confirmation and requires recovery a
 
 function editStartupFixtureScript(stripTypeScriptTypes,warm,failInitial=false,holdAccess=false){
  const source=readFileSync(new URL('../src/edit.ts',import.meta.url),'utf8');
- const verifyStart=source.indexOf('async function verifyRecord('),start=source.indexOf("void (async () => {",verifyStart);
+ const verifyStart=source.indexOf('async function verifyRecord('),start=source.indexOf("async function initializeEditor()",verifyStart);
  // The fixture exercises startup/recheck, not the SPA mount wrapper or its route guard.
  const end=source.indexOf('\nscope.blockWhile(',start);
  if(verifyStart<0||start<=verifyStart||end<=start)throw Error('editor startup fixture boundary changed');
  return stripTypeScriptTypes(`(()=>{
- const scope={active:true};const originParams=new URLSearchParams('id=42&hintYear=2026'),calls=[],notices=[];
+ const scope={active:true,on:(target,event,listener)=>target.addEventListener(event,listener)};const originParams=new URLSearchParams('id=42&hintYear=2026'),calls=[],notices=[];
  let verification='failed',editAuthorized=()=>false,saving=false,pdfDownloading=false,deletionConfirming=false,employerRefreshing=false,record,employerDirectory=[],draftTouched=false;
  const recheckButton=document.getElementById('edit-recheck'),editor=document.getElementById('editor');
  const status=document.createElement('div');status.className='app-status';status.hidden=true;document.body.append(status);
@@ -2785,6 +2783,9 @@ test('editor cold entry uses one-shot index only on startup; initial success is 
  await expect(page.locator('#edit-error')).toContainText('synthetic read failure');
  await expect(page.locator('#editor')).toBeHidden();
  await expect(page.locator('.app-status')).toBeHidden();
+ await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+ await expect(page.locator('#editor')).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>window.editStartupCalls)).toEqual([[42,'2026',true],[42,'2026',false]]);
 });
 test('editor warm preview does not consume the one-shot index on explicit recheck',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');

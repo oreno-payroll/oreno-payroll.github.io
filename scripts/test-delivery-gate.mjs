@@ -95,6 +95,20 @@ try{
  const verifyLocal=()=>ok('bash',['scripts/verify-delivery.sh','--local-build'],local,{npm_config_offline:'true'});
  const first=verifyLocal();assert.match(first,/依存関係の準備/);
  const second=verifyLocal();assert.match(second,/既存の依存関係を再利用/);assert.doesNotMatch(second,/依存関係の準備/);
+ for(const version of ['1.0.1','1.0.2']){
+  for(const file of ['package.json','package-lock.json']){
+   const filename=path.join(local,file),json=JSON.parse(readFileSync(filename,'utf8'));json.version=version;
+   if(json.packages)json.packages[''].version=version;
+   writeFileSync(filename,JSON.stringify(json,null,2));
+  }
+  ok('git',['add','package.json','package-lock.json'],local);
+  const changed=verifyLocal();assert.match(changed,/既存の依存関係を再利用/);assert.doesNotMatch(changed,/依存関係の準備/,'release number alone must not reinstall');
+ }
+ const depLock=path.join(local,'package-lock.json'),modified=JSON.parse(readFileSync(depLock,'utf8'));
+ // An actual dependency graph change cannot reuse the old install stamp.
+ modified.packages.dep.version='1.0.1';writeFileSync(depLock,JSON.stringify(modified));
+ ok('git',['add','package-lock.json'],local);
+ assert.match(verifyLocal(),/依存関係の準備/,'dependency version change invalidates stamp');
  rmSync(path.join(local,'node_modules/fixture-dep'),{force:true});
  assert.match(verifyLocal(),/依存関係の準備/,'missing installed package triggers reinstall');
 

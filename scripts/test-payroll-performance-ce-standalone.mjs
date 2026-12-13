@@ -237,6 +237,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
   tabLocks:{epoch:()=>1,canResume:()=>true,check:()=>true,acceptUnlock:()=>true,canAutoResumePersistent:()=>true,suspendPersistentAutoResume:()=>{suspended++;}},
   restoredKey:async()=>({key:firstKey,salt}),readRememberedBrowserKey:async()=>{persistentReads++;return {key:secondKey,salt,generation:null};},
   payrollGraph:()=>({}),requireCurrentLockEpoch:()=>{},rememberKey:async()=>{},installHomeLock:()=>{},captureOperationAuthorization:()=>()=>true,
+  recoverMicrosoftRead:async()=>{},isCachedDisplayReauth:()=>false,isCachedDisplayRevoked:()=>false,
   beginUnlock:async()=>{gateCount++;return {manual:true};},
   PayrollVault:class{setNavigationScope(){} async unlockWithKey(key){reads.push(key);if(failure==='network'||failure==='persistent-network'&&key===secondKey)throw new VaultIndexReadError('transport');if((failure==='mismatch'||failure==='persistent-network')&&key===firstKey)throw new RememberedKeyMismatchError();this.key=key;} rememberedKeyGeneration(){return null;} sessionKey(){return {key:this.key,salt};} isUnlocked(){return true;}},
  };
@@ -257,7 +258,7 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
 // No UI or storage mocks can confer write permission: only a matching live record does.
 {
  const edit=src('src/edit.ts');
- const start=edit.indexOf('async function verifyRecord('),end=edit.indexOf("void (async () => {",start);
+ const start=edit.indexOf('async function verifyRecord('),end=edit.indexOf("async function initializeEditor()",start);
  assert.ok(start>=0&&end>start);
  const fixture=(fresh,options={})=>{
   let release,fail;const notices=[];
@@ -344,10 +345,10 @@ console.log('PASS: cold instance must authenticate all years for explicit edit l
 
 // The real startup block should never trigger getRecordSummary on a warm preview.
 {
- const source=src('src/edit.ts'),start=source.indexOf("void (async () => {",source.indexOf("async function verifyRecord(")),tail=source.slice(start,source.indexOf('scope.blockWhile(',start)).replace('void (async () => {','globalThis.done=(async () => {');
+ const source=src('src/edit.ts'),start=source.indexOf("async function initializeEditor()",source.indexOf("async function verifyRecord(")),tail=source.slice(start,source.indexOf('scope.blockWhile(',start)).replace('\nvoid initializeEditor();','\nglobalThis.done=initializeEditor();');
  for(const preview of [true,false]){
   let reads=0,paints=0,releaseAccess;const notices=[];
-  const ctx={scope:{active:true},appStatus:{loading(){notices.push('loading');},clear(){notices.push('clear');},show(kind){notices.push(kind);}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
+  const ctx={window:{},scope:{active:true,on(){}},appStatus:{loading(){notices.push('loading');},clear(){notices.push('clear');},show(kind){notices.push(kind);}},originParams:new URLSearchParams('id=7'),verification:'checking',editAuthorized:()=>false,
    beginPerfOperation:()=>({measure:async(_,work)=>work(),finish(){}}),cloudVault:async(onConnectStart)=>{if(!preview){onConnectStart?.();await new Promise(resolve=>{releaseAccess=resolve;});}return {};},captureOperationAuthorization:()=>()=>true,capturePdfHandoffAuthorization:()=>()=>true,
    previewRecordSummary:async()=>preview?{record:{id:7},directory:[]}:null,renderRecord(){paints++;},discardUnauthorizedRecord(){throw Error('unexpected lock');},showError(){throw Error('unexpected startup failure');},noticeReason(){},recheckButton:{addEventListener(){}},verifyRecord:async()=>{reads++;}};
   runInNewContext(strip(tail),ctx);

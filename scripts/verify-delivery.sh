@@ -52,7 +52,7 @@ fi
 # A single local stamp records the lockfile and runtime of a successful install.
 # npm ls checks the installed dependency graph, not just directory existence.
 STAMP=node_modules/.payroll-install-fingerprint
-FINGERPRINT=$(node -e 'const fs=require("node:fs"),crypto=require("node:crypto");const h=crypto.createHash("sha256");h.update(fs.readFileSync("package-lock.json"));const p=JSON.parse(fs.readFileSync("package.json"));h.update(JSON.stringify([p.dependencies,p.devDependencies,p.optionalDependencies,p.peerDependencies,p.overrides]));h.update([process.version,process.platform,process.arch].join("/"));console.log(h.digest("hex"))')
+FINGERPRINT=$(node -e 'const fs=require("node:fs"),crypto=require("node:crypto");const h=crypto.createHash("sha256");const lock=JSON.parse(fs.readFileSync("package-lock.json","utf8"));if(!lock||typeof lock!=="object"||!Number.isInteger(lock.lockfileVersion)||!lock.packages||!lock.packages[""])throw Error("package-lock.json is invalid");delete lock.version;delete lock.packages[""].version;h.update(JSON.stringify(lock));const p=JSON.parse(fs.readFileSync("package.json"));h.update(JSON.stringify([p.dependencies,p.devDependencies,p.optionalDependencies,p.peerDependencies,p.overrides]));h.update([process.version,process.platform,process.arch].join("/"));console.log(h.digest("hex"))')
 installed_fingerprint(){ node -e 'const fs=require("node:fs"),crypto=require("node:crypto");console.log(crypto.createHash("sha256").update(fs.readFileSync("node_modules/.package-lock.json")).digest("hex"))'; }
 if [[ "$MODE" == --local-build && -f "$STAMP" && -f node_modules/.package-lock.json && "$(cat "$STAMP")" == "$FINGERPRINT $(installed_fingerprint)" ]] && npm ls --all --silent >/dev/null 2>&1; then
   printf '[依存] 既存の依存関係を再利用します。\n'

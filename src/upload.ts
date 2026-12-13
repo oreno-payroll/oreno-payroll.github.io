@@ -888,6 +888,7 @@ function refreshEmployerOnReturn():void{
  void refreshEmployerChoices(false,true).then(()=>{if(!employerLoadFailed&&!employerRefreshRequested)employerObservedEpoch=epoch;if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();});
 }
 scope.on(window,'focus',()=>{if(!saving&&!duplicateBaselineCurrent()&&entries.length)render();refreshEmployerOnReturn();refreshDuplicateIfNeeded();});
+scope.on(window,'online',()=>{if(employerLoadFailed&&!saving&&!employerLoading&&!uploadSaveRecoveryChecking)void refreshEmployerChoices(false,true);});
 scope.on(window,'storage',event=>{if(!saving&&(event.key===NAVIGATION_MUTATION_KEY||event.key===null)){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
 scope.on(document,'visibilitychange',()=>{if(!document.hidden&&!saving){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
 reviewForm.addEventListener("input", event => {
@@ -1383,7 +1384,7 @@ scope.on(window,"pagehide",closeDiagnostic);
 // beforeunloadの文言はブラウザ標準（任意の文面は表示されない）。
 // SPA内の移動は共通ガード、ページを閉じる操作はbeforeunloadで保護する。
 scope.on(window,"beforeunload", event => {
-  if ((!saving && entries.length === 0) || leavingAfterSave) return;
+  if ((!saving && !reading && entries.length === 0) || leavingAfterSave) return;
   event.preventDefault();
   event.returnValue = "";
 });

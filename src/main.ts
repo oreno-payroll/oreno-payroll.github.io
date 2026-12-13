@@ -100,7 +100,7 @@ function updateDeletionControls():void{
   button.disabled=deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale;
  });
 }
-scope.on(window,'beforeunload',event=>{if(deletingRecordIds.size){event.preventDefault();event.returnValue='';}});
+scope.on(window,'beforeunload',event=>{if(deletionBusy()){event.preventDefault();event.returnValue='';}});
 async function confirmRecordDeletion(record:SavedPayrollSummary,trigger:HTMLButtonElement):Promise<void>{
  if(deletionBusy()||exportingSideZip||dashboardLoading||dashboardStale)return;
  const targets=[{id:record.id,signature:recordSignature(record)}],authorized=captureOperationAuthorization();
@@ -536,6 +536,13 @@ function renderMonthlyRegistration(year: number, isCalendar: boolean): void {
   registrationPanel.hidden = false;
 }
 
+function restoreReconnectScroll():void{
+ const state=window.history.state;
+ if(!Number.isFinite(state?.payrollReconnectScroll))return;
+ const {payrollReconnectScroll,...rest}=state;
+ window.history.replaceState(rest,'');
+ if(window.scrollY===0)window.scrollTo({top:payrollReconnectScroll,behavior:'instant'});
+}
 function render(): void {
   if(cacheAccess&&!cacheAccess.current()){clearCachedDashboard();return;}
   if(dashboardHasView&&!hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,periodMode==='calendar')){
@@ -583,6 +590,7 @@ function render(): void {
   renderList('main', listRecords.filter(item => item.form.job === 'main'));
   renderList('side', listRecords.filter(item => item.form.job === 'side'));
   updateDeletionControls();
+  restoreReconnectScroll();
 }
 function changeMode(mode: PeriodMode): void {
   if (!dashboardHasView || periodMode === mode) return;
@@ -727,7 +735,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       ...(cached?{background:cached}:{}),
       onLoadedYears:(years:string[])=>{loadedYears=years;},
       onUnconfirmedDisplay:current=>{unconfirmed=current;},
-      ...(!hadView&&!forceFresh&&!selection?{canStartupReconnect:()=>scope.active&&!dashboardHasView}:{}),
+      canStartupReconnect:()=>scope.active&&!deletionBusy()&&!exportingSideZip,
       priorityYears:dashboardReadYears(preferred,nextMode),
       allYears,onRegisteredYears:years=>{nextYears=years;},
       onProgress:message=>{
@@ -808,8 +816,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     else if(completion?.kind==='success')appStatus.show(completion.kind,completion.message,false,{record:false});
   } catch (error) {
     if(!scope.active)return;
-    // With a visible dashboard, token recovery is non-interactive. Only the
-    // existing reconnect button can start a full-page OAuth flow.
+    // The common read path has already attempted safe automatic recovery.
     if(cached){
       if(isCachedDisplayRevoked(error)||!cached.current()){
         if(isCachedDisplayRevoked(error)&&cacheAccess===cached&&selectionAuthEpoch===authEpoch()){cached.revoke();revokeDashboardAccess();}
@@ -857,7 +864,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     if(dashboardHasView&&!dashboardStale&&!repeatSelection)
       sideZipButton.disabled=exportingSideZip||selectedPeriodRecords().every(item=>item.form.job!=='side');
     const retryNetwork=networkRestoredDuringRead;networkRestoredDuringRead=false;
-    if(repeatSelection&&dashboardHasView&&(!cacheAccess||cacheAccess.current())||retryNetwork&&dashboardHasView&&dashboardStale&&!dashboardNeedsReconnect)void refreshDashboard(true);
+    if(repeatSelection&&dashboardHasView&&(!cacheAccess||cacheAccess.current())||retryNetwork&&(!dashboardHasView||dashboardStale)&&!dashboardNeedsReconnect)void refreshDashboard(true);
     }
   }
 }
@@ -867,9 +874,9 @@ function recheckOnReturn(force=false):void{
  if(cacheAccess&&!cacheAccess.current()){clearCachedDashboard();return;}
  const away=dashboardAwayAt;
  if(!force)dashboardAwayAt=0;
- if(!scope.active||!dashboardHasView||dashboardReconnecting||deletionBusy()||exportingSideZip||navigator.onLine===false||dashboardNeedsReconnect)return;
+ if(!scope.active||dashboardReconnecting||deletionBusy()||exportingSideZip||navigator.onLine===false)return;
  if(dashboardLoading){if(force)networkRestoredDuringRead=true;return;}
- if(force&&dashboardStale||lastDashboardAttemptEpoch!==mutationEpoch()||away>0&&Date.now()-away>=300_000)void refreshDashboard(true);
+ if(force&&(!dashboardHasView||dashboardStale)||dashboardHasView&&(lastDashboardAttemptEpoch!==mutationEpoch()||away>0&&Date.now()-away>=300_000))void refreshDashboard(true);
 }
 // Back/forward cache does not imply a changed dataset.
 scope.on(window,'pageshow', event => {

@@ -1,5 +1,6 @@
 /** 必須回帰テストを全件実行し、失敗をまとめて報告する。 */
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -57,10 +58,8 @@ const tests = [
   'scripts/test-year-end-memo-security.mjs',
   'scripts/test-year-end-ui-layout.mjs',
   'scripts/test-year-end-side-upload.mjs',
-  'scripts/test-year-end-unified-workspace.mjs',
   'scripts/test-year-end-ux-correction.mjs',
   'scripts/test-year-end-ui-consistency.mjs',
-  'scripts/test-year-end-edit-first.mjs',
   'scripts/test-year-end-v5-ux.mjs',
   'scripts/test-year-end-bulk-responsiveness.mjs',
   'scripts/test-payroll-yearend-proof-and-zip.mjs',
@@ -135,17 +134,39 @@ if (registered.size !== tests.length) throw new Error('回帰テストの重複�
 for (const name of readdirSync(path.join(root,'scripts'))) {
   if (/^(?:test|verify)-.+\.mjs$/.test(name) && !registered.has(`scripts/${name}`)) failures.push(`scripts/${name}: 実行一覧に未登録です`);
 }
-for (const relative of tests) {
-  const target = path.join(root, relative);
-  console.log(`\n▶ ${relative}`);
-  if (!existsSync(target)) {
-    failures.push(`${relative}: 必須テストがありません`);
-    continue;
+// Each suite has its own Node process and synthetic fixtures. Bound parallelism
+// to two so slow I/O / crypto tests overlap without flooding the machine.
+const workers = Math.min(2, availableParallelism());
+const verbose = process.env.PAYROLL_TEST_VERBOSE === '1';
+console.log(`回帰テスト: ${tests.length}本 / ${workers}並列`);
+let next = 0;
+async function runWorker() {
+  while (next < tests.length) {
+    const relative = tests[next++];
+    const target = path.join(root, relative);
+    if (!existsSync(target)) {
+      failures.push(`${relative}: 必須テストがありません`);
+      continue;
+    }
+    const start = performance.now();
+    const result = await new Promise(resolve => {
+      const child = spawn(process.execPath, ['--experimental-transform-types', target], { cwd: root, stdio: ['ignore','pipe','pipe'] });
+      const output = [];
+      let error;
+      child.stdout.on('data', chunk => output.push(chunk));
+      child.stderr.on('data', chunk => output.push(chunk));
+      child.once('error', cause => { error = cause; });
+      child.once('close', (status, signal) => resolve({status, signal, error, output: Buffer.concat(output).toString('utf8')}));
+    });
+    const elapsed = ((performance.now() - start) / 1000).toFixed(1);
+    const failed = result.error || result.status !== 0;
+    console.log(`${failed ? 'FAIL' : 'PASS'} ${relative} (${elapsed}s)`);
+    if (verbose || failed) process.stdout.write(result.output);
+    if (failed) failures.push(`${relative}: ${result.error?.message??result.signal??result.status}`);
+    else passed++;
   }
-  const result = spawnSync(process.execPath, ['--experimental-transform-types', target], { cwd: root, stdio: 'inherit' });
-  if (result.error || result.status !== 0) failures.push(`${relative}: ${result.error?.message??result.signal??result.status}`);
-  else passed++;
 }
+await Promise.all(Array.from({length: workers}, runWorker));
 console.log(`\n回帰テスト: ${passed}/${tests.length} PASS, ${failures.length} FAIL`);
 if (failures.length) {
   for (const failure of failures) console.error(`[FAIL] ${failure}`);

@@ -106,6 +106,8 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'payroll-audit-test-'));
 try {
  const required=[
   'scripts/audit-publish.mjs','scripts/audit-rules.mjs','scripts/test-audit-fixes.mjs',
+  'scripts/audit-staged.mjs','scripts/audit-private-data.mjs','scripts/audit-git-history-terms.mjs',
+  'scripts/playwright-config.mjs','package.json','.github/workflows/deploy.yml',
   'scripts/audit-ci-workflow.mjs','scripts/audit-pr-target.mjs','scripts/audit-dist.mjs','scripts/audit-private-artifact.py','scripts/install-git-hooks.sh',
   '.githooks/pre-commit','.githooks/pre-push',
   'scripts/msal-entry.mjs','scripts/msal-redirect-bridge.mjs','scripts/audit-msal.mjs',
@@ -119,7 +121,7 @@ try {
   fs.copyFileSync(path.join(root,relative),path.join(temp,relative));
  }
  const git=(...args)=>execFileSync('git',args,{cwd:temp,stdio:'pipe'});
- git('init','-q');git('add','--','scripts','public','src','.githooks');
+ git('init','-q');git('add','--','scripts','public','src','.githooks','.github','package.json');
  const audit=(...args)=>spawnSync(process.execPath,['scripts/audit-publish.mjs',...args],{cwd:temp,encoding:'utf8'});
  assert.equal(audit('--staged').status,0,'all required files must be tracked');
  const icon=path.join(temp,'public/icon-512.png');
@@ -156,5 +158,40 @@ try {
  assert.equal(audit('--staged').status,0,'staged content unaffected by unstaged edits');
  git('add','src/view.ts');
  assert.notEqual(audit('--staged').status,0,'sensitive staged data blocked');
+ // Exercise the actual hook, with only the external Gitleaks executable mocked.
+ fs.copyFileSync(path.join(root,'src/view.ts'),target);git('add','src/view.ts');
+ git('config','user.name','Fixture');git('config','user.email',['123+fixture','users.noreply.github.com'].join(String.fromCharCode(64)));
+ const bin=path.join(temp,'.git','fixture-bin');fs.mkdirSync(bin);
+ fs.writeFileSync(path.join(bin,'gitleaks'),`#!/bin/bash
+case "$1" in
+version) echo fixture-version;;
+dir) find "$2" -type f | wc -l > "$FIXTURE_COUNT"; exit "${'${FIXTURE_SCAN_EXIT:-0}'}";;
+*) exit 1;;
+esac
+`,{mode:0o755});
+ const count=path.join(temp,'.git','fixture-count');
+ const term='synthetic-staged-private-marker';
+ const env={...process.env,PATH:bin+path.delimiter+process.env.PATH,FIXTURE_COUNT:count,PAYROLL_PRIVATE_TERMS_B64:Buffer.from(term).toString('base64')};
+ const hook=(overrides={})=>spawnSync('bash',['.githooks/pre-commit'],{cwd:temp,env:{...env,...overrides},encoding:'utf8'});
+ const commit=()=>git('-c','core.hooksPath=/dev/null','commit','-qm','synthetic fixture');
+ let result=hook();assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/全体/);const fullCount=Number(fs.readFileSync(count,'utf8'));assert.ok(fullCount>5);commit();
+ const extra=path.join(temp,'scripts/ordinary.mjs');fs.writeFileSync(extra,'// ordinary fixture');git('add','scripts/ordinary.mjs');
+ // Unstaged contents must not affect the staged scan.
+ fs.appendFileSync(extra,'\n// '+term);
+ result=hook();assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/変更分/);assert.equal(Number(fs.readFileSync(count,'utf8')),1);commit();
+ // Dictionary change must re-scan unchanged blobs, not only the next diff.
+ fs.appendFileSync(target,'\n// unrelated modification');git('add','src/view.ts');
+ result=hook({PAYROLL_PRIVATE_TERMS_B64:Buffer.from('ordinary fixture').toString('base64')});assert.notEqual(result.status,0);assert.ok(!(result.stdout+result.stderr).includes('ordinary fixture'));
+ fs.copyFileSync(path.join(root,'src/view.ts'),target);git('add','src/view.ts');
+ fs.writeFileSync(extra,'// '+term);git('add','scripts/ordinary.mjs');result=hook();assert.notEqual(result.status,0);assert.ok(!(result.stdout+result.stderr).includes(term));
+ fs.writeFileSync(extra,'// safe fixture');git('add','scripts/ordinary.mjs');
+ assert.notEqual(hook({GIT_COMMITTER_EMAIL:email}).status,0,'private committer rejected');
+ assert.notEqual(hook({FIXTURE_SCAN_EXIT:'42'}).status,0,'Gitleaks detection rejected');
+ assert.notEqual(hook({FIXTURE_SCAN_EXIT:'2'}).status,0,'Gitleaks scanner error rejected');
+ result=hook();assert.equal(result.status,0,result.stdout+result.stderr);commit();
+ fs.appendFileSync(path.join(temp,'scripts/audit-rules.mjs'),'\n// changed rule fixture');git('add','scripts/audit-rules.mjs');
+ result=hook();assert.equal(result.status,0,result.stdout+result.stderr);assert.match(result.stdout,/全体/);assert.ok(Number(fs.readFileSync(count,'utf8'))>=fullCount);
+ console.log(`PASS: actual staged hook, full scan ${fullCount} blobs, ordinary update 1 blob; dictionary/rule changes, author and scanner failures`);
+
 }finally{fs.rmSync(temp,{recursive:true,force:true});}
 console.log('PASS: private-data detector, denylist source guard and staged audit behavior');

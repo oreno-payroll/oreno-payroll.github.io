@@ -22,7 +22,9 @@ const checks=[
   ['deploy without CI dependency','    needs: [security, private_audit]','    needs: arbitrary'],
   ['deploy on PR','&& github.ref == \'refs/heads/main\'','|| github.event_name == \'pull_request\''],
   ['tamper Gitleaks checksum', 'sha256sum --check --status','echo sha256sum --check --status'],
-  ['disable PR by overriding concurrency','  cancel-in-progress: false','  cancel-in-progress: true'],
+  ['cancel active main deployments','  cancel-in-progress: ${{ github.event_name == \'pull_request\' }}','  cancel-in-progress: true'],
+  ['disable PR supersession','  cancel-in-progress: ${{ github.event_name == \'pull_request\' }}','  cancel-in-progress: false'],
+  ['audit before E2E only','      - name: Headless Chromium end-to-end regression tests\n        run: npm run test:e2e\n\n      - name: Final Pages distribution audit before artifact upload\n        run: node scripts/audit-dist.mjs','      - name: Final Pages distribution audit before artifact upload\n        run: node scripts/audit-dist.mjs\n\n      - name: Headless Chromium end-to-end regression tests\n        run: npm run test:e2e'],
 ];
 for(const [name,needle,replacement] of checks){
   assert.ok(original.includes(needle),`mutation fixture is stale: ${name}`);

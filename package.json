@@ -1,6 +1,6 @@
 {
   "name": "payroll",
-  "version": "2.1.7",
+  "version": "2.2.0",
   "description": "",
   "scripts": {
     "check": "tsc -p tsconfig.json --noEmit",
@@ -9,7 +9,7 @@
     "preview": "python3 -m http.server 5173 --directory dist",
     "test": "node scripts/run-tests.mjs",
     "audit:privacy": "node scripts/audit-private-data.mjs",
-    "test:e2e": "playwright test --config scripts/playwright-config.mjs"
+    "test:e2e": "playwright test --config scripts/playwright-config.mjs --workers=1 --retries=0"
   },
   "keywords": [],
   "author": "",

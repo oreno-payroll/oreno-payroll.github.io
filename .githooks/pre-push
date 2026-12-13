@@ -1,27 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-echo '[Payroll] pre-push: source and history privacy gate'
-# Feature-branch deletions send no code. Reject unsafe refs, but permit a safe
-# deletion without pretending the zero commit SHA equals the current HEAD.
+echo '[Payroll] pre-push: committed source and reachable history privacy gate'
+refs=$(cat)
+head=$(git rev-parse HEAD)
 set +e
-bash scripts/verify-push-ref-policy.sh "$(git rev-parse HEAD)"
+printf '%s\n' "$refs" | bash scripts/verify-push-ref-policy.sh "$head"
 policy=$?
 set -e
 if [ "$policy" -eq 10 ]; then
- echo '[Payroll] pre-push: feature-branch deletion only, no code pushed'; exit 0
+ echo '[Payroll] pre-push: no code pushed (up-to-date or safe feature-branch deletion)'; exit 0
 fi
 [ "$policy" -eq 0 ] || exit 1
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo 'NG: push前に未コミットのソース変更があります。' >&2; exit 1
+if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+ echo 'NG: push対象の履歴が不完全です。完全な履歴を取得してから再実行してください。' >&2; exit 1
 fi
-if ! command -v gitleaks >/dev/null 2>&1; then
-  echo 'NG: Gitleaks が必要です。brew install gitleaks' >&2; exit 1
-fi
-node scripts/audit-publish.mjs
-node scripts/audit-private-data.mjs --strict-gitleaks --require-private-terms --skip-current-author
-node scripts/audit-ci-workflow.mjs
-# Only committed source is pushed; dist is excluded by the publish audit.
-# Run local quality checks before committing. PR/main CI independently builds,
-# tests and audits the distribution; the isolated main job checks private terms.
-echo '[Payroll] pre-push: PASS'
+# The ref policy permits only this exact commit. Read its tree into a separate
+# index, leaving unrelated staged, unstaged and untracked changes untouched.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE="$tmp/index"
+git read-tree "$head"
+node scripts/audit-staged.mjs "$head"

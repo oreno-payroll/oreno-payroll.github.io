@@ -31,9 +31,5 @@ const upload=read('src/upload.ts');
 assert.match(upload,/const text=original\?diagnosticRawText:redactCoordinateDiagnostic\(diagnosticRawText\)/);
 assert.match(upload,/diagnostic-mode-original/);
 assert.match(upload,/registerDiagnosticClose\(closeDiagnostic\)/);
-const audit=read('scripts/audit-private-data.mjs');
-assert.match(audit,/git\(\['log','--all'/);
-assert.match(audit,/Gitleaks/);
-assert.match(audit,/private-terms\.txt/);
-assert.match(audit,/isPublicAuthor/);
-console.log('PASS: encrypted year memo, legacy compatibility, no redundant copy buttons, secure diagnostics, Git privacy scanner');
+// Git privacy behavior is exercised by test-ci-security-gates.mjs and test-publish-audit.mjs.
+console.log('PASS: encrypted year memo, legacy compatibility, no redundant copy buttons, secure diagnostics');

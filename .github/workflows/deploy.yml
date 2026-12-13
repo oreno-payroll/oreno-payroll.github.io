@@ -14,7 +14,8 @@ permissions:
 
 concurrency:
   group: payroll-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  # Cancel superseded PR runs, never cancel an active main run via concurrency.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   security:
@@ -83,9 +84,6 @@ jobs:
       - name: Verify generated MSAL bundle and redirect bridge
         run: node scripts/audit-msal.mjs --built
 
-      - name: Audit complete Pages distribution
-        run: node scripts/audit-dist.mjs
-
       - name: Regression tests
         run: npm test
 
@@ -95,7 +93,7 @@ jobs:
       - name: Headless Chromium end-to-end regression tests
         run: npm run test:e2e
 
-      - name: Re-audit Pages distribution immediately before artifact upload
+      - name: Final Pages distribution audit before artifact upload
         run: node scripts/audit-dist.mjs
 
       - name: Seal exact build for isolated main audit (never upload plaintext here)

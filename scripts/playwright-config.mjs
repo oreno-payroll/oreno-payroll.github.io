@@ -24,7 +24,9 @@ export default defineConfig({
   },
   projects: [
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'], browserName: 'chromium', headless: true } },
-    { name: 'mobile-chromium', use: { ...devices['Pixel 7'], browserName: 'chromium', headless: true } },
+    // Only device-independent fixture permutations are desktop-only.
+    // All untagged UI, auth, PDF and PWA tests still run on both devices.
+    { name: 'mobile-chromium', grepInvert: /(?:^|\s)@desktop-logic(?:\s|$)/, use: { ...devices['Pixel 7'], browserName: 'chromium', headless: true } },
   ],
   webServer: {
     // Python's default request logger writes every asset GET to stderr.
@@ -36,7 +38,11 @@ class Handler(SimpleHTTPRequestHandler):
         if str(code).startswith(("4", "5")):
             super().log_request(code, size)
 os.chdir("dist")
-ThreadingHTTPServer(("127.0.0.1", 4177), Handler).serve_forever()'`,
+# Queue concurrent browser asset requests instead of using the Python
+# small default listen backlog during cold starts and shell installation.
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+Server(("127.0.0.1", 4177), Handler).serve_forever()'`,
     url: baseURL + '/index.html',
     cwd: '..',
     reuseExistingServer: false,

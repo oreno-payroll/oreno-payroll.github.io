@@ -1053,7 +1053,8 @@ export class PayrollVault {
   * No background prefetch or remote write. Only verified observations may be persisted. */
  async loadDisplayYears(requested:readonly string[],allYears=false,forceFresh=false,onProgress?:(loaded:number,total:number,year:string)=>void,onReadStart?:()=>void,allowUnconfirmed=false):Promise<{records:CloudRecord[];years:string[];loadedYears:string[];directory:EmployerEntry[];unconfirmed?:()=>boolean}>{
   const key=this.unlocked(),salt=this.salt,epoch=mutationEpoch(),scope=this.snapshotScope,request=++this.displayRequest;
-  const prior=forceFresh?undefined:this.currentDisplayYears();
+  const memory=this.currentDisplayYears();
+  const prior=forceFresh?undefined:memory;
   const assertCurrent=()=>{
    if(request!==this.displayRequest||this.key!==key||this.salt!==salt||this.snapshotScope!==scope||epoch!==mutationEpoch())
     throw new Error('明細の読み込み中に保管庫が変更されました。最新データを確認してください。');
@@ -1069,6 +1070,21 @@ export class PayrollVault {
   if(index.generation!==this.index.generation)throw new RememberedKeyMismatchError('保管庫の保存世代が変更されました。再読み込みしてください。');
   const docs=new Map(prior?.docs),versions=new Map(prior?.versions),cacheDerived=new Set(prior?.cacheDerived);
   const cachedYears=new Map(publish?.previous?.annual.map(item=>[item.year,item]));
+  // An explicit refresh still reads the live root and checks selected annual
+  // versions. Reuse the existing authenticated display only as a candidate;
+  // do not discard it and download unchanged ciphertext again.
+  if(forceFresh&&memory&&memory.index.generation===index.generation){
+   for(const [year,version] of memory.versions){
+    const document=memory.docs.get(year);
+    if(document&&version.id&&version.etag&&Number.isSafeInteger(version.size)&&version.size!>0)
+     cachedYears.set(year,{year,document,version});
+   }
+  }
+  const reuseDisplay=(year:string,cached:{document:AnnualDocument;version:VerifiedFileVersion})=>{
+   docs.set(year,copy(cached.document));versions.set(year,{...cached.version});
+   // Never turn a persisted projection into a verified mutation inventory.
+   if(memory?.docs.get(year)!==cached.document||memory.cacheDerived?.has(year))cacheDerived.add(year);
+  };
   const selected=allYears?index.years:requested.filter(year=>index.years.includes(year));
   const wanted=[...new Set(selected)].filter(year=>!docs.has(year));
   if(wanted.length&&(prior||initial))onReadStart?.();
@@ -1090,14 +1106,14 @@ export class PayrollVault {
       const proof=inventory.get(`${year}.enc`);
       if(!proof)throw new Error(`${year}年の明細ファイルがありません。`);
       if(proof.id===cached.version.id&&proof.etag===cached.version.etag&&proof.size===cached.version.size){
-       docs.set(year,copy(cached.document));versions.set(year,{...cached.version});cacheDerived.add(year);
+       reuseDisplay(year,cached);
        loaded++;if(!failed)onProgress?.(loaded,wanted.length,year);continue;
       }
      }else if(cached&&typeof this.graph.readIfChanged==='function'){
       checked=await this.graph.readIfChanged(this.pathFor(index,'statements'),`${year}.enc`,MAX_YEAR,cached.version,true);
       assertCurrent();
       if(checked===undefined){
-       docs.set(year,copy(cached.document));versions.set(year,{...cached.version});cacheDerived.add(year);
+       reuseDisplay(year,cached);
        loaded++;if(!failed)onProgress?.(loaded,wanted.length,year);continue;
       }
       if(checked===null)throw new Error(`${year}年の明細ファイルがありません。`);
@@ -2251,7 +2267,7 @@ export class PayrollVault {
    throw new Error('勤務先未設定で勤務区分が一致する明細だけを選択してください。');
   const changed=targets.map(r=>({...copy(r),employerId,revision:(r.revision??0)+1}));
   const years=new Set(changed.map(shardYear));
-  let attempted=false;
+  let remainingYears=years.size,attempted=false;
   try{
    for(const year of years){
     const doc=copy(this.shards.get(year)!);
@@ -2263,7 +2279,9 @@ export class PayrollVault {
     await this.commit(year,doc,remote=>{if(!authorized()||snapshot(remote.records)!==before)throw new Error('年度書き込み直前に対象明細が変更されました。');this.assertEmployerAssignmentConsistency(ids,employerId,{year,doc:remote});},checkIndex);
     await this.graph.markUploadCheckpoint();
     baseline=baseline.map(r=>next.find(x=>x.id===r.id)??r);
-    await checkState();
+    // A fresh observation is needed before another annual mutation. The
+    // last annual write is checked by the final authoritative observation.
+    if(--remainingYears>0)await checkState();
    }
    const live=await this.confirmAuthoritativeWrite(records=>checkSnapshot(records,validateEmployerDirectory(this.index.employers??[])));state.payrollSaved=true;return live;
   }catch(error){
@@ -2293,6 +2311,7 @@ export class PayrollVault {
   const grouped=this.planApprovedDeletion(targets);
   const ids=new Set(targets.map(t=>t.id));
   const completedYears=new Set<string>();
+  const singleTarget=deferFinal&&targets.length===1;
   let receiptRoot:IndexObservation|undefined;
   try{
    for(const [year,items] of grouped){
@@ -2319,7 +2338,7 @@ export class PayrollVault {
       const live=remote.records.find(r=>r.id===item.id);
       if(!live||canonicalJson(live)!==canonicalJson(item))throw new Error('削除直前に明細が変更されました。');
      }
-    },undefined,this.shardVersions.has(year)&&this.index.years.includes(year),deferFinal&&completedYears.size===0,deferFinal&&grouped.size===1);
+    },undefined,this.shardVersions.has(year)&&this.index.years.includes(year),singleTarget&&completedYears.size===0,singleTarget&&grouped.size===1);
     completedYears.add(year);
    }
    if(!deferFinal)await this.refresh(options);
@@ -2335,8 +2354,9 @@ export class PayrollVault {
  async removeBatch(targets:readonly ApprovedDeletion[]) {
   const state:PayrollWriteState={attempted:false,uncertain:false,completed:false,lock:'none'};
   const confirmed=await this.graph.withWriteLock(async()=>{
-  const deferFinal=targets.length===1;
-  const {checkSource,receiptRoot}=await this.removeApprovedUnderLock(targets,undefined,undefined,deferFinal);
+  // confirmAuthoritativeWrite already performs the final full live read and
+  // closing root check. Do not repeat that inventory immediately beforehand.
+  const {checkSource,receiptRoot}=await this.removeApprovedUnderLock(targets,undefined,undefined,true);
   const key=this.unlocked(),salt=this.salt,scope=this.snapshotScope;
   let view:{records:CloudRecord[];directory:EmployerEntry[];years:string[];epoch:string;isCurrent:()=>boolean}|undefined;
   await this.confirmAuthoritativeWrite(()=>{checkSource();},receiptRoot,(records,epoch)=>{

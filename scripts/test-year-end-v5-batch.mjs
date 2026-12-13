@@ -177,15 +177,13 @@ assert.equal(originalReads,beforeReceiptReads,'new original with complete receip
 assert.equal(receiptResult.data.documents.find(r=>r.paymentDate==='2026-07-25').incomeTax,-8000);
 assert.equal((await repo.year(id,2026)).documents.find(r=>r.paymentDate==='2026-07-25').incomeTax,-8000);
 console.log('PASS: complete creation receipt skips readback; signed deduction survives annual save and reload');
-const singleFile=makeFile('legacy.pdf','%PDF-1.7 synthetic legacy add');
-let legacyReads=originalReads;
-const single=await repo.addDocument(id,2026,singleFile,draft('salary','2026-04-25',10000),true);
-assert.equal(originalReads,legacyReads,'legacy single creation uses the same complete receipt');
+// Exercise the remaining legacy replacement using a record from the actual
+// workspace save path. Single-file additions already use saveDocumentsBatch.
+const singleFile=makeFile('legacy.pdf','%PDF-1.7 synthetic replacement source');
+const singleResult=await repo.saveDocumentsBatch(id,2026,[],[{file:singleFile,draft:draft('salary','2026-04-25',10000)}]);
+const single=singleResult.data.documents.find(row=>row.kind==='salary'&&row.paymentDate==='2026-04-25');
+assert.ok(single);
 const replacement=makeFile('legacy-replacement.pdf','%PDF-1.7 synthetic legacy replacement');
-legacyReads=originalReads;
+const legacyReads=originalReads;
 await repo.updateDocument(id,2026,single.id,draft('salary','2026-04-25',12000),replacement);
 assert.equal(originalReads,legacyReads,'legacy replacement uses the same complete creation receipt');
-completeReceipt=false;
-legacyReads=originalReads;
-await repo.addDocument(id,2026,makeFile('fallback.pdf','%PDF-1.7 synthetic legacy fallback'),draft('salary','2026-05-25',11000),true);
-assert.equal(originalReads,legacyReads+1,'legacy incomplete receipt still requires original readback');

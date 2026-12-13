@@ -17,8 +17,13 @@ const recovery=src.slice(src.indexOf("uploadRecoveryRecheck.addEventListener('cl
 const code=stripTypeScriptTypes(recovery+src.slice(begin,end),{mode:'transform'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 const tick=()=>new Promise(r=>setTimeout(r,10));
+async function settleRecovery(c){
+ c.uploadRecoveryRecheck.click();
+ for(let i=0;i<200&&c.uploadSaveRecoveryChecking;i++)await tick();
+ assert.equal(c.uploadSaveRecoveryChecking,false);
+}
 function fixture(mode,count=1,mobile=false){
- const events=[],ready=deferred();let calls=0,reads=0,redirects=0,stops=0,syncs=0,reconciles=0;
+ const events=[],ready=deferred(),directoryStarted=deferred();let calls=0,reads=0,redirects=0,stops=0,syncs=0,reconciles=0;
  const node=()=>{const classes=new Set(),attrs=new Map();return {hidden:false,disabled:false,textContent:'',style:{},classList:{add:x=>classes.add(x),remove:x=>classes.delete(x),contains:x=>classes.has(x)},setAttribute:(k,v)=>attrs.set(k,v),removeAttribute:k=>attrs.delete(k),getAttribute:k=>attrs.get(k),addEventListener(_,f){this.click=f;},scrollIntoView(){this.scrolled=true;}};};
  const entries=Array.from({length:count},(_,i)=>({id:String(i),file:new Blob(['%PDF-1.7 synthetic']),hash:'a'.repeat(64),status:'ready',employerId:'fixture',form:{job:'fixture',kind:'salary',paymentDate:'2026-11-25',workDays:1},pages:1}));
  const forms=entries.map(e=>e.form);
@@ -26,22 +31,22 @@ function fixture(mode,count=1,mobile=false){
   saveButton:node(),zeroCheckbox:node(),zeroConsentFingerprint:'fingerprint',saveStatus:node(),saveFeedback:node(),saveStage:node(),saveProgress:node(),saveProgressFill:node(),saveGuidance:node(),saveButtonLabel:node(),uploadRecovery:node(),uploadRecoveryStatus:node(),uploadRecoveryRecheck:node(),saveDuplicates:node(),
   candidates:()=>entries,duplicateBaselineCurrent:()=>true,duplicateReasons:()=>new Map(),recoveryUpload:()=>ctx.recoverAcrossMonths||Boolean(ctx.uploadLockState),refreshDuplicateIfNeeded:()=>{},zeroCandidatesFingerprint:()=> 'fingerprint',captureOperationAuthorization:()=>()=>true,authEpoch:()=>1,
   clearInlineError,showInlineError,beginSaveFeedback:()=>events.push('feedback'),updateSaveState:()=>{ctx.saveButton.disabled=ctx.saving||ctx.uploadSaveRecoveryRequired;},showSaveProgress:s=>events.push(s),
-  refreshEmployerChoices:async()=>{reads++;events.push('directory');await ready.promise;return true;},
+  refreshEmployerChoices:async()=>{reads++;events.push('directory');directoryStarted.resolve();await ready.promise;return true;},
   cloudVault:async()=>({reconcileUploadLock:async()=>{reconciles++;events.push('reconcile');if(mode==='finance-unknown')throw Error('unsettled write');}}),uploadRecoveryAttempt:e=>e,recordSignature:()=>'',inspectUploadRecovery:async()=>({saved:1,attempted:1,detached:mode==='finance-detached'?1:0}),requireSafeUploadRecovery:()=>{},uploadRecoveryMessage:()=> 'confirmed',notice:()=>{},
   formError:()=>false,validEmployerId:()=>true,hasReviewIssue:()=>false,isReviewed:()=>true,verifyPdfBytes:()=>{},zeroIntroducedWarnings:()=>[],ceilWorkDays:v=>v,prepareOptionalZeros:form=>({form}),storedPdfName:()=> 'synthetic.pdf',createPayrollSemantics:()=>({}),
   saveRecordsSkippingDuplicates:async(records,progress,state,_authorized,recover)=>{assert.equal(recover,ctx.recoverAcrossMonths);calls++;assert.equal(records.length,count);if(mode==='prewrite')throw Error('preflight failure');if(mode==='partial'||mode==='uncertain'||mode==='completed'||mode==='finance'||mode==='finance-unknown'||mode==='finance-detached'){state.attempted=true;state.uncertain=mode==='uncertain'||mode==='finance-unknown';state.completed=mode==='completed';state.payrollSaved=mode==='finance'||mode==='finance-unknown'||mode==='finance-detached';state.lock='held';throw Error('save failure');}return {saved:count,skipped:[]};},duplicated:()=>new Map(),describeUploadDuplicates:()=>[],updateSaveClock:()=>{},stopSaveClock:()=>{stops++;},appStatus:{clear(){}},recordNotification:()=>{},rememberNavigationNotice:()=>{},navigatePage:()=>{redirects++;},window:{matchMedia:()=>({matches:mobile}),location:{assign:()=>{redirects++;},reload:()=>{throw Error('reload forbidden');}}}};
  runInNewContext(code,ctx);
- return {ctx,events,ready,forms,stats:()=>({calls,reads,redirects,stops,syncs,reconciles})};
+ return {ctx,events,ready,directoryStarted,forms,stats:()=>({calls,reads,redirects,stops,syncs,reconciles})};
 }
 for(const mode of ['prewrite','partial','uncertain','completed','success'])for(const count of mode==='success'?[1,3]:[1]){
  const f=fixture(mode,count),c=f.ctx;
  const pending=c.saveButton.click();assert.equal(c.saving,true);assert.equal(c.saveButton.disabled,true);assert.deepEqual(f.events,['feedback']);assert.equal(f.stats().reads,0);
- await c.saveButton.click();await tick();assert.equal(f.stats().reads,1);assert.ok(f.events.indexOf('paint')<f.events.indexOf('directory'));
+ await c.saveButton.click();await Promise.race([f.directoryStarted.promise,pending]);assert.equal(f.stats().reads,1);assert.ok(f.events.indexOf('paint')<f.events.indexOf('directory'));
  f.ready.resolve();await pending;assert.equal(f.stats().calls,1);assert.equal(f.stats().stops,1);
  if(mode==='success'){assert.equal(f.stats().redirects,1);continue;}
  assert.equal(c.saving,false);assert.equal(c.entries.length,count);assert.equal(c.entries[0].form,f.forms[0]);
  if(mode==='prewrite'){assert.equal(c.saveButton.disabled,false);assert.equal(c.uploadSaveRecoveryRequired,false);assert.match(c.saveStatus.textContent,/再試行/);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.uploadRecovery.hidden,true);}
- else{assert.equal(c.saveButton.disabled,true);assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.match(c.uploadRecoveryStatus.textContent,mode==='partial'?/書き込み開始後/:mode==='uncertain'?/結果が不明/:/保存・照合は完了/);c.uploadRecoveryRecheck.click();await tick();assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.saveButton.disabled,false);assert.equal(c.recoverAcrossMonths,true);assert.equal(c.entries[0].form,f.forms[0]);}
+ else{assert.equal(c.saveButton.disabled,true);assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.saveFeedback.hidden,true);assert.equal(c.saveStatus.hidden,true);assert.equal(c.uploadRecoveryStatus.getAttribute('role'),'alert');assert.match(c.uploadRecoveryStatus.textContent,mode==='partial'?/書き込み開始後/:mode==='uncertain'?/結果が不明/:/保存・照合は完了/);await settleRecovery(c);assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.saveButton.disabled,false);assert.equal(c.recoverAcrossMonths,true);assert.equal(c.entries[0].form,f.forms[0]);}
 }
 // Run the actual save completion handler with pre-excluded entries and a
 // storage result that may discover additional duplicates. Known duplicates
@@ -66,14 +71,14 @@ console.log('PASS: known duplicates do not block navigation; only new storage sk
 for(const mode of ['finance','finance-detached']){
  const f=fixture(mode),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
  assert.match(c.saveRecoveryStatus?.textContent??c.uploadRecoveryStatus.textContent,/給与明細は保存済み/);
- c.uploadRecoveryRecheck.click();await tick();
+ await settleRecovery(c);
  assert.equal(f.stats().calls,1,'no second payroll save');assert.equal(f.stats().syncs,0);assert.equal(f.stats().reconciles,1);
  assert.ok(f.events.includes('reconcile'));
  assert.equal(c.uploadSaveRecoveryRequired,false);assert.equal(c.entries[0].form,f.forms[0]);
 }
 {
  const f=fixture('finance-unknown'),c=f.ctx;const pending=c.saveButton.click();f.ready.resolve();await pending;
- c.uploadRecoveryRecheck.click();await tick();assert.equal(f.stats().syncs,0);assert.equal(f.stats().calls,1);
+ await settleRecovery(c);assert.equal(f.stats().syncs,0);assert.equal(f.stats().calls,1);
  assert.equal(c.uploadSaveRecoveryRequired,true);assert.equal(c.recoverAcrossMonths,false);assert.equal(c.entries[0].form,f.forms[0]);
 }
 // Warm single upload skips only the UI directory read; all uncertain/explicit paths above retain it.
@@ -83,7 +88,7 @@ for(const mode of ['finance','finance-detached']){
 }
 {
  const f=fixture('success'),c=f.ctx;c.employerDirectory=[];c.employerObservedEpoch='old';
- const pending=c.saveButton.click();await tick();assert.equal(f.stats().reads,1);f.ready.resolve();await pending;
+ const pending=c.saveButton.click();await Promise.race([f.directoryStarted.promise,pending]);assert.equal(f.stats().reads,1);f.ready.resolve();await pending;
  assert.equal(f.stats().calls,1);
 }
 // Warm batches reuse only settled choices; stale defaults/roles, local
@@ -97,7 +102,8 @@ for(const mode of ['warm','epoch','role','default','recovery','explicit-refresh'
  if(mode==='default')c.entries[1].employerId=undefined;
  if(mode==='recovery')c.recoverAcrossMonths=true;
  if(mode==='explicit-refresh')c.employerRefreshRequested=true;
- const pending=c.saveButton.click();await tick();
+ const pending=c.saveButton.click();
+ if(mode==='warm')await pending;else await Promise.race([f.directoryStarted.promise,pending]);
  assert.equal(f.stats().reads,mode==='warm'?0:1,mode);
  f.ready.resolve();await pending;assert.equal(f.stats().calls,1,mode);
 }

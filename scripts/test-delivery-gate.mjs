@@ -42,12 +42,12 @@ try{
   assert.equal(readFileSync(path.join(root,'sample.txt'),'utf8'),'after\n');
   assert.equal(git('worktree','list','--porcelain').split('\n').filter(x=>x.startsWith('worktree ')).length,1);
  };
- const failure=run('bash',['scripts/create-patch.sh',out],root,{FIXTURE_FAIL:'full'});
+ const failure=run('bash',['scripts/create-patch.sh',out],root,{FIXTURE_FAIL:'--full'});
  assert.notEqual(failure.status,0,'full verification must fail');assert.match(failure.stderr,/\[停止\]/);
  assert.equal(existsSync(out),false,'no final ZIP after verification failure');sameSource();
- assert.deepEqual(modes(),['full']);
+ assert.deepEqual(modes(),['--full']);
  ok('bash',['scripts/create-patch.sh',out]);assert.equal(existsSync(out),true);sameSource();
- assert.deepEqual(modes(),['full','full'],'one full verification per creation attempt');
+ assert.deepEqual(modes(),['--full','--full'],'one full verification per creation attempt');
  const original=readFileSync(out);
  assert.notEqual(run('bash',['scripts/create-patch.sh',out]).status,0);
  assert.deepEqual(readFileSync(out),original,'existing archive must not be overwritten');
@@ -58,16 +58,45 @@ try{
  ok('git',['restore','sample.txt'],receiver);
  assert.notEqual(apply('--local-build', '0'.repeat(40)).status,0,'wrong verified tree is rejected');
  assert.equal(ok('git',['write-tree'],receiver),ok('git',['rev-parse','HEAD^{tree}'],receiver));
+ writeFileSync(path.join(receiver,'new.txt'),'private fixture collision\n');
+ assert.notEqual(apply().status,0,'untracked patch target is not overwritten');
+ assert.equal(readFileSync(path.join(receiver,'new.txt'),'utf8'),'private fixture collision\n');
+ rmSync(path.join(receiver,'new.txt'));
+ writeFileSync(path.join(receiver,'unrelated.txt'),'untracked fixture outside build inputs\n');
  for(let i=0;i<2;i++){
-  const result=apply('--local-build',tree);assert.equal(result.status,0,result.stdout+'\n'+result.stderr);
+  const result=apply();assert.equal(result.status,0,result.stdout+'\n'+result.stderr);
   assert.equal(ok('git',['write-tree'],receiver),tree);
   assert.equal(readFileSync(path.join(receiver,'new.txt'),'utf8'),'new\n');
  }
- assert.deepEqual(modes(),['full','full','--local-build','--local-build']);
+ assert.equal(readFileSync(path.join(receiver,'unrelated.txt'),'utf8'),'untracked fixture outside build inputs\n');
+ rmSync(path.join(receiver,'unrelated.txt'));
+ assert.deepEqual(modes(),['--full','--full','--local-build','--local-build']);
  const localFailure=run('bash',['-c','set -euo pipefail; unzip -p "$1" apply-payroll-patch.sh | bash -s -- "$@"','bash',out,receiver,'--local-build',tree],root,{FIXTURE_FAIL:'--local-build'});
  assert.notEqual(localFailure.status,0);assert.equal(ok('git',['write-tree'],receiver),tree);
- assert.equal(apply().status,0,'standalone application defaults to full gate');
- assert.deepEqual(modes(),['full','full','--local-build','--local-build','--local-build','full']);
+ assert.match(localFailure.stderr,/bash scripts\/verify-delivery\.sh --local-build/);
+ // Resume directly without extracting or applying the ZIP again.
+ ok('bash',['scripts/verify-delivery.sh','--local-build'],receiver);
+ assert.equal(ok('git',['write-tree'],receiver),tree);
+ assert.equal(apply().status,0,'standalone application defaults to local build');
+ assert.deepEqual(modes(),['--full','--full','--local-build','--local-build','--local-build','--local-build','--local-build']);
+ assert.equal(apply('--full').status,0,'explicit full mode remains available');
+ assert.deepEqual(modes(),['--full','--full','--local-build','--local-build','--local-build','--local-build','--local-build','--full']);
  git('worktree','remove','--force',receiver);sameSource();
+ // Exercise the actual local verifier with an offline npm fixture, no Gitleaks,
+ // browser installation or full test commands. Real Payroll builds are separate.
+ const local=path.join(tmp,'local-verifier');mkdirSync(local);mkdirSync(path.join(local,'scripts'));mkdirSync(path.join(local,'dep'));
+ writeFileSync(path.join(local,'dep/package.json'),JSON.stringify({name:'fixture-dep',version:'1.0.0'}));
+ writeFileSync(path.join(local,'package.json'),JSON.stringify({name:'fixture-local',version:'1.0.0',private:true,scripts:{build:'node -e "console.log(123)"'},dependencies:{'fixture-dep':'file:dep'}}));
+ writeFileSync(path.join(local,'.gitignore'),'/node_modules/\n');
+ copyFileSync(new URL('verify-delivery.sh',import.meta.url),path.join(local,'scripts/verify-delivery.sh'));
+ for(const name of ['audit-msal.mjs','audit-dist.mjs'])writeFileSync(path.join(local,'scripts',name),'// synthetic verifier only\n');
+ ok('npm',['install','--package-lock-only','--ignore-scripts','--offline','--no-audit'],local);
+ ok('git',['init','-q','--template='],local);ok('git',['add','.'],local);
+ const verifyLocal=()=>ok('bash',['scripts/verify-delivery.sh','--local-build'],local,{npm_config_offline:'true'});
+ const first=verifyLocal();assert.match(first,/依存関係の準備/);
+ const second=verifyLocal();assert.match(second,/既存の依存関係を再利用/);assert.doesNotMatch(second,/依存関係の準備/);
+ rmSync(path.join(local,'node_modules/fixture-dep'),{force:true});
+ assert.match(verifyLocal(),/依存関係の準備/,'missing installed package triggers reinstall');
+
  console.log('PASS: synthetic delivery gate stops on full verification failure, publishes after one full gate, protects the original source and existing ZIP, rejects unrelated edits, and rehearses exact ZIP reapplication');
 }finally{rmSync(tmp,{recursive:true,force:true});}

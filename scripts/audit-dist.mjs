@@ -40,7 +40,7 @@ function terms(){
   }
   return content.split(/\r?\n/).map(x=>x.trim()).filter(x=>x.length>=3&&!x.startsWith('#'));
 }
-export async function auditDist({root=project,requirePrivateTerms=false,verifyBundles=true}={}){
+export async function auditDist({root=project,requirePrivateTerms=false,verifyBundles=true,localBuild=false}={}){
   const publicDir=path.join(root,'public');
   const dist=path.join(root,'dist');
   const npmPdf=path.join(root,'node_modules/pdfjs-dist');
@@ -48,7 +48,7 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
   const requiredPublic=walk(publicDir);
   // A hidden/untracked PDF inside public/ must NEVER become trusted merely
   // because build.mjs copied it into dist/. Only reviewed, Git-tracked assets.
-  const tracked=verifyBundles?new Set(execFileSync('git',['ls-files','-z','--','public'],{cwd:root})
+  const tracked=(verifyBundles||localBuild)?new Set(execFileSync('git',['ls-files','-z','--','public'],{cwd:root})
     .toString('utf8').split('\0').filter(Boolean)):new Set(requiredPublic.map(rel=>'public/'+rel));
   const approvedPublic=rel=>/^(?:[^/]+\/)*[^/]+\.(?:html|css)$/.test(rel)||
     ['release-notes.json','favicon.ico','favicon.svg','apple-touch-icon.png','icon-192.png','icon-512.png','manifest.webmanifest','view/pdf-sw.js','payroll-cloud-session.js','frame-guard.js'].includes(rel);
@@ -91,6 +91,10 @@ export async function auditDist({root=project,requirePrivateTerms=false,verifyBu
     }
   }
   const actual=walk(dist);
+  if(localBuild&&!verifyBundles){
+    // Local builds check names/copies/CSP and the generated shell, not a second compilation.
+    for(const rel of actual)if(/^payroll-shared-[A-Z0-9]+\.js$/.test(rel))expected.set(rel,{kind:'generated'});
+  }
   const observed=new Set(actual);
   const problems=[];
   for(const rel of actual)if(!expected.has(rel))problems.push(`未知の配信ファイル: ${rel}`);
@@ -209,9 +213,12 @@ function auditDistGitleaks(root){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{
-    const result=await auditDist({requirePrivateTerms:process.argv.includes('--require-private-terms')});
+    const localBuild=process.argv.includes('--local-build');
+    if(localBuild&&process.argv.includes('--require-private-terms'))throw Error('軽量確認と公開用辞書監査は併用できません');
+    const result=await auditDist({requirePrivateTerms:process.argv.includes('--require-private-terms'),verifyBundles:!localBuild,localBuild});
     for(const p of result.problems)console.error('NG: '+p);
     if(result.problems.length)process.exitCode=1;
+    else if(localBuild)console.log(`[dist基本確認] PASS: ${result.count}ファイル（再ビルド照合・Gitleaksは未実施）`);
     else {
       const scan=auditDistGitleaks(project);
       if(scan==='fail'){

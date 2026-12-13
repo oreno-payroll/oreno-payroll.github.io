@@ -215,13 +215,18 @@ yfiles.set(foreignPath,savedForeign);
 console.log('PASS 4: missing foreign-year file stops the replacement before any write');
 console.log('PASS: Payroll second-round four-target synthetic audit completed');
 
-// Single-year deletion reuses its locked snapshot and checks the final source.
-{
- put('payroll/index.enc',index);put('payroll/statements/2026.enc',annual([baseRecord(2026,'2026')]));
+// Approved deletion reuses the locked baseline and checks the final source
+// exactly once; a second annual write retains an intervening fresh inventory.
+for(const ids of [[2026],[2026,42],[2026,2025]]){
+ put('payroll/index.enc',index);
+ for(const year of years)put(`payroll/statements/${year}.enc`,annual([baseRecord(Number(year),year)]));
+ if(ids.includes(42))put('payroll/statements/2026.enc',annual([baseRecord(2026,'2026'),{...baseRecord(42,'2026'),form:{...baseRecord(42,'2026').form,targetMonth:'2026-06',paymentDate:'2026-07-01'}}]));
  const v=new PayrollVault(graph);v.key=key;v.salt=salt;v.index=index;await v.refresh({forceFresh:true});
- v.commit=async(year,doc,checkRemote,_checkIndex,known,reuse)=>{assert.equal(known,true);assert.equal(reuse,true);checkRemote(JSON.parse(files.get(`payroll/statements/${year}.enc`).text));const file=put(`payroll/statements/${year}.enc`,doc);v.shards.set(year,structuredClone(doc));v.shardVersions.set(year,file);};
- graph.markUploadCheckpoint=async()=>{};reset();await v.removeBatch([{id:2026,matches:row=>row.revision===1}]);
- assert.equal(calls.list.length,2);assert.equal(v.records().some(row=>row.id===2026),false);
+ v.commit=async(year,doc,checkRemote,_checkIndex,known,reuse)=>{assert.equal(known,true);assert.equal(reuse,ids.length===1);checkRemote(JSON.parse(files.get(`payroll/statements/${year}.enc`).text));const file=put(`payroll/statements/${year}.enc`,doc);v.shards.set(year,structuredClone(doc));v.shardVersions.set(year,file);};
+ graph.markUploadCheckpoint=async()=>{};reset();await v.removeBatch(ids.map(id=>({id,matches:row=>row.revision===1})));
+ console.log('DELETE COUNTS '+JSON.stringify({targets:ids.length,annualWrites:ids.includes(2025)?2:1,bodyReads:calls.read.filter(p=>p.includes('statements')).length,rootReads:calls.read.filter(p=>p.endsWith('index.enc')).length,lists:calls.list.length,metadata:calls.meta.length}));
+ assert.equal(calls.list.length,ids.includes(2025)?3:2);
+ assert.ok(v.records().every(row=>!ids.includes(row.id)));
  console.log('PASS: deletion reuses initial locked inventory and validates final source');
 }
 // Actual approval planning, using an in-memory source. An intervening change
@@ -243,8 +248,8 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
  authorized=false;await assert.rejects(api.assignEmployers(targets,entry.id,signature,plan.signature,guard),/認証状態/);assert.equal(writes,1);
  console.log('PASS: one preview refresh, fresh post-consent check, changed revision and authorization refusal');
 }
-// Full real assignment and Finance sync (mock Graph only). Keep the final
-// observation after the Finance identity sweep, but skip intermediate snapshots.
+// Real assignment path (mock Graph only): the last annual mutation is
+// checked by one final authoritative observation, not two.
 {
  const entry={id:'emp_'+'b'.repeat(32),name:'Synthetic employer',role:'main',current:true};
  const directory=[entry],assignmentIndex={...index,employers:directory};
@@ -262,7 +267,8 @@ console.log('PASS: Payroll second-round four-target synthetic audit completed');
  try{
   const result=await assignmentVault.assignEmployerBatch(initial,[2026],entry.id,employerDirectorySignature(directory),()=>true);
   assert.equal(result.find(r=>r.id===2026).employerId,entry.id);assert.equal(result.find(r=>r.id===2026).revision,2);
-  assert.equal(observations.length,3,'locked baseline, post-commit, final observation');
+  console.log('ASSIGN COUNTS '+JSON.stringify({refreshes:observations.length}));
+  assert.equal(observations.length,2,'locked baseline and final observation');
   assert.ok(observations.every(o=>o.rememberNavigation===false));
   assert.equal(JSON.parse(files.get('payroll/statements/2026.enc').text).records[0].employerId,entry.id);
  }finally{graph.write=originalWrite;}

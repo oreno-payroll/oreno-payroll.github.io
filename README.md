@@ -50,9 +50,16 @@ python3 -m http.server 5000 --directory dist
 
 ブラウザで [http://localhost:5000/](http://localhost:5000/) を開きます。ローカルで認証する場合は `http://localhost:5000/auth/redirect.html` もSPAに登録します。更新履歴は [CHANGELOG](CHANGELOG.md) を参照してください。
 
-開発時の指針は [AGENTS.md](AGENTS.md) を参照してください。
+開発時の指針は [AGENTS.md](AGENTS.md) を参照してください。通常のZIP適用はビルドと基本生成物確認のみです。正式納品検証は隔離環境で `--full` を指定して一度実行し、公開時は独立したCIで確認します。依存関係は初回・変更・不足時に再導入します。 `npm run test:e2e` はPCで全シナリオ、スマホで画面・認証・PDF・オフライン等と合成暗号処理の代表ケースを実行します。端末非依存の組合せはPCに集約し、1ワーカー・再試行なしを維持します。
 
 従来の詳細な技術仕様・開発記録は [整理前のREADME](https://github.com/oreno-payroll/oreno-payroll.github.io/blob/98272829ccf38ca7aa040b79d7ce80c44aa61572/README.md) を参照できます。
+
+開発時のpre-commitはステージ済みblobを一括抽出して公開・個人情報・Gitleaks監査を共有します。初回や検査条件変更時は全件、通常は変更済みファイルの全文が対象です。作者/committer設定も確認します。CIの完全監査は維持します。
+pre-pushは送信するコミットの別インデックスと到達履歴を検査します。未コミット編集や送信しない別ブランチは対象外です。履歴の内容確認は維持し、Gitオブジェクトの取得を一括化しています。
+
+PRとmainのCIは独立した回帰・E2Eを維持し、古いPR実行のみキャンセルします。完全配信成果物監査はE2E後の1回に集約し、main専用の隔離個人情報監査と監査済み成果物の公開は維持します。
+
+ZIP適用後にビルドが失敗した場合は、原因を修正してリポジトリ内で `bash scripts/verify-delivery.sh --local-build` を実行してください。適用済み差分を消去したり、ZIPを当て直したりする必要はありません。全検証の再開は `--full` を指定します。変更のないpushと安全な作業ブランチ削除ではソース監査を実行しません。
 
 ---
 

@@ -8,6 +8,12 @@ import {scanGitHistoryTerms} from './audit-git-history-terms.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const flags=new Set(process.argv.slice(2));
 const staged=flags.has('--staged'),working=flags.has('--working');
+const snapshot=[...flags].find(a=>a.startsWith('--staged-snapshot='))?.slice('--staged-snapshot='.length);
+const changesOnly=flags.has('--staged-changes');
+const historyRef=[...flags].find(a=>a.startsWith('--history-ref='))?.slice('--history-ref='.length);
+if(historyRef&&!/^[a-f0-9]{40}$/.test(historyRef))throw Error('invalid history ref');
+const historyRefs=historyRef?[historyRef]:['--all'];
+if((snapshot||changesOnly)&&!staged)throw Error('staged mode required');
 if(staged&&working)throw new Error('ステージ済みと作業ファイルは同時指定できません。');
 const git=a=>execFileSync('git',a,{cwd:root,encoding:'utf8',maxBuffer:20*1024*1024});
 const splitZ=s=>s.split('\0').filter(Boolean);
@@ -35,13 +41,13 @@ const patterns=[
  ['従業員番号らしい記載',/(?:社員番号|従業員番号|employee\s*id)\s*[：:=]\s*["']?\s*[A-Z0-9-]{5,}/iu],
  ['金融機関番号らしい記載',/(?:銀行コード|支店コード|金融機関コード)\s*[：:=]\s*["']?\s*\d{3,4}/u],
 ];
-let files=staged?splitZ(git(['diff','--cached','--name-only','--diff-filter=ACMR','-z'])):working?[...new Set([...splitZ(git(['diff','--name-only','--diff-filter=ACMR','-z'])),...splitZ(git(['ls-files','--others','--exclude-standard','-z']))])]:splitZ(git(['ls-files','-z']));
+let files=staged?(snapshot&&!changesOnly?splitZ(git(['ls-files','-z'])):splitZ(git(['diff','--cached','--name-only','--no-renames','--diff-filter=ACMT','-z']))):working?[...new Set([...splitZ(git(['diff','--name-only','--diff-filter=ACMR','-z'])),...splitZ(git(['ls-files','--others','--exclude-standard','-z']))])]:splitZ(git(['ls-files','-z']));
 let scanned=0;
 for(const f of files){
  const privatePath=privateTerms.some(term=>f.toLocaleLowerCase('ja').includes(term.toLocaleLowerCase('ja')));
  if(privatePath)problems.push('公開予定パスに個別禁止語句が存在（値・パス非表示）');
  if((!/\.(?:ts|tsx|mjs|cjs|js|json|webmanifest|md|html|css|yml|yaml|xml|txt|sh|py)$/i.test(f)&&!['.gitignore','.gitleaksignore','.githooks/pre-commit','.githooks/pre-push'].includes(f))||f.startsWith('public/vendor/'))continue;
- let body;try{body=staged?git(['show',`:${f}`]):readFileSync(path.join(root,f),'utf8');}catch{problems.push('ファイルの取得不可（パス非表示）');continue;}
+ let body;try{body=staged?(snapshot?readFileSync(path.join(snapshot,f),'utf8'):git(['show',`:${f}`])):readFileSync(path.join(root,f),'utf8');}catch{problems.push('ファイルの取得不可（パス非表示）');continue;}
  scanned++;
  for(const [label,re] of patterns)if(re.test(body))problems.push(`${label}（値・パス非表示）`);
  if(privateTerms.some(term=>body.toLocaleLowerCase('ja').includes(term.toLocaleLowerCase('ja'))))problems.push('個別登録した非公開語句に一致（値・パス非表示）');
@@ -58,9 +64,9 @@ if(!flags.has('--no-history')){
  // This exact root commit alone is grandfathered for author/committer *metadata*;
  // its historical file blobs are still scanned with the private dictionary.
  const reviewedRoot='14a8305d7982aea36b4f89215a0db95ebcb62adf';
- const rootCommits=new Set(git(['rev-list','--max-parents=0','--all']).trim().split('\n'));
+ const rootCommits=new Set(git(['rev-list','--max-parents=0',...historyRefs]).trim().split('\n'));
  const flagged=new Set();
- for(const row of git(['log','--all','--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00']).split('\n')){
+ for(const row of git(['log',...historyRefs,'--format=%H%x00%an%x00%ae%x00%cn%x00%ce%x00']).split('\n')){
   const [hash,an,ae,cn,ce]=row.split('\0');if(!/^[a-f0-9]{40}$/.test(hash??''))continue;
   if((!isPublicAuthor(an,ae)||!isPublicAuthor(cn,ce)) && !(hash===reviewedRoot&&rootCommits.has(hash)))flagged.add(hash.slice(0,12));
  }
@@ -69,16 +75,18 @@ if(!flags.has('--no-history')){
  // No blanket exception is made for the known root commit's file contents.
  {
   try{
-    const result=scanGitHistoryTerms(root,privateTerms);
+    const result=scanGitHistoryTerms(root,privateTerms,historyRef?[historyRef]:undefined);
     console.log(`[Git履歴の禁止語句監査] テキストblob ${result.scanned}件、パス ${result.paths}件、コミット ${result.commits}件を検査しました。`);
     problems.push(...result.findings);
   }catch(error){
     problems.push('Git履歴の過去ファイルを検査できませんでした（fail closed）。');
   }
  }
- if(!flags.has('--skip-current-author')){
-  const match=/^(.*?) <(.*?)> \d+ [+-]\d{4}$/.exec(git(['var','GIT_AUTHOR_IDENT']).trim());
-  if(match&&!isPublicAuthor(match[1],match[2]))problems.push('次回コミットの作者情報が公開用ハンドル名＋GitHub noreply形式ではありません（値は非表示）');
+}
+if(!flags.has('--skip-current-author')&&(!flags.has('--no-history')||flags.has('--check-current-author'))){
+ for(const key of ['GIT_AUTHOR_IDENT','GIT_COMMITTER_IDENT']){
+  const match=/^(.*?) <(.*?)> \d+ [+-]\d{4}$/.exec(git(['var',key]).trim());
+  if(!match||!isPublicAuthor(match[1],match[2]))problems.push('次回コミットの作者・committer情報が公開用ハンドル名＋GitHub noreply形式ではありません（値は非表示）');
  }
 }
 if(!flags.has('--no-gitleaks')){
@@ -89,8 +97,9 @@ if(!flags.has('--no-gitleaks')){
  }else if(probe.status!==0)problems.push('Gitleaksの起動に失敗しました。');
  else{
   const temp=mkdtempSync(path.join(os.tmpdir(),'payroll-audit-'));
-  try{const r=spawnSync('gitleaks',['git',root,'--log-opts=--all','--redact','--no-banner','--report-format','json','--report-path',path.join(temp,'report.json')],{cwd:root,stdio:'ignore'});
-   if(r.status!==0)problems.push('Gitleaksで検出またはスキャンエラー。検出値は非表示です。');
+  try{const r=spawnSync('gitleaks',['git',root,`--log-opts=${historyRef||'--all'}`,'--redact','--no-banner','--exit-code','42','--report-format','json','--report-path',path.join(temp,'report.json')],{cwd:root,stdio:'ignore'});
+   if(r.status===42)problems.push('Gitleaksで秘密情報を検出しました（値非表示）。');
+   else if(r.status!==0)problems.push('Gitleaksの検査処理が失敗しました（検出とは別）。');
   }finally{rmSync(temp,{recursive:true,force:true});}
  }
 }

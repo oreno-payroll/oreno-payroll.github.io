@@ -199,18 +199,28 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
  assert.ok(combined>0,'existing display cache uses combined version check');
  reset();const renamed=await freshRepo.renamePerson(id,'合成名称更新','','合成人物');
  assert.equal(renamed.displayName,'合成名称更新');
- assert.equal(count(calls.body,'/index.enc'),3,'rename reads live active index, updates the display label and verifies its write');
+ assert.equal(count(calls.body,'/index.enc'),2,'rename reuses the freshly verified index and verifies the label write');
  assert.equal(count(calls.meta,'/index.enc'),1);
  assert.equal(calls.access,4,'root generation still checked before lock, after lock and before both writes');
  assert.equal(count(calls.writes,'/profile.enc'),1);assert.equal(count(calls.writes,'/index.enc'),1);
  assert.equal(JSON.parse(store.get(join(parent,'index.enc')).text).persons[0].label.displayName,'合成名称更新');
+ reset();await freshRepo.renamePerson(id,'合成名称更新','','合成名称更新');
+ assert.equal(count(calls.body,'/index.enc'),1,'unchanged name and label need only the initial body and fresh version check');
+ assert.equal(count(calls.meta,'/index.enc'),1);assert.equal(calls.writes.length,0);
+ // The fresh index returned by the probe must also retain unrelated changes.
+ hookMetadata=async key=>{if(key===join(parent,'index.enc')){const changed=JSON.parse(store.get(key).text);changed.persons[1].updatedAt='2026-12-01T00:00:00Z';put(parent,'index.enc',changed);hookMetadata=null;}};
+ reset();await freshRepo.renamePerson(id,'合成再更新','','合成名称更新');
+ assert.equal(count(calls.body,'/index.enc'),4,'initial and changed index plus two conditional-write readbacks');
+ assert.equal(calls.writes.length,3);
+ assert.equal(JSON.parse(store.get(join(parent,'index.enc')).text).persons[1].updatedAt,'2026-12-01T00:00:00Z');
+
  // A state change during the final version probe must block the write.
  hookMetadata=async key=>{if(key===join(parent,'index.enc')){const changed=idx();changed.persons[0].state='deleting';put(parent,'index.enc',changed);hookMetadata=null;}};
- reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成名称更新'),/未登録または削除処理中/);
+ reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成再更新'),/未登録または削除処理中/);
  assert.equal(count(calls.body,'/index.enc'),2,'changed index must be read and validated');assert.equal(calls.writes.length,0);
  put(parent,'index.enc',idx());
  hookMetadata=async key=>{if(key===join(parent,'index.enc')){store.delete(key);hookMetadata=null;}};
- reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成名称更新'),/従業員索引が見つかりません/);assert.equal(calls.writes.length,0);
+ reset();await assert.rejects(freshRepo.renamePerson(id,'拒否対象','','合成再更新'),/従業員索引が見つかりません/);assert.equal(calls.writes.length,0);
  put(parent,'index.enc',idx());
  delete graph.readIfChanged;
  console.log('PASS: rename maintains the encrypted display label; changed/deleted index blocks mutation');
@@ -363,6 +373,7 @@ console.log('PASS: ETag-validated read-only profile/year snapshots; mutations re
   await r.upgradePeopleIndex();assert.equal(freshIndex().persons[0].label.displayName,'新しい合成氏名');
   // An ordinary rename refreshes both; new registrations start with a label.
   reset();await r.renamePerson(id,'最終合成氏名','','新しい合成氏名');assert.deepEqual(calls.writes,[join(parent,'index.enc'),profileKey,join(parent,'index.enc')]);assert.equal(freshIndex().persons[0].label.displayName,'最終合成氏名');
+  assert.equal(count(calls.body,'/index.enc'),4,'fallback uses one fresh index check and two conditional-write readbacks');
   const created=await r.createPerson('合成新規登録','合成補助');const createdKey=join([...parent,'persons',created.id],'profile.enc');assert.equal(freshIndex().persons.find(row=>row.id===created.id).label.alias,'合成補助');
   // The existing fake folder is empty; delete still must remove the label from both tombstone stages.
   await r.deletePerson(created.id,{state:'active',displayName:created.displayName,alias:created.alias});const deleted=freshIndex().persons.find(row=>row.id===created.id);assert.equal(deleted.state,'deleted');assert.equal(deleted.label,undefined);store.delete(createdKey);

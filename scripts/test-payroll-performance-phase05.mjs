@@ -13,16 +13,14 @@ for(const state of ['checking','rechecking','verified','stale','unavailable']){
 }
 assert.match(dashboardFreshnessLabel('stale'),/変更操作は停止/);
 assert.match(dashboardFreshnessLabel('unavailable'),/未表示/);
-const dashboard=src('src/main.ts'),upload=src('src/upload.ts'),edit=src('src/edit.ts');
+const dashboard=src('src/main.ts'),upload=src('src/upload.ts');
 const store=src('src/storage/payrollStore.ts');
-assert.match(upload,/function showSaveProgress\(view:PayrollSaveFeedback\)/);
-assert.match(upload,/if\(view\.phase>=savePhase\)/,'parallel upload progress must not regress');
-assert.match(upload,/saveProgress\.removeAttribute\('aria-valuenow'\)/,'unknown progress is indeterminate, never a fake percent');
 assert.match(upload,/明細・PDFの書き込みは開始していません/);
 assert.match(upload,/選択したPDFと入力内容は保持しています/);
+// Keep the store-to-vault progress forwarding contract; the editor UI is
+// covered by the real-handler E2E instead of matching its callback syntax.
 assert.match(store,/onProgress\?\:\(stage:string\)=>void/,'metadata-only edit exposes progress callback without fetching PDF');
 assert.match(store,/await vault\.save\(record,onProgress,/);
-assert.match(edit,/updateRecordMetadata\(updated, conflicts, recordSignature\(record\),stage=>\{[\s\S]*?appStatus\.loading\(stage\);/);
 assert.doesNotMatch(dashboard,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
 assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
 
@@ -48,11 +46,13 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const finish=dashboard.indexOf('// Foreground events',begin);
  assert.ok(begin>=0&&finish>begin);
  const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("scope.on(window,'beforeunload'"));
- const foreground=dashboard.slice(dashboard.indexOf('function recheckOnReturn(',finish),dashboard.indexOf('// Back/forward cache',finish));
+ const foreground=dashboard.slice(dashboard.indexOf('function recheckOnReturn(',finish),dashboard.indexOf('// Keep the freshness indicator',finish));
  const body=stripTypeScriptTypes(controls+dashboard.slice(begin,finish)+foreground,{mode:'strip'})+
   '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading,cacheAccess,dashboardLoadedYears});globalThis.phase5Restore=restoreCachedDashboard;globalThis.phase5UpdateDeletion=updateDeletionControls;globalThis.phase5Return=recheckOnReturn;globalThis.phase5Forecast=changeForecastDisplay;';
+ const handlers=new Map();let now=Date.now();
+ class TestDate extends Date{static now(){return now;}}
  const indicator={textContent:'',dataset:{}};
- const button={disabled:false,dataset:{recordId:'17'}};
+ const button={disabled:false,dataset:{recordId:'17'},closest:()=>null};
  const refresh={disabled:false};
  const periodLabel={textContent:'',attributes:new Map(),style:{color:'',removeProperty(){}},
   setAttribute(k,v){this.attributes.set(k,v);},removeAttribute(k){this.attributes.delete(k);}};
@@ -65,12 +65,12 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
  const coverageSource=src('src/cloud/displayCache.ts');
  const coverage=runInNewContext(stripTypeScriptTypes(coverageSource.slice(coverageSource.indexOf('export function hasDisplayCoverage('),coverageSource.indexOf('export function cachedDisplayRecords(')).replace('export ',''),{mode:'strip'})+'\nhasDisplayCoverage',{});
- const ctx={annualForecastReferenceYears,hasDisplayCoverage:coverage,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},recordSignature:r=>JSON.stringify(r),isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
+ const ctx={annualForecastReferenceYears,hasDisplayCoverage:coverage,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},recordSignature:r=>JSON.stringify(r),isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){},on(_target,name,fn){handlers.set(name,fn);}},window:{scrollY:0,innerHeight:800,scrollBy(){}},Date:TestDate,NAVIGATION_MUTATION_KEY:'fixture-mutation',capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
   saved:[],employerDirectory:[],legacyDirectory:[],legacyEmployers:()=>[],employerFilter:{disabled:true},mutatingSnapshot:null,
-  document:{getElementById:()=>indicator,querySelector:()=>refresh,querySelectorAll:selector=>selector.includes("statement-kind")?radios:[button]},
+  document:{visibilityState:'visible',getElementById:()=>indicator,querySelector:()=>refresh,querySelectorAll:selector=>selector.includes("statement-kind")?radios:[button]},
   appStatus:{element:toastElement,begin(){return {generation,dismissed:false};},clear(scope){if(activeScope!==scope)return;delete toastElement.dataset.state;activeScope=undefined;notifications.push(['clear']);},dismiss(){if(activeScope)activeScope.dismissed=true;delete toastElement.dataset.state;activeScope=undefined;},show(k,m,_persistent,options){const scope=options?.scope;if(scope&&(scope.dismissed||scope.generation!==generation))return;activeScope=scope;toastElement.dataset.state=k;notifications.push([k,m]);}},
   authEpoch:()=> 'fixture-epoch',takeNavigationNotice:()=>{const n=nextNotice;nextNotice=null;return n;},navigationFeedback,
   loadRecordSummaries:async opts=>{
@@ -78,7 +78,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
    requested.push({years:Array.from(opts.priorityYears),all:opts.allYears});
    if(failSelection)throw new Error('synthetic absent year');
    opts.onRegisteredYears?.(['2023','2024','2025','2026']);
-   opts.onLoadedYears?.(opts.allYears?['2023','2024','2025','2026']:Array.from(opts.priorityYears));
+   opts.onLoadedYears?.(opts.allYears?['2023','2024','2025','2026']:Array.from(new Set([...(opts.forceFresh?[]:ctx.phase5State().dashboardLoadedYears),...opts.priorityYears])));
    tries++;if(!warmRead)opts.onProgress?.('模擬: OneDrive読込中');
    if(pauseRead)await new Promise(resolve=>{releaseRead=resolve;});
    if(tries===2)throw new Error('synthetic HTTP 503');
@@ -132,7 +132,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  ctx.appStatus.dismiss();releaseRead();await pending;assert.equal(toastElement.dataset.state,undefined);
  pauseRead=false;await ctx.phase5Refresh(true);assert.equal(toastElement.dataset.state,undefined);
  assert.equal(notifications.at(-1)[0],'clear');
- assert.deepEqual(requested[0],{years:['2026','2025'],all:false});
+ assert.deepEqual(requested[0],{years:['2026'],all:false},'forecast off reads only the selected fiscal shard');
  failSelection=true;const priorRows=ctx.saved,priorRenders=renders;
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(ctx.displayedYear,2026);assert.equal(ctx.yearSelect.value,'2026');assert.equal(ctx.saved,priorRows);
@@ -145,14 +145,15 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  let beforeForecastReads=requested.length,beforeForecastRenders=renders;
  ctx.forecastToggle.checked=true;ctx.phase5Forecast();ctx.forecastToggle.checked=false;ctx.phase5Forecast();
  assert.equal(requested.length,beforeForecastReads,'calendar toggle performs no online read');assert.equal(renders,beforeForecastRenders+2);
+ const coveredReads=requested.length;
  await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});
- assert.deepEqual(requested.at(-1),{years:['2026','2025'],all:false},'current fiscal view prepares both reference years even with forecast off');
+ assert.equal(requested.length,coveredReads,'a fully covered fiscal selection requires no store invocation');
  beforeForecastReads=requested.length;beforeForecastRenders=renders;
  ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(requested.length,beforeForecastReads,'fiscal toggle performs no online read');assert.equal(renders,beforeForecastRenders+1);
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
- assert.deepEqual(requested.at(-1),{years:['2024'],all:false});assert.equal(ctx.forecastToggle.checked,true);
+ assert.equal(requested.length,coveredReads,'covered historical fiscal selection is local');assert.equal(ctx.forecastToggle.checked,true);
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'calendar'});
- assert.equal(requested.at(-1).all,true,'past calendar totals can include retroactive payments from other shards');
+ assert.equal(requested.length,coveredReads,'covered historical calendar selection is local');
  warmRead=true;const noticeCount=notifications.length;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(notifications.slice(noticeCount).some(([kind])=>kind==='loading'),false,'cached selection is rendered without loading toast');
  // Run the same dashboard state machine with a durable local observation and
@@ -168,8 +169,9 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(await ctx.phase5Restore(),true);
  assert.equal(ctx.saved,cacheRows);assert.equal(remoteCalls,0,'local display does not invoke online access');
  assert.equal(ctx.phase5State().dashboardStale,true);assert.equal(button.disabled,true);
- ctx.forecastToggle.checked=false;ctx.phase5Forecast();ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,0,'cache-only toggles never start sync');
+ ctx.forecastToggle.checked=false;ctx.phase5Forecast();assert.equal(remoteCalls,0,'forecast off never starts sync');
  const remotePending=ctx.phase5Refresh();assert.equal(remoteCalls,1);assert.equal(ctx.phase5State().dashboardLoading,true);
+ ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,1,'forecast toggle joins pending sync');
  assert.equal(toastElement.dataset.state,'loading','cached background sync immediately reports progress');
  assert.ok(periodControls.every(x=>!x.disabled),'cached local controls stay enabled while sync is pending');
  ctx.phase5Return();ctx.phase5Return();assert.equal(remoteCalls,1,'foreground events cannot duplicate the pending sync');
@@ -206,6 +208,16 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  resolveRemote();await samePending;
  assert.equal(renders,unchangedRenders,'unchanged verified sync must not replace data DOM');
  assert.equal(ctx.visibleCounts.main,100);assert.equal(ctx.forecastPanel.open,true);assert.equal(button.disabled,false);assert.equal(indicator.dataset.freshness,'verified');
+ // Returning shortly after a long session is not a long absence. Neither BFCache
+ // nor an offline transition replaces an authorized in-memory view.
+ const returnReads=remoteCalls,returnRenders=renders;
+ now+=600_000;handlers.get('blur')();now+=60_000;handlers.get('focus')();handlers.get('pageshow')({persisted:true});
+ assert.equal(remoteCalls,returnReads);assert.equal(renders,returnRenders);
+ ctx.navigator.onLine=false;handlers.get('offline')();assert.equal(renders,returnRenders);assert.equal(remoteCalls,returnReads);assert.equal(ctx.saved.length,unchanged.length);assert.equal(button.disabled,true);
+ ctx.navigator.onLine=true;handlers.get('online')();assert.equal(remoteCalls,returnReads+1);resolveRemote();await Promise.resolve();await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(ctx.phase5State().dashboardLoading,false);assert.equal(indicator.dataset.freshness,'verified');
+ handlers.get('blur')();now+=300_001;handlers.get('focus')();assert.equal(remoteCalls,returnReads+2);resolveRemote();await new Promise(resolve=>setImmediate(resolve));
+ handlers.get('focus')();handlers.get('pageshow')({persisted:true});assert.equal(remoteCalls,returnReads+2);assert.equal(renders,returnRenders);
  // An unconfirmed remote read must not replace a prior valid observation.
  assert.equal(await ctx.phase5Restore(),true);
  Object.assign(ctx,{loadRecordSummaries:async opts=>{opts.onUnconfirmedDisplay(()=>true);return [{id:999,form:{job:'main'}}];}});

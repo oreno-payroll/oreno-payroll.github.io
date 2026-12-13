@@ -2,7 +2,7 @@
 # Only this path produces a deliverable ZIP. The source index is never changed.
 set -Eeuo pipefail
 phase='事前確認'
-trap 'rc=$?; printf "[停止] %s (終了コード %s、行 %s)\n" "$phase" "$rc" "$LINENO" >&2; exit "$rc"' ERR
+trap 'rc=$?; printf "[停止] %s (終了コード %s、行 %s)\n" "$phase" "$rc" "$LINENO" >&2; printf "[再開] 正式ZIPは未出力です。元の作業リポジトリで原因を修正し、同じ作成コマンドを再実行してください。\n" >&2; exit "$rc"' ERR
 fail(){ printf '[停止] %s\n' "$*" >&2; exit 1; }
 for key in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX; do
   if [[ -n "${!key:-}" ]]; then fail "Git作業場所を変更する環境変数を解除してください: $key"; fi
@@ -43,7 +43,7 @@ CANDIDATE="$STAGE/candidate.zip"
 unzip -tq "$CANDIDATE"
 phase='配布実ZIPの適用・全検証（1回）'
 git worktree add --detach "$CHECKOUT" "$BASE"
-unzip -p "$CANDIDATE" apply-payroll-patch.sh | bash -s -- "$CANDIDATE" "$CHECKOUT"
+unzip -p "$CANDIDATE" apply-payroll-patch.sh | bash -s -- "$CANDIDATE" "$CHECKOUT" --full
 [[ "$(git -C "$CHECKOUT" write-tree)" == "$TREE" ]] || fail '実ZIP検証後treeが不一致です。'
 git -C "$CHECKOUT" diff --quiet || fail '実ZIP検証後にソースが変化しました。'
 phase='正式出力前の確認'

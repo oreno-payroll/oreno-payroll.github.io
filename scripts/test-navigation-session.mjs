@@ -119,8 +119,8 @@ for(const id of ['backup-cloud-status','backup-cloud-login','backup-cloud-client
 assert.match(auth,/const redirectUri=\(\)=>new URL\('\.\/auth\/redirect\.html',import\.meta\.url\)\.href/,'MSAL v5 uses a dedicated redirect bridge');
 assert.match(backup,/cloudConnectionState\(\)/,'Microsoft account status without forced unlock');
 assert.match(auth,/sessionScope\(clientId\(\),user\)/,'account-scoped keys');
-assert.match(home,/if\(event\.persisted\)\{\s*if\(cacheAccess&&!cacheAccess\.current\(\)\)clearCachedDashboard\(\);\s*if\(dashboardHasView\)render\(\);\s*recheckOnReturn\(\)/,'foreground recheck is shared with BFCache');
-assert.match(home,/Date\.now\(\)-lastDashboardAttempt>=30_000/,'foreground event burst is coalesced');
+assert.match(home,/if\(event\.persisted\)recheckOnReturn\(\)/,'foreground recheck is shared with BFCache without full render');
+assert.match(home,/Date\.now\(\)-away>=300_000/,'foreground recheck uses actual long absence');
 assert.match(home,/refreshDashboard\(true\)/,'explicit refresh bypasses cache');
 assert.match(auth,/if\(event\.persisted && authEpoch\(\)!==pageAuthEpoch\)window\.location\.reload\(\)/,'bfcache identity change forces a new authentication context');
 console.log('PASS: backup account settings and BFCache navigation contract');

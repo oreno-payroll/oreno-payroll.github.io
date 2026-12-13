@@ -309,14 +309,15 @@ export class YearEndRepository {
   success=true;return list;
   }finally{perf.finish(success);}
  }
- private async assertActive(a:Access,id:PersonId,proof?:Read<PersonIndex>):Promise<void>{
-  let value:PersonIndex;
+ private async assertActive(a:Access,id:PersonId,proof?:Read<PersonIndex>):Promise<Read<PersonIndex>>{
+  let index:Read<PersonIndex>;
   if(proof?.file&&typeof a.graph.readIfChanged==='function'){
    const file=await a.graph.readIfChanged(a.path,'index.enc',MAX_INDEX,proof.file);
    if(file===null)throw new Error('従業員索引が見つかりません。');
-   value=file===undefined?proof.value:validateIndex(await decryptJson<PersonIndex>(kinds.index,file.text,a.key));
-  }else value=(await this.readIndex(a)).value;
-  if(!value.persons.some(p=>p.id===id&&p.state==='active'))throw new Error('対象の従業員は未登録または削除処理中です。');
+   index=file===undefined?proof:{value:validateIndex(await decryptJson<PersonIndex>(kinds.index,file.text,a.key)),file};
+  }else index=await this.readIndex(a);
+  if(!index.value.persons.some(p=>p.id===id&&p.state==='active'))throw new Error('対象の従業員は未登録または削除処理中です。');
+  return index;
  }
  /** Fetch a fresh active-state index and a validated profile together, once per edit. */
  private async activeProfile(a:Access,id:PersonId):Promise<ActiveWriteProof>{
@@ -357,10 +358,10 @@ export class YearEndRepository {
   const {profile:current,activeIndex}=await this.activeProfile(a,id);
   if(expectedName!==undefined&&(current.value.displayName!==expectedName||current.value.alias!==alias))throw new Error('従業員名が更新されました。最新の一覧を確認してください。');
   const next={...current.value,displayName:clean(name),alias:clean(alias),updatedAt:new Date().toISOString()};
-  await this.assertActive(a,id,activeIndex);
+  // Reuse the freshly verified index and its conditional-write version.
   // Clear the old display label BEFORE changing the authoritative profile.
   // If either write fails, the missing label falls back to the live profile.
-  let index=await this.readIndex(a);
+  let index=await this.assertActive(a,id,activeIndex);
   const row=index.value.persons.find(p=>p.id===id&&p.state==='active');
   if(!row)throw new Error('対象の従業員は未登録または削除処理中です。');
   const changed=current.value.displayName!==next.displayName||current.value.alias!==next.alias;
@@ -607,53 +608,6 @@ export class YearEndRepository {
   await this.writeJson(a,'year',[...this.personPath(a,id),'years'],name+'.enc',data,prior,MAX_YEAR,singleFinalUpdate);
   return data;
  }
- async addDocument(id:PersonId,year:number,file:File,draft:DraftDocument,confirmed:boolean):Promise<DocumentRecord>{
-  return this.withMutation(async a=>{
-  if(!confirmed)throw new Error('登録先と解析結果の最終確認が必要です。');
-  asPersonId(id);if(!validYear(year)||!validDate(draft.paymentDate)||Number(draft.paymentDate.slice(0,4))!==year)throw new Error('選択した暦年と支給年月日が一致しません。');
-  if(!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(draft.targetMonth)||!['salary','bonus'].includes(draft.kind))throw new Error('給与・賞与の区分または対象月が不正です。');
-  const taxable=checkedMoney(draft.taxable);if(documentAmountWarnings(draft).length)throw new Error('支給額の検算に矛盾があります。一括保存画面から確認してください。');if(!(file instanceof Blob)||file.size<5||file.size>MAX_UPLOAD||file.type&&!['application/pdf','application/x-pdf',''].includes(file.type))throw new Error('PDF原本は25MB以内で指定してください。');
-  const bytes=await file.arrayBuffer();if(new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw new Error('PDFのヘッダーが不正です。');
-  const digest=await hash(bytes);const current=await this.yearContext(a,id,year,true);
-  if(current.data.documents.some(x=>x.fileHash===digest))throw new Error('同じPDFがこの従業員の年度に登録済みです。');
-  // A PDF registered in another calendar year for the SAME person is still a duplicate.
-  for(const otherYear of Object.keys(current.profile.value.yearFiles)){
-   if(Number(otherYear)===year)continue;
-   const old=await this.year(id,Number(otherYear));
-   if(old.documents.some(x=>x.fileHash===digest))throw new Error('同じPDFがこの従業員の別の暦年に登録されています。');
-  }
-  if(current.data.documents.some(x=>x.kind==='salary'&&draft.kind==='salary'&&monthOf(x.paymentDate)===monthOf(draft.paymentDate)))throw new Error('同一支給月の給与は1件のみです。既存明細を訂正してください。');
-  const documentId=randomDocumentId(),record:DocumentRecord={id:documentId,personId:id,kind:draft.kind,paymentDate:draft.paymentDate,targetMonth:draft.targetMonth,
-   taxable,gross:draft.gross,transportation:draft.transportation,nonTaxable:draft.nonTaxable,
-   healthInsurance:draft.healthInsurance,pension:draft.pension,employmentInsurance:draft.employmentInsurance,incomeTax:draft.incomeTax,residentTax:draft.residentTax,
-   fileName:base64Name(yearEndPdfName(draft.kind,draft.paymentDate,file.name)),pdfSize:bytes.byteLength,fileHash:digest,detectedName:draft.detectedName??null,confirmedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),source:'pdf-reviewed',revision:1};
-  for(const key of ['gross','transportation','nonTaxable','healthInsurance','pension','employmentInsurance','incomeTax','residentTax'] as const)if(record[key]!==null)checkedDocumentMoney(key,record[key]);
-  // Store original first. A metadata failure can leave an unreferenced encrypted original;
-  // never claim an all-or-nothing rollback and never publish any plain PDF.
-  const originalPath=[...this.personPath(a,id),'originals'],encrypted=await encryptBytes(kinds.original,new Uint8Array(bytes),a.key);
-  const receipt=await a.graph.write(originalPath,documentId+'.enc',encrypted,null,MAX_PDF);
-  if(!receipt){
-   const stored=await a.graph.read(originalPath,documentId+'.enc',MAX_PDF);
-   if(!stored)throw new Error('原本PDFの保存照合に失敗しました。');
-   const restored=await decryptBytes(kinds.original,stored.text,a.key);
-   if(restored.byteLength!==bytes.byteLength||await hash(restored.buffer as ArrayBuffer)!==digest)throw new Error('暗号化PDF原本のSHA-256照合に失敗しました。');
-  }
-  const m=monthOf(record.paymentDate);
-  const estimates=current.data.estimates.filter(e=>e.month!==m||record.kind==='bonus');
-  const bonusEstimates=current.data.bonusEstimates.filter(e=>e.month!==m||record.kind==='salary');
-  const old=current.data.estimates.find(e=>e.month===m);
-  const next:YearData={...current.data,documents:[...current.data.documents,record],estimates,bonusEstimates,
-   noPaymentMonths:current.data.noPaymentMonths.filter(x=>record.kind!=='salary'||x!==m),confirmedAt:null,
-   history:old&&record.kind==='salary'?[...current.data.history,{at:new Date().toISOString(),kind:'estimate-replaced',month:m,oldValue:old.amount,newValue:record.taxable,documentId}]:current.data.history};
-  try{await this.saveYear(a,id,year,current.file,next,current.yearFile,current);}
-  catch(error){throw new Error('原本PDFは暗号化保存されましたが、年度データの確定に失敗しました。二重登録せず状態を確認してください。',{cause:error});}
-  return record;
-  });
- }
- /** Update all payroll fields, optionally staging a different PDF original.
-  * A replacement uses a NEW immutable encrypted original. The annual ETag is
-  * switched only after SHA-256 verification, so a failed update keeps the old
-  * document and PDF usable. The old encrypted PDF is trashed only after cutover. */
  /** Fast year-end workspace save: upload each immutable original with full SHA-256
   * read-back verification, then commit the complete year JSON ONCE with its ETag.
   * Never publishes plaintext, never drops verification, never overwrites a stale year. */

@@ -68,6 +68,22 @@ assert.equal(first.shardVersions.size,4,'verified ETags stay in the live vault')
  assert.equal((await v.refresh({forceFresh:true,reuseVerifiedYears:true,bulkYearMetadata:true})).find(r=>r.id===2024).revision,2);
  assert.equal(v.previewRecordNavigation(2024).record.revision,2);assert.equal(calls.read.filter(p=>p.includes('statements')).length,1);
  files.set(annualPath,oldAnnual);
+ // A live memory observation (without browser remembering enabled) may reuse
+ // decrypted bodies only after fresh version checks, even on an explicit refresh.
+ await v.loadDisplayYears([],true,true);reset();
+ const unchanged=await v.loadDisplayYears([],true,true);
+ assert.equal(unchanged.records.length,4);
+ console.log('DISPLAY RECHECK COUNTS '+JSON.stringify({bodyReads:calls.read.filter(p=>p.includes('statements')).length,rootReads:calls.read.filter(p=>p.endsWith('index.enc')).length,lists:calls.list.length,metadata:calls.meta.length}));
+ assert.equal(calls.read.filter(p=>p.includes('statements')).length,0);
+ assert.equal(calls.list.length,1);assert.deepEqual(calls.read,['payroll/index.enc']);
+ try{
+  put(annualPath,doc([make(2024,'2024',3)]));reset();
+  const changed=await v.loadDisplayYears([],true,true);
+  assert.equal(changed.records.find(r=>r.id===2024).revision,3);
+  assert.deepEqual(calls.read.sort(),['payroll/index.enc',annualPath]);
+  files.delete(annualPath);
+  await assert.rejects(v.loadDisplayYears([],true,true),/明細ファイルがありません/);
+ }finally{files.set(annualPath,oldAnnual);}
  console.log('PASS: fresh vault reads required years, no inherited data; live ETag refresh publishes changed year');
 }
 const after=first;current=after;

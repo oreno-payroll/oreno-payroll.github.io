@@ -4,10 +4,21 @@ import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,copyFileSync,rmSync} fr
 import {execFileSync,spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import {auditWorkflow} from './audit-ci-workflow.mjs';
+import {auditWorkflow,auditE2eExecution} from './audit-ci-workflow.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy.yml',import.meta.url),'utf8');
 const privacy=readFileSync(new URL('./audit-private-data.mjs',import.meta.url),'utf8');
 assert.deepEqual(auditWorkflow(workflow),[],'CI command/step structure must be verifiably safe');
+const e2eConfig=readFileSync(new URL('./playwright-config.mjs',import.meta.url),'utf8');
+const e2eCommand=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).scripts['test:e2e'];
+assert.deepEqual(auditE2eExecution(e2eConfig,e2eCommand),[]);
+for(const [before,after] of [['workers: 1','workers: 2'],['workers: 1','workers: 1,\n  workers: 2'],['fullyParallel: false','fullyParallel: true'],['retries: 0','retries: 1']]){
+  assert.ok(e2eConfig.includes(before));
+  assert.ok(auditE2eExecution(e2eConfig.replace(before,after),e2eCommand).length,`E2E setting mutation rejected: ${after}`);
+}
+assert.ok(auditE2eExecution(e2eConfig,e2eCommand.replace(' --workers=1','')).length);
+assert.ok(auditE2eExecution(e2eConfig,e2eCommand.replace('--retries=0','--retries=1')).length);
+console.log('PASS: single-worker E2E and no-retry command; unsafe execution changes rejected');
+
 assert.match(workflow,/^  pull_request:\n    branches: \[main\]$/m,'PRs must run security before merging');
 assert.match(workflow,/^  security:\n    name: security\n    runs-on: ubuntu-latest$/m,'required check context is security');
 assert.match(workflow,/^  deploy:\n    needs: \[security, private_audit\]$/m,'Pages must depend on successful security job');
@@ -43,10 +54,11 @@ const upload=workflow.indexOf('Upload exactly the audited Pages build');
 assert.ok(verify>0&&upload>verify,'Gitleaks must gate the upload/deployment');
 assert.doesNotMatch(workflow,/continue-on-error:\s*true/,'security checks must fail closed');
 assert.doesNotMatch(workflow,/\|\|\s*true/,'security checks must not be silenced');
-assert.match(privacy,/\['git',root,'--log-opts=--all'/,'CLI must use position argument, not removed --source');
+assert.match(privacy, /\['git',root,`--log-opts=\$\{historyRef\|\|'--all'\}`/ ,'CLI must use position argument, not removed --source');
 assert.doesNotMatch(privacy,/\['git','--source'/);
-assert.match(privacy,/if\(!flags\.has\('--skip-current-author'\)\)/,'only current CI author check may be skipped');
-assert.match(privacy,/for\(const row of git\(\['log','--all'/,'Git author history remains inspected');
+assert.match(privacy, /if\(!flags\.has\('--skip-current-author'\)&&/ ,'only current CI author check may be skipped');
+assert.match(privacy, /for\(const row of git\(\['log',\.\.\.historyRefs/ ,'Git author history remains inspected');
+assert.match(privacy,/const historyRefs=historyRef\?\[historyRef\]:\['--all'\]/,'the independent CI/default audit retains full history');
 console.log('PASS: CI executes full privacy, Gitleaks and vulnerability scans before publishing');
 
 // Exercise the actual push hook and actual privacy/history audit in a synthetic
@@ -55,7 +67,7 @@ const fixture=mkdtempSync(path.join(os.tmpdir(),'payroll-push-audit-'));
 try{
  const repo=path.join(fixture,'repo'),bin=path.join(fixture,'bin'),calls=path.join(fixture,'calls');
  mkdirSync(path.join(repo,'scripts'),{recursive:true});mkdirSync(bin);
- for(const f of ['audit-private-data.mjs','audit-git-history-terms.mjs','verify-push-ref-policy.sh'])
+ for(const f of ['audit-private-data.mjs','audit-git-history-terms.mjs','verify-push-ref-policy.sh','audit-staged.mjs'])
    copyFileSync(new URL('./'+f,import.meta.url),path.join(repo,'scripts',f));
  for(const f of ['audit-publish.mjs','audit-ci-workflow.mjs'])
    writeFileSync(path.join(repo,'scripts',f),`import {appendFileSync} from 'node:fs';appendFileSync(process.env.FIXTURE_CALLS, '${f}\\n');process.exit(Number(process.env.${f==='audit-publish.mjs'?'FIXTURE_SOURCE_EXIT':'FIXTURE_WORKFLOW_EXIT'}||0));`);
@@ -82,12 +94,18 @@ esac
    writeFileSync(calls,'');
    const head=git('rev-parse','HEAD');
    const ref='refs/heads/feature/payroll-fixture';
-   const result=spawnSync('bash',[hook],{cwd:repo,env:{...env,PAYROLL_PRIVATE_TERMS_B64:dictionary,...overrides},encoding:'utf8',input:deletion?`(delete) ${'0'.repeat(40)} ${remote} ${head}\n`:`${ref} ${head} ${remote} ${head}\n`});
+   const result=spawnSync('bash',[hook],{cwd:repo,env:{...env,PAYROLL_PRIVATE_TERMS_B64:dictionary,...overrides},encoding:'utf8',input:deletion===null?'':deletion?`(delete) ${'0'.repeat(40)} ${remote} ${head}\n`:`${ref} ${head} ${remote} ${head}\n`});
    assert.ok(!result.error);assert.ok(!(result.stdout+result.stderr).includes(marker),'private marker is never emitted');
    const events=readFileSync(calls,'utf8').trim().split('\n').filter(Boolean);
    return {status:result.status,scans:events.filter(x=>x==='scan').length,source:events.filter(x=>x!=='scan')};
  };
  assert.deepEqual(push(),{status:0,scans:1,source:['audit-publish.mjs','audit-ci-workflow.mjs']},'source and history audit without rebuilding or npm on successful push');
+ writeFileSync(path.join(repo,'ordinary.txt'),marker);
+ assert.deepEqual(push(),{status:0,scans:1,source:['audit-publish.mjs','audit-ci-workflow.mjs']},'uncommitted private content does not become part of push');
+ git('add','ordinary.txt');assert.deepEqual(push(),{status:0,scans:1,source:['audit-publish.mjs','audit-ci-workflow.mjs']},'unrelated staged content not sent');
+ git('reset','--hard','HEAD');
+ git('checkout','-qb','unrelated');writeFileSync(path.join(repo,'ordinary.txt'),marker);commit('unrelated private commit');git('checkout','-q','-');
+ assert.deepEqual(push(),{status:0,scans:1,source:['audit-publish.mjs','audit-ci-workflow.mjs']},'unrelated branch history is not sent');
  assert.deepEqual(push({},false,'refs/heads/main'),{status:1,scans:0,source:[]},'main direct push blocked before scanning');
  assert.deepEqual(push({FIXTURE_SOURCE_EXIT:'1'}),{status:1,scans:0,source:['audit-publish.mjs']},'source audit failure blocks push');
  assert.deepEqual(push({FIXTURE_WORKFLOW_EXIT:'1'}),{status:1,scans:1,source:['audit-publish.mjs','audit-ci-workflow.mjs']},'workflow audit failure blocks push');
@@ -96,6 +114,7 @@ esac
  writeFileSync(path.join(repo,'ordinary.txt'),marker);commit('synthetic historical content');
  writeFileSync(path.join(repo,'ordinary.txt'),'ordinary content');commit('remove synthetic content');
  assert.deepEqual(push(),{status:1,scans:1,source:['audit-publish.mjs']},'removed private data in earlier commit still blocks push');
+ assert.deepEqual(push({},null),{status:0,scans:0,source:[]},'up-to-date push sends no refs and does not audit');
  assert.deepEqual(push({},true),{status:0,scans:0,source:[]},'safe ref deletion sends no source');
  for(const ref of ['fix/payroll-fixture','security/payroll-fixture'])
    assert.deepEqual(push({},true,'refs/heads/'+ref),{status:0,scans:0,source:[]},'Payroll branch deletion sends no source');

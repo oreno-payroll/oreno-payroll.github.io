@@ -131,12 +131,12 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await expect(page.locator('#monthly-registration')).toHaveJSProperty('open',true);
  expect(await page.evaluate(()=>window.syntheticCacheRow===document.querySelector('#main-records .statement-item'))).toBe(true);
  expect(Math.abs(await page.evaluate(()=>window.scrollY)-beforeAuthFailure)).toBeLessThanOrEqual(2);
- await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
+ await expect(page.locator('#payroll-refresh-data')).toHaveText('Microsoftアカウントを再接続');
  await expect(page.locator('.app-status[data-state=error]')).toContainText('Microsoftアカウントへの再接続が必要です');
  expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
- // The primary refresh button now recovers the already known auth failure
+ // The single footer button now recovers the already known auth failure
  // using the same explicit redirect route, without another silent request.
  await page.locator('#payroll-refresh-data').click();
  await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
@@ -159,14 +159,20 @@ test.describe('offline installed app shell',()=>{
   await page.route('**/__payroll-display-cache-test.js',route=>route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text}));
   await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic cache seed</title>'}));
   await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache,true);
-  // Published HTTPS auto-registers. Register the same production worker
-  // explicitly on the isolated HTTP loopback origin for this E2E.
-  await page.evaluate(async()=>{await navigator.serviceWorker.register('/payroll-app-sw.js',{updateViaCache:'none'});});
-  // Install static assets online without initiating a real Microsoft request.
-  // Only this first page reports offline to the app; the worker uses the real network.
+  // First verify the remembered display independently of shell installation.
+  // The loopback HTTP app does not auto-register. Avoid racing startup module
+  // requests against the worker's precache requests for the same assets.
   await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
   await page.goto('/index.html#mode=fiscal&year=2026');
-  await expect(page.locator('#total-gross')).toHaveText('123,456円');
+  try{
+   await expect(page.locator('#total-gross')).toHaveText('123,456円');
+  }catch(error){
+   console.error('Synthetic offline startup diagnostics:',uploadStartupFailures.get(page)??[]);
+   throw error;
+  }
+  // Install the real production worker only after the first display is ready.
+  // The worker still uses the real loopback network; the next page is truly offline.
+  await page.evaluate(async()=>{await navigator.serviceWorker.register('/payroll-app-sw.js',{updateViaCache:'none'});});
   await expect.poll(()=>page.evaluate(async()=>(await navigator.serviceWorker.getRegistration())?.active?.state==='activated'),{timeout:20_000}).toBe(true);
   const stored=await page.evaluate(async()=>{
    const names=(await caches.keys()).filter(name=>name.startsWith('payroll-static-shell-v1:'));
@@ -438,7 +444,7 @@ test('year-end directory is reachable without any real employee data', async ({ 
   await expect(page.locator('#yea-year-memo')).toHaveAttribute('maxlength','16000');
 });
 
-test('canonical application and PDF viewer allow only the exact Microsoft login frame origins and keep strict CSP', async ({ page }) => {
+test('canonical application and PDF viewer allow only the exact Microsoft login frame origins and keep strict CSP', {tag:'@desktop-logic'}, async ({ page }) => {
   for (const location of ['/index.html', '/view/index.html']) {
     await page.goto(location);
     const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
@@ -2942,7 +2948,7 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const hasDisplayCoverage=(years,loaded,year,allYears)=>allYears?years.every(y=>loaded.includes(y)):!years.includes(String(year))||loaded.includes(String(year));
  let pauseRead=false,releaseRead;
  const selectedPeriodRecords=()=>saved,recordSignature=r=>String(r.id),assertSummaryDisplayCurrent=async()=>{if(!valid)throw Error('locked');};
- let loadCalls=0;const loadRecordSummaries=async opts=>{loadCalls++;if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');if(pauseRead)await new Promise(r=>{releaseRead=r;});opts.onRegisteredYears(['2024','2026']);opts.onLoadedYears(['2024','2026']);return [record];};
+ let loadCalls=0;const loadRecordSummaries=async opts=>{loadCalls++;if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');if(pauseRead)await new Promise(r=>{releaseRead=r;});opts.onRegisteredYears(['2023','2024','2025','2026']);opts.onLoadedYears(['2024','2025','2026']);return [record];};
  const getOriginalForBatchExport=async()=>{await new Promise(r=>{releaseZip=r;});return new Blob(['synthetic']);};
  const createSidePdfZip=async()=>{if(lockDuringZip)valid=false;return new Blob(['synthetic']);};
  const originalClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)downloads++;else originalClick.call(this);};
@@ -2974,7 +2980,11 @@ test('audit dashboard keeps previous year usable and guards selected PDF ZIP',as
  await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
  await expect(page.locator('#fiscal-year')).toHaveValue('2024');await expect(page.locator('#include-forecast')).toBeChecked();await page.locator('#include-forecast').uncheck();await page.locator('#fiscal-year').selectOption('2026');
  await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
- await page.evaluate(()=>window.auditDashboard.setFail());await page.locator('#fiscal-year').selectOption('2024');
+ await page.evaluate(()=>window.auditDashboard.setFail());
+ const coveredCalls=await page.evaluate(()=>window.auditDashboard.loadCalls);
+ await page.locator('#fiscal-year').selectOption('2024');await page.locator('#fiscal-year').selectOption('2026');
+ expect(await page.evaluate(()=>window.auditDashboard.loadCalls)).toBe(coveredCalls);
+ await page.locator('#fiscal-year').selectOption('2023');
  await expect(page.locator('#fixture-toast')).toContainText('synthetic missing year');await expect(page.locator('#fiscal-year')).toHaveValue('2026');
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','verified');
  const zip=page.locator('#download-side-zip');await expect(zip).toBeEnabled();await expect(zip).toHaveText('PDFをZIP保存（全1件）');await zip.click();await expect(page.locator('.site-nav button[data-payroll-screen="backup"]')).toBeDisabled();
@@ -3164,6 +3174,8 @@ for(const indexed of [false,true])test('employee directory uses encrypted index 
 
 // Phase 7 uses the actual vault mutation code and real authenticated encryption
 // in the browser. Only the remote Graph transport is synthetic.
+// Desktop runs every evidence combination. Mobile retains representative real
+// crypto cases; these matrices call the same handler directly, without UI input.
 function phase7MutationFixtureScript(stripTypeScriptTypes){
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const clean=s=>s.replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,'').replace(/\bexport\s+/g,'');
@@ -3182,6 +3194,8 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
   const bytes=new TextEncoder().encode('%PDF-1.7\\nSynthetic phase seven\\n%%EOF'),pdf=new Blob([bytes],{type:'application/pdf'});
   const fileHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
   const record={id:42,revision:1,savedAt:'2026-06-01',fileName:'synthetic.pdf',form:{targetMonth:'2026-05',paymentDate:'2026-06-01',job:'main',kind:'salary',gross:'120',net:'100'},originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:'2026-05',pdfSize:bytes.length,pdfType:'application/pdf',fileHash,pages:1,warningsAcknowledged:true};
+  const batchDeletion=mode==='delete-batch'||mode==='delete-batch-reappeared';
+  const secondRecord={...record,id:43,form:{...record.form,targetMonth:'2026-06',paymentDate:'2026-07-01'}};
   const root={format:mode==='legacy-index'?'payroll-index-v1':'payroll-index-v2',years:['2024','2025','2026'],...(mode==='empty-legacy-field'?{incomeYears:[]}:mode==='legacy-index'?{incomeYears:['2026']}: {})};
   const hintMode=mode.startsWith('hint-'),reuse=mode.startsWith('reuse'),batch=mode.startsWith('batch-upload'),fresh=mode==='new-upload'||batch,upload=reuse||fresh||hintMode;
   const annual=records=>({format:'payroll-annual-v1',records,deleted:[]});
@@ -3210,7 +3224,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
    put(originalPath,originalName,await encryptBytes('original',bytes,key));
    if(reuse&&mode!=='reuse-unknown'){const f=get(originalPath,originalName);seededHints.push({generation:'',month:'2026-05',uuid:record.originalId,id:f.id,etag:f.etag,size:f.size,fileHash});}
   }
-  for(const y of root.years){const doc=annual(y==='2026'&&!upload?[record]:[]);if(y==='2026'&&seededHints.length)doc.originalHints=seededHints;put(['payroll','statements'],y+'.enc',await encryptJson('year',doc,key,salt));}
+  for(const y of root.years){const doc=annual(y==='2026'&&!upload?(batchDeletion?[record,secondRecord]:[record]):[]);if(y==='2026'&&seededHints.length)doc.originalHints=seededHints;put(['payroll','statements'],y+'.enc',await encryptJson('year',doc,key,salt));}
   put(['payroll','income'],'2026.enc',await encryptJson('income',{format:'payroll-income-v1',year:'2026',records:upload?[]:[toPublicIncomeRecord(record)]},key,salt));
   const initialIncome=get(['payroll','income'],'2026.enc').text;
   let active=false,originalProbed=false,rootRaced=false;
@@ -3224,6 +3238,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
    async metadata(parts,name){if(active)trace.push('meta:'+parts.at(-1)+':'+name);const f=get(parts,name);if(active&&parts.includes('originals')){originalProbed=true;}return f;},
    async readIfChanged(parts,name,_limit,proof){if(active&&parts.includes('statements'))trace.push('target-probe');if(active&&name==='index.enc')trace.push('root');const f=get(parts,name);return !f?null:f.id===proof.id&&f.etag===proof.etag&&f.size===proof.size?undefined:f;},
    async listFolder(parts){if(active)trace.push('list:'+parts.at(-1));if(active&&mode==='reuse-race'&&parts.at(-1)==='05'&&trace.filter(x=>x==='list:05').length===2)put(originalPath,originalName,await encryptBytes('original',bytes,key));if(active&&!rootRaced&&parts.at(-1)==='statements'&&(mode==='edit-final-root-race'&&annualWritten)){rootRaced=true;put(['payroll'],'index.enc',await encryptJson('index',root,key,salt));}
+    if(active&&annualWritten&&!rootRaced&&parts.at(-1)==='statements'&&mode==='delete-batch-reappeared'){rootRaced=true;put(['payroll','statements'],'2026.enc',await encryptJson('year',annual([secondRecord]),key,salt));}
     if(active&&annualWritten&&!rootRaced&&parts.at(-1)==='statements'&&(mode==='edit-foreign-race'||mode==='batch-upload-race')){rootRaced=true;put(['payroll','statements'],'2025.enc',await encryptJson('year',annual([{...record,form:{...record.form,targetMonth:'2025-05'}}]),key,salt));}
     const prefix=parts.join('/')+'/';return [...files].filter(([p])=>p.startsWith(prefix)&&!p.slice(prefix.length).includes('/')).map(([p,f])=>({...f,name:p.slice(prefix.length),folder:false}));},
    async write(parts,name,text,prior){const f=get(parts,name);if((f?.etag??null)!==(prior?.etag??null))throw Error('synthetic conditional conflict');writes.push(parts.at(-1));invalidateNavigationSnapshot();put(parts,name,text);if(parts.includes('statements')){annualWritten=true;if(receiptMode!=='missing'){const saved=get(parts,name);if(mode==='edit-generation-race')put(['payroll'],'index.enc',await encryptJson('index',{...root,generation:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'},key,salt));if(mode==='delete-index-removed-race')put(['payroll'],'index.enc',await encryptJson('index',{...root,years:['2024','2025']},key,salt));return {id:saved.id,etag:receiptMode==='invalid'?prior?.etag:saved.etag,size:saved.size,name};}}}
@@ -3250,7 +3265,7 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
       return evidence;
      },['2026-05']);
     }else await fixtureVault.saveBatch([input],undefined,[],()=>true,state,async(_baseline,inventory)=>({inventory,matches:await fixtureVault.inspectDetachedUploadMatches(inventory,[{targetMonth:record.form.targetMonth,fileHash}],new Map([[fileHash,pdf]]),true),scope:['2026-05']}),['2026-05']);
-   }else if(mode.startsWith('delete')){const view=await deleteRecords([{id:record.id,signature:'synthetic'}]);if(view)deletedView=view;}
+   }else if(mode.startsWith('delete')){const targets=(batchDeletion?[record,secondRecord]:[record]).map(r=>({id:r.id,signature:'synthetic'}));const view=await deleteRecords(targets);if(view)deletedView=view;}
    else await fixtureVault.save({...record,form:{...record.form,gross:'130'}},undefined,r=>r.revision===1,undefined,undefined,()=>{});
   }catch(e){error={stage:e.stage??null,message:String(e.message)};}
   const income=await decryptJson('income',get(['payroll','income'],'2026.enc').text,key),result=await decryptJson('year',get(['payroll','statements'],'2026.enc').text,key);
@@ -3258,14 +3273,19 @@ function phase7MutationFixtureScript(stripTypeScriptTypes){
   const beforeReturn=trace.length;
   const displayRows=displayReady?(await fixtureVault.loadDisplayYears(['2026'])).records:null;
   const returnReads=trace.length-beforeReturn;
+  let liveRecheck=null;
+  if(mode==='direct-inspect'&&displayReady){
+   const before=trace.length;const view=await fixtureVault.loadDisplayYears([],true,true);
+   liveRecheck={records:view.records,trace:trace.slice(before)};
+  }
   const persistedSnapshot=sessionStorage.getItem('payroll-navigation-snapshot-v1');
   if(deletedView){const current=deletedView.isCurrent();invalidateNavigationSnapshot();deletedView={records:deletedView.records,directory:deletedView.directory,current,invalidated:!deletedView.isCurrent()};}
-  return {error,deletedView,annualReadback,trace,writes,displayReady,displayRows,returnReads,persistedSnapshot,incomeUnchanged:initialIncome===get(['payroll','income'],'2026.enc').text,index:await decryptJson('index',get(['payroll'],'index.enc').text,key),income:income.records,result:result.records,diagnostics,originalProbed,originalExists:Boolean(get(originalPath,originalName)),originalCount:[...files.keys()].filter(p=>p.startsWith(originalPath.join('/')+'/')).length,hints:result.originalHints??[],originalName,otherName};
+  return {error,deletedView,annualReadback,trace,writes,displayReady,displayRows,returnReads,liveRecheck,persistedSnapshot,incomeUnchanged:initialIncome===get(['payroll','income'],'2026.enc').text,index:await decryptJson('index',get(['payroll'],'index.enc').text,key),income:income.records,result:result.records,diagnostics,originalProbed,originalExists:Boolean(get(originalPath,originalName)),originalCount:[...files.keys()].filter(p=>p.startsWith(originalPath.join('/')+'/')).length,hints:result.originalHints??[],originalName,otherName};
  };
  const recordSignature=()=> 'synthetic';
  })()`,{mode:'transform'});
 }
-for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit','delete','reuse','new-upload',...(receiptMode==='missing'?['reuse-race','reuse-unknown']:[])])test('single authoritative mutation preserves receipt and original proofs: '+mode+' / '+receiptMode,async({page})=>{
+for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit','delete','reuse','new-upload',...(receiptMode==='missing'?['reuse-race','reuse-unknown']:[])])test('single authoritative mutation preserves receipt and original proofs: '+mode+' / '+receiptMode,{tag:receiptMode==='valid'&&['edit','new-upload'].includes(mode)?[]:'@desktop-logic'},async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
@@ -3276,11 +3296,22 @@ for(const receiptMode of ['missing','valid','invalid'])for(const mode of ['edit'
  if(mode==='edit'||mode==='delete')expect(r.trace.filter(x=>x==='root')).toHaveLength(receiptMode==='valid'?3:5);
  expect(r.writes.filter(x=>x==='payroll')).toHaveLength(0);expect(r.index.years).toEqual(['2024','2025','2026']);expect(r.index).not.toHaveProperty('displayYearProof');
  expect(r.writes.filter(x=>x==='05')).toHaveLength(mode==='new-upload'?1:0);
- if(mode==='delete'){expect(r.result).toEqual([]);expect(r.originalExists).toBe(true);expect(r.diagnostics).toEqual([true]);expect(r.deletedView).toEqual({records:[],directory:[],current:true,invalidated:true});}
+ if(mode==='delete'){
+  expect(r.result).toEqual([]);expect(r.originalExists).toBe(true);expect(r.diagnostics).toEqual([true]);expect(r.deletedView).toEqual({records:[],directory:[],current:true,invalidated:true});
+  if(receiptMode==='missing'){
+   const batch=await page.evaluate(()=>window.phase7Mutation('delete-batch','missing'));
+   expect(batch.error).toBeNull();expect(batch.result).toEqual([]);expect(batch.originalExists).toBe(true);
+   expect(batch.writes).toEqual(['statements']);expect(batch.trace.filter(x=>x==='list:statements')).toHaveLength(2);
+   expect(batch.deletedView).toEqual({records:[],directory:[],current:true,invalidated:true});
+   const raced=await page.evaluate(()=>window.phase7Mutation('delete-batch-reappeared','missing'));
+   expect(raced.error?.message).toContain('再登録');expect(raced.deletedView).toBeNull();expect(raced.diagnostics).toEqual([false]);
+   expect(raced.originalExists).toBe(true);
+  }
+ }
  else{expect(r.result).toHaveLength(1);expect(r.result[0].id).toBe(42);if(mode==='edit')expect(r.result[0].form.gross).toBe('130');if(mode==='reuse')expect(r.originalProbed).toBe(false);if(mode==='reuse-unknown')expect(r.originalProbed).toBe(true);}
 });
 
-for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record batch uses final annual evidence: '+mode,async({page})=>{
+for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record batch uses final annual evidence: '+mode,{tag:mode==='valid'?[]:'@desktop-logic'},async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
@@ -3292,7 +3323,7 @@ for(const mode of ['valid','missing','invalid','race'])test('ordinary two-record
 });
 
 // Phase 8C: browser real-AES-GCM mutation with the actual ordinary preflight.
-for(const mode of ['hint-new','hint-reuse','hint-changed','hint-legacy','hint-conflict','hint-bad','hint-id','hint-size','hint-generation'])test('ordinary upload uses encrypted version-bound original hints: '+mode,async({page})=>{
+for(const mode of ['hint-new','hint-reuse','hint-changed','hint-legacy','hint-conflict','hint-bad','hint-id','hint-size','hint-generation'])test('ordinary upload uses encrypted version-bound original hints: '+mode,{tag:mode==='hint-new'?[]:'@desktop-logic'},async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');
@@ -3312,7 +3343,7 @@ for(const mode of ['hint-new','hint-reuse','hint-changed','hint-legacy','hint-co
 
 // The retired writer is absent. V2 remains compatible with the empty legacy field;
 // old v1 vaults fail closed, and final source/generation races remain errors.
-for(const mode of ['edit-generation-race','edit-final-root-race','edit-foreign-race','delete-index-removed-race','delete-release-race','delete-release-unknown','edit-snapshot-epoch','direct-inspect','legacy-index','empty-legacy-field'])test('authoritative boundary after retirement: '+mode,async({page})=>{
+for(const mode of ['edit-generation-race','edit-final-root-race','edit-foreign-race','delete-index-removed-race','delete-release-race','delete-release-unknown','edit-snapshot-epoch','direct-inspect','legacy-index','empty-legacy-field'])test('authoritative boundary after retirement: '+mode,{tag:['direct-inspect','edit-generation-race'].includes(mode)?[]:'@desktop-logic'},async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await page.route('**/main.js*',route=>route.fulfill({contentType:'application/javascript',body:homeFixtureScript(phase7MutationFixtureScript(stripTypeScriptTypes))}));
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>typeof window.phase7Mutation)).toBe('function');
@@ -3323,6 +3354,7 @@ for(const mode of ['edit-generation-race','edit-final-root-race','edit-foreign-r
  if(mode==='delete-release-unknown'){expect(r.error?.message).toContain('release unknown');expect(r.deletedView).toBeNull();expect(r.diagnostics).toEqual([false]);return;}
  if(mode.endsWith('-race')){expect(r.error).not.toBeNull();expect(r.error.stage).toBeNull();expect(r.displayReady).toBe(false);expect(r.persistedSnapshot).toBeNull();return;}
  expect(r.error).toBeNull();expect(r.writes).toEqual([]);expect(r.displayReady).toBe(true);expect(r.returnReads).toBe(0);expect(r.persistedSnapshot).toBeNull();
+ if(mode==='direct-inspect')expect(r.liveRecheck).toEqual({records:r.result,trace:['root','list:statements']});
 });
 
 // Run the exact production original-management handlers against an isolated

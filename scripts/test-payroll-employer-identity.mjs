@@ -32,6 +32,8 @@ assert.deepEqual(activeEmployerSalaries(records.map(x=>({...x,employerId:undefin
 for(const ym of ['2026-01','2026-12','2027-03'])assert.equal(monthStringFromIndex(monthIndex(ym)),ym);
 const head='a'.repeat(40),old='b'.repeat(40),zero='0'.repeat(40);
 const testRef=(lines)=>spawnSync('bash',['scripts/verify-push-ref-policy.sh',head],{input:lines.join('\n')+'\n',encoding:'utf8'});
+assert.equal(testRef([]).status,10,'up-to-date push sends no refs');
+assert.equal(testRef([`refs/heads/feature/payroll-r4c ${head} refs/heads/feature/payroll-r4c ${old} extra`]).status,1);
 assert.equal(testRef([`(delete) ${zero} refs/heads/feature/payroll-r4c ${old}`]).status,10);
 for(const prefix of ['fix','security']){
  assert.equal(testRef([`(delete) ${zero} refs/heads/${prefix}/payroll-r4c ${old}`]).status,10);

@@ -2,8 +2,8 @@
 export type DashboardFreshness='checking'|'rechecking'|'verified'|'stale'|'unavailable';
 export function dashboardFreshnessLabel(state:DashboardFreshness):string {
  switch(state){
-  case 'checking':return '読み込み中';
-  case 'rechecking':return '最新データを確認中';
+  case 'checking':return 'データ未取得';
+  case 'rechecking':return '取得済み・最新未確認';
   case 'verified':return '取得済みデータ';
   case 'stale':return '更新失敗・前回のデータ（変更操作は停止）';
   case 'unavailable':return '読み込み失敗・データは未表示';

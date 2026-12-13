@@ -59,6 +59,8 @@ const allowed = (file) => [
   || file === 'scripts/audit-private-artifact.py'
   || /^scripts\/[a-zA-Z0-9_-]+\.(?:mjs|js|cjs|sh)$/.test(file);
 const problems = [];
+// Do not print untrusted paths from the local commit gate.
+const reportProblem=s=>snapshot?'公開パス・内容の検査に不合格（パス非表示）':s;
 const indexEntries = execFileSync('git',['ls-files','--stage','-z'],{cwd:root})
   .toString('utf8').split('\0').filter(Boolean);
 for (const row of indexEntries) {
@@ -71,6 +73,11 @@ for (const row of indexEntries) {
     problems.push(`実行可能なファイルが許可リスト外です: ${file}`);
 }
 const staged = process.argv.includes('--staged');
+const snapshot=process.argv.find(a=>a.startsWith('--staged-snapshot='))?.slice('--staged-snapshot='.length);
+const changesOnly=process.argv.includes('--staged-changes');
+if((snapshot||changesOnly)&&!staged)throw Error('staged mode required');
+const selected=changesOnly?new Set(execFileSync('git',['diff','--cached','--name-only','--no-renames','-z'],{cwd:root}).toString('utf8').split('\0').filter(Boolean)):null;
+const stagedBytes=file=>snapshot?readFileSync(path.join(snapshot,file)):execFileSync('git',['show',`:${file}`],{cwd:root,maxBuffer:32*1024*1024});
 // Unstaged deletions still exist in the index. Audit that content until the
 // deletion is staged; required assets must remain present in the worktree.
 const deleted = new Set(staged ? [] : execFileSync('git', ['diff','--name-only','--diff-filter=D','-z'], {cwd:root})
@@ -112,12 +119,13 @@ for (const file of [...tracked, ...untrackedVendor]) {
     problems.push(`Git公開対象に想定外のファイルがあります: ${file}`);
     continue;
   }
+  if(selected&&!selected.has(file))continue;
   // Review approved icon binaries by their exact SHA-256. No generic PNG/ICO allowlist.
   if (reviewedIcons.has(file)) {
     const expected = reviewedIcons.get(file);
     try {
       const bytes = staged
-        ? execFileSync('git', ['show', `:${file}`], { cwd: root, maxBuffer: 32 * 1024 * 1024 })
+        ? stagedBytes(file)
         : readFileSync(path.join(root, file));
       if (createHash('sha256').update(bytes).digest('hex') !== expected)
         problems.push(`アプリアイコンが監査済みの内容と一致しません: ${file}`);
@@ -128,7 +136,7 @@ for (const file of [...tracked, ...untrackedVendor]) {
   let contents;
   try {
     contents = staged || (deleted.has(file) && !required.includes(file))
-      ? execFileSync('git', ['show', `:${file}`], { cwd: root, maxBuffer: 32 * 1024 * 1024 }).toString('utf8')
+      ? stagedBytes(file).toString('utf8')
       : readFileSync(path.join(root, file), 'utf8');
   } catch {
     problems.push(`追跡対象を読み取れません: ${file}`);
@@ -139,10 +147,10 @@ for (const file of [...tracked, ...untrackedVendor]) {
   }
 }
 if (problems.length) {
-  console.error('[公開前監査] 検査不合格:\n' + problems.map(s => `  - ${s}`).join('\n'));
+  console.error('[公開前監査] 検査不合格:\n' + problems.map(s => `  - ${reportProblem(s)}`).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`[公開前監査] OK: Git管理${tracked.length}ファイル${installCheck ? `・適用前vendor ${untrackedVendor.length}件` : ''}。必要なPDF閲覧・認証ブリッジソースが揃い、禁止ファイル・主要な秘密情報パターンは検出されませんでした。`);
+  console.log(`[公開前監査] OK: Git管理${tracked.length}ファイル${changesOnly?`（変更内容 ${selected.size}件）`:""}${installCheck ? `・適用前vendor ${untrackedVendor.length}件` : ''}。必要なPDF閲覧・認証ブリッジソースが揃い、禁止ファイル・主要な秘密情報パターンは検出されませんでした。`);
 }
 
 // Additional deep audit, opt-in so legacy Git author findings are not silently suppressed.

@@ -11,16 +11,30 @@ const approvedIcons=new Map([
  ['public/icon-512.png',new Set(['378493a170c1798ff334bb81c6a195df29ab0aeb','8cd111bfd3466082962f333bd0e5ba0ae7e75afe'])],
 ]);
 const decoder=new TextDecoder('utf-8',{fatal:true});
-export function scanGitHistoryTerms(root,dictionary){
+export function scanGitHistoryTerms(root,dictionary,refs=['--all','HEAD']){
  const command=(args,options={})=>execFileSync('git',args,{cwd:root,maxBuffer:64*1024*1024,...options});
  const lowered=dictionary.map(x=>x.toLocaleLowerCase('ja'));
  const matches=s=>lowered.some(term=>s.toLocaleLowerCase('ja').includes(term));
  const findings=[],trees=new Set(),textBlobs=new Set(),paths=new Set(),badEntries=new Set();
- const commits=command(['rev-list','--all','HEAD'],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
+ const commits=command(['rev-list',...refs],{encoding:'utf8'}).trim().split('\n').filter(Boolean);
+ // Fetch groups of objects in one Git process; preserve byte framing, limits and order.
+ function* objects(ids,type){
+  for(let i=0;i<ids.length;i+=4){
+   const group=ids.slice(i,i+4),buf=command(['cat-file','--batch'],{input:group.join('\n')+'\n'});let offset=0;
+   for(const id of group){
+    const end=buf.indexOf(10,offset),m=/^([a-f0-9]{40}) (blob|commit) (\d+)$/.exec(buf.subarray(offset,end).toString());
+    if(end<0||!m||m[1]!==id||m[2]!==type)throw Error('invalid batch object');
+    const start=end+1;offset=start+Number(m[3])+1;
+    if(offset>buf.length||buf[offset-1]!==10)throw Error('invalid batch size');
+    yield [id,buf.subarray(start,offset-1)];
+   }
+   if(offset!==buf.length)throw Error('invalid batch trailing bytes');
+  }
+ }
  let scanned=0;
- for(const commit of commits){
+ for(const [commit,bytes] of objects(commits,'commit')){
   if(!/^[a-f0-9]{40}$/.test(commit))throw Error('invalid commit ID');
-  const obj=decoder.decode(command(['cat-file','commit',commit]));
+  const obj=decoder.decode(bytes);
   const split=obj.indexOf('\n\n');
   const tree=/^tree ([a-f0-9]{40})$/m.exec(obj.slice(0,split))?.[1];
   if(split<0||!tree)throw Error('invalid commit object');
@@ -51,13 +65,17 @@ export function scanGitHistoryTerms(root,dictionary){
  if(ids.length){
   const types=command(['cat-file','--batch-check=%(objectname) %(objecttype) %(objectsize)'],{input:ids.join('\n')+'\n',encoding:'utf8'}).trim().split('\n');
   if(types.length!==ids.length)throw Error('incomplete object inventory');
+  const readable=[];
   for(let i=0;i<types.length;i++){
    const match=/^([a-f\d]{40}) blob (\d+)$/.exec(types[i]);
    if(!match||match[1]!==ids[i])throw Error('invalid blob inventory');
    const [,id,size]=match;
    if(Number(size)>8*1024*1024){findings.push(`Git履歴に検査上限を超えるテキストblob：${id.slice(0,12)}（内容非表示）`);continue;}
+   readable.push(id);
+  }
+  for(const [id,bytes] of objects(readable,'blob')){
    let body;
-   try{body=decoder.decode(command(['cat-file','blob',id]));}catch{findings.push(`Git履歴のテキストblobを解釈できません：${id.slice(0,12)}（内容非表示）`);continue;}
+   try{body=decoder.decode(bytes);}catch{findings.push(`Git履歴のテキストblobを解釈できません：${id.slice(0,12)}（内容非表示）`);continue;}
    if(body.includes('\0')||body.startsWith('%PDF-')||body.startsWith('PK\u0003\u0004')){
     findings.push(`Git履歴のテキストblobに非テキスト形式：${id.slice(0,12)}（内容非表示）`);continue;
    }

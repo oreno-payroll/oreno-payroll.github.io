@@ -34,7 +34,7 @@ console.log('PASS: pinned identity, explicit switch, silent timeout vs genuine n
 
 const source=readFileSync(new URL('../src/cloud/auth.ts',import.meta.url),'utf8');
 const start=source.indexOf('export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<void>{');
-const end=source.indexOf('/** A dashboard may recover',start);
+const end=source.indexOf('/** A dashboard without a local view may recover',start);
 assert.ok(start>0&&end>start,'real reconnect entrypoint exists');
 const js=stripTypeScriptTypes(source.slice(start,end).replace(/^export /,''),{mode:'strip'});
 assert.match(source,/const intent=consumeRedirectIntent\(id,Boolean\(result\)\)/,'MSAL callback must consume single-use intent');
@@ -235,7 +235,7 @@ function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change
   sessionStorage:{getItem:key=>{if(storageFails)throw Error('storage');return markers.get(key)??null;},setItem:(key,value)=>markers.set(key,value),removeItem:key=>markers.delete(key)},
   stageRedirectIntent:(_id,intent)=>calls.push('intent:'+intent.expectedAccountId),clearRedirectIntent:()=>calls.push('clear-intent'),
  };
- vm.runInNewContext(startupJs+'\nglobalThis.api={token,invalidateAfter401,tryStartupReconnect,tryDashboardReconnect,completeDashboardReconnect};',ctx);
+ vm.runInNewContext(startupJs+'\nglobalThis.api={token,invalidateAfter401,tryStartupReconnect,completeDashboardReconnect};',ctx);
  return {ctx,app,calls,markers,token:ctx.api.token,reconnect:(err,allowed=true)=>ctx.api.tryStartupReconnect(app,user,err,()=>allowed)};
 }
 const interaction={errorCode:'login_required'};
@@ -300,8 +300,8 @@ for(const code of ['network_error','temporarily_unavailable']){
  const x=startupFixture({failures:[{errorCode:'monitor_window_timeout'}]});
  await assert.rejects(x.token(),error=>error instanceof MicrosoftTemporaryError&&error.reason==='timeout');
  assert.deepEqual(x.calls,['normal'],'a timed-out acquisition is not immediately repeated');
- assert.equal(await x.ctx.api.tryDashboardReconnect(new MicrosoftTemporaryError('timeout','timeout'),()=>true),true);
- assert.equal(await x.ctx.api.tryDashboardReconnect(new MicrosoftTemporaryError('timeout','timeout'),()=>true),false);
+ assert.equal(await x.reconnect(new MicrosoftTemporaryError('timeout','timeout')),true);
+ assert.equal(await x.reconnect(new MicrosoftTemporaryError('timeout','timeout')),false);
  assert.deepEqual(x.calls,['normal','intent:'+a.homeAccountId,'redirect:'+a.homeAccountId]);
 }
 for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true}]){

@@ -14,21 +14,23 @@ function files(dir,prefix=''){
 }
 // Generated from the actual static build, independently checked by audit-dist.
 export function offlineShellSource(dist,paths=files(dist)){
- const entries=paths.filter(shellFile).sort().map(rel=>[rel,'h'+digest(readFileSync(path.join(dist,rel)))]);
- if(!entries.some(([rel])=>rel==='index.html')||!entries.some(([rel])=>rel==='main.js'))throw new Error('オフライン起動に必要なアプリ本体がありません。');
+ // Name the public checksum explicitly, rather than pairing a filename
+ // (which can contain arbitrary chunk-hash letters) with an unlabeled digest.
+ const entries=paths.filter(shellFile).sort().map(rel=>({path:rel,sha256:digest(readFileSync(path.join(dist,rel)))}));
+ if(!entries.some(entry=>entry.path==='index.html')||!entries.some(entry=>entry.path==='main.js'))throw new Error('オフライン起動に必要なアプリ本体がありません。');
  const manifest=JSON.stringify(entries);
  const code=`/* Generated static Payroll shell. No Graph, PDF or authentication response caching. */
 const entries=${manifest};
 const root=new URL(self.registration.scope);
 const prefix='payroll-static-shell-v1:'+root.pathname+':';
 const name=prefix+"h__PAYROLL_BUILD_HASH__";
-const assets=new Map(entries.map(([rel,hash])=>[new URL(rel,root).href,hash]));
+const assets=new Map(entries.map(({path,sha256})=>[new URL(path,root).href,sha256]));
 const home=new URL('index.html',root).href;
 async function verified(url,hash){
  const response=await fetch(url,{cache:'reload',credentials:'omit',redirect:'error'});
  if(!response.ok||response.type==='opaque'||response.url!==url)throw new Error('Static asset unavailable');
  const bytes=await response.clone().arrayBuffer();
- const actual='h'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+ const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
  if(actual!==hash)throw new Error('Static asset version mismatch');
  return response;
 }

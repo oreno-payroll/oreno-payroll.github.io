@@ -50,7 +50,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("scope.on(window,'beforeunload'"));
  const foreground=dashboard.slice(dashboard.indexOf('function recheckOnReturn(',finish),dashboard.indexOf('// Back/forward cache',finish));
  const body=stripTypeScriptTypes(controls+dashboard.slice(begin,finish)+foreground,{mode:'strip'})+
-  '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading,cacheAccess});globalThis.phase5Restore=restoreCachedDashboard;globalThis.phase5UpdateDeletion=updateDeletionControls;globalThis.phase5Return=recheckOnReturn;globalThis.phase5Forecast=changeForecastDisplay;';
+  '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading,cacheAccess,dashboardLoadedYears});globalThis.phase5Restore=restoreCachedDashboard;globalThis.phase5UpdateDeletion=updateDeletionControls;globalThis.phase5Return=recheckOnReturn;globalThis.phase5Forecast=changeForecastDisplay;';
  const indicator={textContent:'',dataset:{}};
  const button={disabled:false,dataset:{recordId:'17'}};
  const refresh={disabled:false};
@@ -63,7 +63,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
  let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={annualForecastReferenceYears,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},tryDashboardReconnect:async()=>false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
+ const ctx={annualForecastReferenceYears,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},recordSignature:r=>JSON.stringify(r),isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
@@ -134,7 +134,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  failSelection=true;const priorRows=ctx.saved,priorRenders=renders;
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(ctx.displayedYear,2026);assert.equal(ctx.yearSelect.value,'2026');assert.equal(ctx.saved,priorRows);
- assert.equal(renders,priorRenders+1,'failed selection renders only the previous complete view');
+ assert.equal(renders,priorRenders,'failed selection keeps the existing complete DOM');
  assert.equal(ctx.phase5State().dashboardStale,false);assert.equal(button.disabled,false);assert.equal(sideZipButton.disabled,false);assert.equal(indicator.dataset.freshness,'verified');
  failSelection=false;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(ctx.displayedYear,2024);assert.equal(ctx.yearSelect.value,'2024');assert.deepEqual(Array.from(ctx.registeredYears),['2023','2024','2025','2026']);
@@ -185,8 +185,25 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const readsBeforeToggle=remoteCalls;ctx.forecastToggle.checked=false;ctx.phase5Forecast();ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,readsBeforeToggle);
  await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});assert.equal(ctx.displayedYear,2026);
  resolveRemote();await livePending;assert.equal(ctx.displayedYear,2026,'late sync must preserve newer live selection');assert.equal(ctx.saved[0].id,327);assert.equal(ctx.forecastToggle.checked,true,'late sync must preserve the local forecast choice');
+ // A successful refresh of exactly the same records and coverage updates the
+ // freshness/mutation controls without rebuilding the currently displayed DOM.
+ const unchanged=ctx.saved,unchangedYears=ctx.registeredYears,unchangedCoverage=ctx.phase5State().dashboardLoadedYears,unchangedDirectory=ctx.employerDirectory;
+ Object.assign(ctx,{loadRecordSummaries:opts=>{remoteCalls++;return new Promise(resolve=>{resolveRemote=()=>{opts.onRegisteredYears([...unchangedYears].reverse());opts.onLoadedYears([...unchangedCoverage].reverse());opts.onEmployerDirectory(unchangedDirectory);resolve(structuredClone(unchanged));};});}});
+ const unchangedRenders=renders;
+ ctx.visibleCounts.main=100;ctx.forecastPanel.open=true;
+ const samePending=ctx.phase5Refresh(true);
+ assert.equal(renders,unchangedRenders);assert.equal(button.disabled,true);
+ resolveRemote();await samePending;
+ assert.equal(renders,unchangedRenders,'unchanged verified sync must not replace data DOM');
+ assert.equal(ctx.visibleCounts.main,100);assert.equal(ctx.forecastPanel.open,true);assert.equal(button.disabled,false);assert.equal(indicator.dataset.freshness,'verified');
+ // An unconfirmed remote read must not replace a prior valid observation.
+ assert.equal(await ctx.phase5Restore(),true);
+ Object.assign(ctx,{loadRecordSummaries:async opts=>{opts.onUnconfirmedDisplay(()=>true);return [{id:999,form:{job:'main'}}];}});
+ const beforeUnconfirmed=renders;
+ await ctx.phase5Refresh(true);
+ assert.equal(ctx.saved,cacheRows);assert.equal(ctx.phase5State().cacheAccess,access);assert.equal(renders,beforeUnconfirmed);assert.equal(indicator.dataset.freshness,'stale');assert.equal(button.disabled,true);
  Object.assign(ctx,{loadRecordSummaries:opts=>{remoteCalls++;assert.equal(opts.background,access);return new Promise((resolve,reject)=>{rejectRemote=reject;});}});
- assert.equal(await ctx.phase5Restore(),true);const denied=ctx.phase5Refresh(true);rejectRemote(Error('revoked'));await denied;
+ const denied=ctx.phase5Refresh(true);rejectRemote(Error('revoked'));await denied;
  assert.equal(revocations,1);assert.equal(ctx.saved.length,0);assert.equal(ctx.phase5State().dashboardHasView,false);assert.equal(indicator.dataset.freshness,'unavailable');
 
 }

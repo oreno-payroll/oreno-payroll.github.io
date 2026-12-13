@@ -275,7 +275,7 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
  try{await app.acquireTokenRedirect({scopes:SCOPES,account:user,...(user.loginHint||user.username?{loginHint:user.loginHint||user.username}:{})});}
  catch(error){clearRedirectIntent(id);throw error;}
 }
-/** A dashboard may recover its pinned account, including when a local view is visible.
+/** A dashboard without a local view may recover its pinned account.
  * A time-bounded redirect cooldown prevents loops without tying future Microsoft
  * recovery to successful OneDrive synchronization. Old boolean markers expire. */
 async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown,canNavigate:()=>boolean):Promise<boolean>{
@@ -295,12 +295,6 @@ async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown
   else await app.loginRedirect({scopes:SCOPES});
   return true;
  }catch{clearRedirectIntent(id);return false;}
-}
-/** Only the active dashboard invokes this after a failed non-interactive read.
- * No background token/Graph caller or editor can initiate an interactive redirect. */
-export async function tryDashboardReconnect(error:unknown,canNavigate:()=>boolean):Promise<boolean>{
- const app=msal;
- return app?tryStartupReconnect(app,account(app),error,canNavigate):false;
 }
 /** A verified live dashboard may release the cooldown early. Without it, the cooldown expires independently. */
 export function completeDashboardReconnect():void {

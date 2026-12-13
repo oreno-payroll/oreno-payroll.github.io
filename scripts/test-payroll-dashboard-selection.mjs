@@ -120,7 +120,7 @@ drillCtx.dashboardStale=true;request=undefined;drillCtx.open('total','taxable',f
 console.log('PASS: dashboard period/income/list separation, all-period ZIP, actual and forecast taxable amounts, missing values, employer forecast and global switches');
 // Exercise the actual forecast explanation renderer, not a duplicated formatter.
 const explanationSource=src.slice(src.indexOf('function renderForecastExplanation('),src.indexOf('/** Reuse the actual aggregation rules'));
-const domNode=()=>({textContent:'',children:[],append(...nodes){this.children.push(...nodes);},replaceChildren(){this.children=[];}});
+const domNode=()=>({textContent:'',children:[],append(...nodes){this.children.push(...nodes);},replaceChildren(){this.children=[];},querySelector(){return this.children.find(node=>node.className==='forecast-methodology')??null;}});
 const forecastDetails=domNode();
 const explanationCtx={forecastPanel:{},forecastDetails,forecastStatus:{},periodMode:'fiscal',bonusToggle:{checked:true},SALARY_FORECAST_LABELS:{latest:'latest'},yen:n=>`${n}円`,document:{createElement:domNode}};
 runInNewContext(stripTypeScriptTypes(explanationSource,{mode:'strip'})+'\nglobalThis.renderExplanation=renderForecastExplanation;',explanationCtx);
@@ -133,7 +133,10 @@ for(const mode of ['fiscal','calendar']){
   const bonusEstimates=values.map((v,i)=>makeEstimate(v,i,'bonus',partial));
   const main={salaryMethod:'latest',sampleMonths:['2026-09'],pendingMonths:estimates.map(e=>e.month),estimates,bonusEstimates,bonusMonths:[10,11],bonusSampleMonth:'2026-09'};
   const side={salaryMethod:'latest',reason:'対象なし',bonusEstimates:[],bonusMonths:[],estimates:[]};
+  const previousMethodology=forecastDetails.querySelector();
+  if(previousMethodology)previousMethodology.open=true;
   explanationCtx.renderExplanation({jobs:{main,side},estimates:[...estimates,...bonusEstimates]});
+  assert.equal(forecastDetails.querySelector().open,Boolean(previousMethodology),'a refreshed explanation keeps its expanded state');
   const rows=forecastDetails.children.filter(e=>e.className==='forecast-job-row');
   assert.ok(rows[0].children[1].textContent.includes(`${period}への加算 ${expected}｜参照`));
   assert.ok(rows[1].children[1].textContent.includes(`額面合計 ${expected}｜1回`));

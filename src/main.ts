@@ -7,7 +7,7 @@ import { safePdfFileName } from './storage/fileNaming';
 import { preparePdfHandoff } from './pdf/handoff';
 import { observePdfSender,beginPerfOperation } from './cloud/perf';
 import {readNavigationParams,replaceNavigationParams,migrateLegacyNavigation} from './ui/navigationParams';
-import { capturePdfHandoffAuthorization,captureOperationAuthorization,readCachedDashboard,isCachedDisplayRevoked,isCachedDisplayReauth,revokeDashboardAccess,reconnectMicrosoftAccount,tryDashboardReconnect,completeDashboardReconnect,cloudVault,type CachedDashboardAccess } from './cloud/auth';
+import { capturePdfHandoffAuthorization,captureOperationAuthorization,readCachedDashboard,isCachedDisplayRevoked,isCachedDisplayReauth,revokeDashboardAccess,reconnectMicrosoftAccount,completeDashboardReconnect,cloudVault,type CachedDashboardAccess } from './cloud/auth';
 /** 給与ダッシュボード：OneDrive暗号化保管庫の解析JSONから集計する。 */
 import { deleteRecords, getOriginalForVerifiedEdit, getOriginalForBatchExport, loadRecordSummaries, assertSummaryDisplayCurrent, recordSignature, type SavedPayrollRecord, type SavedPayrollSummary } from './storage/payrollStore';
 import {PayrollPartialSuccessError} from './storage/operationError';
@@ -237,6 +237,7 @@ function updateYearOptions(): void {
 }
 function renderForecastExplanation(plan: AnnualForecast | CalendarForecast): void {
   forecastPanel.hidden = false;
+  const methodologyOpen=forecastDetails.querySelector<HTMLDetailsElement>('details.forecast-methodology')?.open??false;
   forecastDetails.replaceChildren();
   const salaryCount = plan.jobs.main.estimates.length + plan.jobs.side.estimates.length;
   const bonusCount = plan.jobs.main.bonusEstimates.length + plan.jobs.side.bonusEstimates.length;
@@ -249,6 +250,7 @@ function renderForecastExplanation(plan: AnnualForecast | CalendarForecast): voi
     : '通常給与は最後の実績支給月の翌月と現在月の遅い方から12月まで、勤務先ごとに設定した方法で推計します。現在月より前の未登録給与月は補完しません。立替経費は繰り返し計上しません。賞与は支給予定月が未登録の場合に、最新の通常給与1件から交通費・立替経費を除いた参考額を加算します。業績給は含めません。';
   const methodology = document.createElement('details');
   methodology.className = 'forecast-methodology';
+  methodology.open=methodologyOpen;
   const methodologyTitle = document.createElement('summary');
   methodologyTitle.textContent = '計算方法・注意事項';
   methodology.append(methodologyTitle, explanation);
@@ -607,6 +609,7 @@ let dashboardStale=false;
 let cacheAccess:CachedDashboardAccess|null=null;
 let cacheSelectionRevision=0;
 let dashboardLoadedYears:string[]=[];
+let dashboardRenderedDay='';
 let lastDashboardAttempt=0;
 let lastDashboardAttemptEpoch='';
 let networkRestoredDuringRead=false;
@@ -650,7 +653,7 @@ async function restoreCachedDashboard():Promise<boolean>{
  const access=await readCachedDashboard();if(!scope.active||!access?.current()||epoch!==mutationEpoch()||hadView&&(dashboardLoading||deletionBusy()||exportingSideZip||cacheAccess))return false;
  cacheAccess=access;saved=cachedDisplayRecords(access.snapshot);registeredYears=[...access.snapshot.years];dashboardLoadedYears=access.snapshot.annual.map(item=>item.year);employerDirectory=access.snapshot.directory;legacyDirectory=legacyEmployers(saved,employerDirectory);
  dashboardHasView=true;dashboardStale=true;dashboardMutationEpoch=mutationEpoch();
- updateYearOptions();yearSelect.value=String(displayedYear);persistPeriodSelection();render();updatePeriodControls();setCacheFreshness('rechecking');
+ updateYearOptions();yearSelect.value=String(displayedYear);persistPeriodSelection();render();dashboardRenderedDay=new Date().toDateString();updatePeriodControls();setCacheFreshness('rechecking');
  return true;
 }
 function updatePeriodControls():void{
@@ -670,7 +673,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   }
   if(dashboardLoading||dashboardReconnecting||deletionBusy()||exportingSideZip)return;
   const cached=cacheAccess,selectionRevision=cacheSelectionRevision;
-  let repeatSelection=false,redirectStarted=false;
+  let repeatSelection=false;
   const hadView=dashboardHasView;
   const silent=hadView&&!selection&&!completion;
   lastDashboardAttempt=Date.now();lastDashboardAttemptEpoch=mutationEpoch();
@@ -725,27 +728,58 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     if(!accepted&&!unconfirmed)await assertSummaryDisplayCurrent(cached??undefined,silent);
     if(unconfirmed&&(!authorized()||!unconfirmed()))throw new Error('明細の読み込み中に保管庫が変更されました。');
     if(!scope.active)return;
-    if(hadView&&selectionAuthEpoch!==authEpoch()){clearCachedDashboard();return;}
+    if(hadView&&(selectionAuthEpoch!==authEpoch()||!authorized())){clearCachedDashboard();return;}
     if(accepted&&!accepted.isCurrent()||nextEpoch!==mutationEpoch())throw new Error('明細の読み込み中にデータが更新されました。最新データを確認してください。');
     if(cached){
       if(!cached.current()||cacheAccess!==cached){if(cacheAccess===cached)clearCachedDashboard();return;}
     }
     if(accepted)loadedYears=accepted.years;
+    // A failed final confirmation must not displace an already usable observation.
+    if(unconfirmed&&hadView){
+      dashboardStale=true;setCacheFreshness('stale');
+      if(manualRefresh)appStatus.show('warning','データを取得しましたが、最新状態の確認に失敗しました。',false,{record:false});
+      return;
+    }
     if(selectionRevision!==cacheSelectionRevision&&!hasForecastCoverage(nextYears,loadedYears,displayedYear,periodMode)){repeatSelection=true;dashboardStale=true;return;}
+    const selectionChanged=selectionRevision===cacheSelectionRevision&&(displayedYear!==preferred||periodMode!==nextMode);
+    // Compare the existing record contract rather than the cache/remote object
+    // shape (or parallel shard completion order). Keep event handlers and DOM
+    // intact when only the freshness/authorization state has changed.
+    const displayDay=new Date().toDateString();
+    const sameData=hadView&&!selectionChanged&&dashboardRenderedDay===displayDay&&
+      JSON.stringify(saved.map(recordSignature).sort())===JSON.stringify(nextSaved.map(recordSignature).sort())&&
+      JSON.stringify([...registeredYears].sort())===JSON.stringify([...nextYears].sort())&&
+      JSON.stringify([...dashboardLoadedYears].sort())===JSON.stringify([...loadedYears].sort())&&
+      JSON.stringify(employerDirectory)===JSON.stringify(nextDirectory);
     saved=nextSaved;registeredYears=nextYears;dashboardLoadedYears=loadedYears;employerDirectory=nextDirectory;legacyDirectory=legacyEmployers(saved,employerDirectory);
     if(selectionRevision===cacheSelectionRevision){displayedYear=preferred;periodMode=nextMode;}
     if(!unconfirmed)cacheAccess=null;
     const reconnect=document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect');if(reconnect)reconnect.hidden=true;
-    if(selection){visibleCounts.main=50;visibleCounts.side=50;}
+    if(selectionChanged){visibleCounts.main=50;visibleCounts.side=50;}
     yearSelect.disabled = false;
     bonusToggle.disabled = false;
     forecastToggle.disabled = false;
     periodLabel.removeAttribute('role');
     periodLabel.style.removeProperty('color');
     dashboardStale=Boolean(unconfirmed);
-    updateYearOptions();yearSelect.value=String(displayedYear);
-    persistPeriodSelection();
-    render();
+    if(!sameData){
+      // Capture the position at commit time, not at sync start: the user may
+      // have scrolled or changed filters while OneDrive was responding.
+      const preservePosition=hadView&&!selectionChanged&&typeof window!=='undefined';
+      const scrollY=preservePosition?window.scrollY:0;
+      let visibleRow:{id:string|undefined;top:number}|undefined;
+      if(preservePosition)for(const button of Array.from(document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]'))){
+        const bounds=button.closest('li')?.getBoundingClientRect();
+        if(bounds&&bounds.bottom>0&&bounds.top<window.innerHeight){visibleRow={id:button.dataset.recordId,top:bounds.top};break;}
+      }
+      updateYearOptions();yearSelect.value=String(displayedYear);
+      persistPeriodSelection();render();dashboardRenderedDay=displayDay;
+      if(preservePosition){
+        const row=visibleRow&&Array.from(document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]')).find(button=>button.dataset.recordId===visibleRow.id)?.closest('li');
+        const delta=row&&visibleRow?row.getBoundingClientRect().top-visibleRow.top:scrollY-window.scrollY;
+        if(delta)window.scrollBy({top:delta,behavior:'instant'});
+      }
+    }
     dashboardHasView=true;updatePeriodControls();
     dashboardMutationEpoch=nextEpoch;
     if(unconfirmed){
@@ -762,14 +796,8 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     else if(completion?.kind==='success')appStatus.show(completion.kind,completion.message,false,{record:false});
   } catch (error) {
     if(!scope.active)return;
-    // On this screen only, recover the same pinned Microsoft account. The
-    // operation must still own the visible view; never interrupt an active dialog.
-    if(hadView&&!selection&&!completion&&isCachedDisplayReauth(error)&&!isCachedDisplayRevoked(error)&&authorized()&&(!cached||cached.current())){
-      const canNavigate=()=>scope.active&&authorized()&&(!cached||cached.current())&&!deletionBusy()&&!exportingSideZip&&!dashboardReconnecting&&!document.querySelector('dialog[open],#payroll-cloud-gate');
-      redirectStarted=await tryDashboardReconnect(error,canNavigate);
-      if(redirectStarted)return;
-      if(!scope.active)return;
-    }
+    // With a visible dashboard, token recovery is non-interactive. Only the
+    // existing reconnect button can start a full-page OAuth flow.
     if(cached){
       if(isCachedDisplayRevoked(error)||!cached.current()){
         if(isCachedDisplayRevoked(error)&&cacheAccess===cached&&selectionAuthEpoch===authEpoch()){cached.revoke();revokeDashboardAccess();}
@@ -779,10 +807,10 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       if(manualRefresh)appStatus.show('error',isCachedDisplayReauth(error)?'Microsoftアカウントへの再接続が必要です。':'最新データを確認できませんでした。通信状態を確認して再試行してください。',false,{reason:noticeReason(error)});
       return;
     }
-    if(hadView&&selectionAuthEpoch!==authEpoch()){clearCachedDashboard();return;}
+    if(hadView&&(selectionAuthEpoch!==authEpoch()||!authorized())){clearCachedDashboard();return;}
     if(hadView&&isCachedDisplayRevoked(error)){revokeDashboardAccess();clearCachedDashboard();setCacheFreshness('unavailable',true);return;}
     console.error('保存済み明細を読み込めませんでした。');
-    appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
+    if(!hadView||manualRefresh||selection||completion)appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
     // A failed additional display read leaves the previous authenticated coverage intact.
     let keepView=Boolean(selectionAuthorized?.()&&selectionAuthEpoch===authEpoch()&&!dashboardStale&&dashboardMutationEpoch===mutationEpoch());
     if(keepView){
@@ -797,7 +825,6 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     if(dashboardHasView){
       // Preserve the previous selection; only invalidated data becomes read-only.
       yearSelect.disabled=false;bonusToggle.disabled=false;forecastToggle.disabled=false;
-      render();
       sideZipButton.disabled=true;
     }else{
       periodLabel.textContent = `保存済み明細の読み込みに失敗しました。OneDriveへの接続と暗号化保管庫をご確認ください。${error instanceof Error ? ` (${error.message})` : ''}`;
@@ -817,7 +844,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     if(dashboardHasView&&!dashboardStale&&!repeatSelection)
       sideZipButton.disabled=exportingSideZip||selectedPeriodRecords().every(item=>item.form.job!=='side');
     const retryNetwork=networkRestoredDuringRead;networkRestoredDuringRead=false;
-    if(!redirectStarted&&(repeatSelection&&dashboardHasView&&(!cacheAccess||cacheAccess.current())||retryNetwork&&dashboardHasView&&dashboardStale))void refreshDashboard(true);
+    if(repeatSelection&&dashboardHasView&&(!cacheAccess||cacheAccess.current())||retryNetwork&&dashboardHasView&&dashboardStale&&document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect')?.hidden!==false)void refreshDashboard(true);
     }
   }
 }

@@ -109,16 +109,28 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ // Save the identity of the displayed row and the current scroll position,
+ // after the user's latest interaction, not the position at startup.
+ await page.evaluate(()=>{
+  document.querySelector('#monthly-registration').open=true;
+  window.syntheticCacheRow=document.querySelector('#main-records .statement-item');
+ });
+ await page.locator('#main-records .statement-item').scrollIntoViewIfNeeded();
+ const beforeAuthFailure=await page.evaluate(()=>window.scrollY);
  await page.evaluate(()=>window.syntheticCacheAuth.fail('login_required'));
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await expect(page.locator('#monthly-registration')).toHaveJSProperty('open',true);
+ expect(await page.evaluate(()=>window.syntheticCacheRow===document.querySelector('#main-records .statement-item'))).toBe(true);
+ expect(Math.abs(await page.evaluate(()=>window.scrollY)-beforeAuthFailure)).toBeLessThanOrEqual(2);
  await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
- expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  // The primary refresh button now recovers the already known auth failure
  // using the same explicit redirect route, without another silent request.
  await page.locator('#payroll-refresh-data').click();
- await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(2);
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.reload();

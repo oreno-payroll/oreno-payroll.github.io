@@ -177,7 +177,7 @@ export async function exerciseDisplayCache(){
 
 /** Seed only authenticated synthetic display observations, exactly as an earlier
  * successful sync would. The startup under test is the real built dashboard. */
-export async function seedDashboardDisplayCache(){
+export async function seedDashboardDisplayCache(complete=false){
  const api=await import('/__payroll-display-cache-test.js');
  const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',account='synthetic-account-a';
  const scope=id+':'+account,salt=api.createSalt(),key=await api.deriveKey('synthetic-startup-cache-only',salt);
@@ -189,5 +189,6 @@ export async function seedDashboardDisplayCache(){
  const version={id:'synthetic-index',etag:'synthetic-v1',size:100};
  const make=(year,gross)=>({id:Number(year),fileName:`synthetic-${year}.pdf`,originalId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',originalMonth:year+'-11',pdfSize:12,pdfType:'application/pdf',savedAt:year+'-11-27',pages:1,warningsAcknowledged:true,form:{job:'main',kind:'salary',targetMonth:year+'-11',paymentDate:year+'-11-27',gross,net:gross}});
  const annual=[['2024','65432'],['2026','123456']].map(([year,gross])=>({year,version:{...version,id:'synthetic-'+year},document:{format:'payroll-annual-v1',records:[make(year,gross)],deleted:[]}}));
+ if(complete)annual.push({year:'2025',version:{...version,id:'synthetic-2025'},document:{format:'payroll-annual-v1',records:[],deleted:[]}});
  if(!lease||!await api.publishDisplayCache(lease.lease,{confirmedAt:Date.now(),years:['2024','2025','2026'],directory:[],indexVersion:version,annual},()=>true))throw Error('synthetic cache seed failed');
 }

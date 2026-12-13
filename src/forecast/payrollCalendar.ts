@@ -28,3 +28,9 @@ export function salaryPaymentLag(form: { targetMonth?: string; paymentDate?: str
   const lag = payment - target;
   return lag >= 0 && lag <= 2 ? lag : null;
 }
+
+/** Current fiscal forecasts use a fixed, bounded target-year history. The
+ * preceding fiscal year covers the six-month sample across the April boundary. */
+export function annualForecastReferenceYears(year:number):string[] {
+ return [String(year),String(year-1)];
+}

@@ -70,6 +70,7 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
   async acquireTokenRedirect({account}){if(account.homeAccountId!==a.homeAccountId)throw Error('wrong account');window.syntheticCacheAuth.redirects++;throw Error('synthetic redirect unavailable');}
  }
  `}));
+ await page.clock.setFixedTime(new Date(2026,11,13,12));
  await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache);
  await page.goto('/index.html#mode=fiscal&year=2026');
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
@@ -79,6 +80,12 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  await expect(page.locator('#main-records [data-record-id]')).toBeDisabled();
  await expect(page.locator('#fiscal-year')).toBeEnabled();
+ await page.locator('#include-forecast').check();
+ await expect(page.locator('#total-gross')).toHaveText('123,456円');
+ await expect(page.locator('#fiscal-period')).toContainText('見込みデータ未取得');
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(1);
+ await page.locator('#include-forecast').uncheck();
+ await expect(page.locator('#fiscal-period')).not.toContainText('見込みデータ未取得');
  await page.locator('#fiscal-year').selectOption('2024');
  await expect(page.locator('#total-gross')).toHaveText('65,432円');
  await page.locator('#fiscal-year').selectOption('2025');
@@ -128,7 +135,7 @@ test.describe('offline installed app shell',()=>{
   const bundle=await build({stdin:{contents:"export * from './src/cloud/crypto.ts'; export * from './src/cloud/rememberedBrowser.ts'; export * from './src/cloud/displayCache.ts';",resolveDir:fileURLToPath(new URL('../',import.meta.url))},bundle:true,format:'esm',platform:'browser',target:'es2022',write:false});
   await page.route('**/__payroll-display-cache-test.js',route=>route.fulfill({contentType:'application/javascript',body:bundle.outputFiles[0].text}));
   await page.route('**/__payroll-display-cache.html',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic cache seed</title>'}));
-  await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache);
+  await page.goto('/__payroll-display-cache.html');await page.evaluate(seedDashboardDisplayCache,true);
   // Published HTTPS auto-registers. Register the same production worker
   // explicitly on the isolated HTTP loopback origin for this E2E.
   await page.evaluate(async()=>{await navigator.serviceWorker.register('/payroll-app-sw.js',{updateViaCache:'none'});});
@@ -146,11 +153,18 @@ test.describe('offline installed app shell',()=>{
   expect(stored.every(name=>!/(?:\.pdf$|\.enc$|__payroll|\/auth\/|\/view\/)/.test(name))).toBe(true);
   await page.close();await context.setOffline(true);
   const cold=await context.newPage();
+  await cold.clock.setFixedTime(new Date(2026,11,13,12));
   const response=await cold.goto('/index.html#mode=fiscal&year=2026');
   expect(response?.fromServiceWorker()).toBe(true);
   expect(await cold.evaluate(()=>navigator.onLine)).toBe(false);
   await expect(cold.locator('#total-gross')).toHaveText('123,456円');
   await expect(cold.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
+  await cold.locator('#include-forecast').check();await expect(cold.locator('#total-gross')).toHaveText('617,280円');
+  await cold.locator('#include-forecast').uncheck();await expect(cold.locator('#total-gross')).toHaveText('123,456円');
+  await cold.locator('#mode-calendar').click();await expect(cold.locator('#total-gross')).toHaveText('123,456円');
+  await cold.locator('#include-forecast').check();await expect(cold.locator('#total-gross')).toHaveText('246,912円');
+  await cold.locator('#include-forecast').uncheck();await expect(cold.locator('#total-gross')).toHaveText('123,456円');
+  await cold.locator('#mode-fiscal').click();
   await cold.locator('#fiscal-year').selectOption('2024');
   await expect(cold.locator('#total-gross')).toHaveText('65,432円');
   await expect(cold.locator('#payroll-cloud-gate')).toHaveCount(0);
@@ -190,7 +204,7 @@ test('PWA manifest and app icons resolve on all application pages',async({page})
   const logo=document.querySelector('img.brand__icon');
   if(!logo||logo.src!==document.querySelector('link[rel="icon"][type="image/svg+xml"]').href)throw Error('Header and favicon differ');
   await logo.decode();
-  if(logo.naturalWidth!==100||logo.naturalHeight!==100||logo.getBoundingClientRect().width!==39||logo.getBoundingClientRect().height!==39)throw Error('Header icon dimensions mismatch');
+  if(logo.naturalWidth!==100||logo.naturalHeight!==100||logo.getBoundingClientRect().width!==32||logo.getBoundingClientRect().height!==32)throw Error('Header icon dimensions mismatch');
   const url=document.querySelector('link[rel="manifest"]').href;
   const response=await fetch(url);if(!response.ok)throw Error('Manifest request failed');
   const manifest=await response.json();
@@ -334,7 +348,7 @@ test('dark-mode control persists across page reload', async ({ page }) => {
   await page.reload();
   await expect(page.locator('[data-theme-toggle]').first()).toHaveAttribute('aria-pressed', after);
   await expect(page.locator('img.brand__icon')).toHaveAttribute('src','./favicon.svg');
-  await expect(page.locator('img.brand__icon')).toHaveCSS('width','39px');
+  await expect(page.locator('img.brand__icon')).toHaveCSS('width','32px');
   const viewport = page.viewportSize();
   const nav = page.getByRole('navigation', { name: 'メインナビゲーション' });
   for (const width of [320,390,1280]) {
@@ -2904,20 +2918,22 @@ function auditDashboardUiFixtureScript(stripTypeScriptTypes){
  const toast=document.createElement('output');toast.id='fixture-toast';document.body.append(toast);
  const appStatus={element:toast,begin:()=>({generation:0}),show:(kind,m)=>{toast.dataset.state=kind;toast.textContent=m;},clear(){}};
  const notificationGeneration=()=>0,noticeReason=()=>undefined,authEpoch=()=> 'fixture',mutationEpoch=()=>epoch,capturePdfHandoffAuthorization=()=>()=>valid,captureOperationAuthorization=()=>()=>valid;
- const currentPeriodYear=()=>2026,currentFiscalYear=()=>2026,deletionBusy=()=>false,legacyEmployers=()=>[],persistPeriodSelection=()=>{},takeNavigationNotice=()=>null,navigationFeedback=()=>null,dashboardFreshnessLabel=x=>x;
+ const currentPeriodYear=()=>2026,currentFiscalYear=()=>2026,annualForecastReferenceYears=year=>[String(year),String(year-1)],deletionBusy=()=>false,legacyEmployers=()=>[],persistPeriodSelection=()=>{},takeNavigationNotice=()=>null,navigationFeedback=()=>null,dashboardFreshnessLabel=x=>x;
  const isCachedDisplayRevoked=()=>false,isCachedDisplayReauth=()=>false,completeDashboardReconnect=()=>{};
  const hasDisplayCoverage=(years,loaded,year,allYears)=>allYears?years.every(y=>loaded.includes(y)):!years.includes(String(year))||loaded.includes(String(year));
  let pauseRead=false,releaseRead;
  const selectedPeriodRecords=()=>saved,recordSignature=r=>String(r.id),assertSummaryDisplayCurrent=async()=>{if(!valid)throw Error('locked');};
- const loadRecordSummaries=async opts=>{if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');if(pauseRead)await new Promise(r=>{releaseRead=r;});opts.onRegisteredYears(['2024','2026']);opts.onLoadedYears(['2024','2026']);return [record];};
+ let loadCalls=0;const loadRecordSummaries=async opts=>{loadCalls++;if(!opts)throw Error('unexpected full inventory');if(fail)throw Error('synthetic missing year');if(pauseRead)await new Promise(r=>{releaseRead=r;});opts.onRegisteredYears(['2024','2026']);opts.onLoadedYears(['2024','2026']);return [record];};
  const getOriginalForBatchExport=async()=>{await new Promise(r=>{releaseZip=r;});return new Blob(['synthetic']);};
  const createSidePdfZip=async()=>{if(lockDuringZip)valid=false;return new Blob(['synthetic']);};
  const originalClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download)downloads++;else originalClick.call(this);};
  const updateYearOptions=()=>{yearSelect.replaceChildren();for(const y of registeredYears){const o=document.createElement('option');o.value=y;o.textContent=y;yearSelect.append(o);}};
- const render=()=>{const periodRecords=selectedPeriodRecords();${section('  const exportCount =','  const forecast =')}renderList('main',[]);renderList('side',[]);updateDeletionControls();};
+ const forecastPanel=required('#forecast-panel');
+ const render=()=>{const periodRecords=selectedPeriodRecords();${section('  const exportCount =','  const forecastReady =')}renderList('main',[]);renderList('side',[]);updateDeletionControls();};
  `+section('function updateDeletionControls()',"scope.on(window,'beforeunload'")+section('function renderList(', '  // Keep slips in month order')+'}\n'+section("sideZipButton.addEventListener('click'",'function updateYearOptions()')+section("let dashboardMutationEpoch='';",'// Foreground events')+`
- yearSelect.addEventListener('change',()=>{const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);void refreshDashboard(false,undefined,undefined,{year,mode:periodMode,forecast:false});});
- window.auditDashboard={ready:false,pauseRead:()=>{pauseRead=true;},releaseRead:()=>{pauseRead=false;releaseRead();},get readPaused(){return Boolean(pauseRead&&releaseRead);},setFail:()=>{fail=true;},lockZip:()=>{lockDuringZip=true;},releaseZip:()=>releaseZip(),get downloads(){return downloads;},get loading(){return dashboardLoading;},get exporting(){return exportingSideZip;},get valid(){return valid;}};
+ yearSelect.addEventListener('change',()=>{const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);void refreshDashboard(false,undefined,undefined,{year,mode:periodMode});});
+ forecastToggle.addEventListener('change',changeForecastDisplay);
+ window.auditDashboard={ready:false,get loadCalls(){return loadCalls;},pauseRead:()=>{pauseRead=true;},releaseRead:()=>{pauseRead=false;releaseRead();},get readPaused(){return Boolean(pauseRead&&releaseRead);},setFail:()=>{fail=true;},lockZip:()=>{lockDuringZip=true;},releaseZip:()=>releaseZip(),get downloads(){return downloads;},get loading(){return dashboardLoading;},get exporting(){return exportingSideZip;},get valid(){return valid;}};
  scope.blockWhile(()=>deletionBusy()||exportingSideZip);
  void refreshDashboard().then(()=>{window.auditDashboard.ready=true;});
  })();`,{mode:'strip'});
@@ -2928,12 +2944,16 @@ test('audit dashboard keeps previous year usable and guards selected PDF ZIP',as
  await page.goto('/index.html');await expect.poll(()=>page.evaluate(()=>window.auditDashboard?.ready??false)).toBe(true);
  await expect(page.locator('#main-records')).toContainText('この期間の明細はありません');
  await expect(page.locator('#side-records')).toContainText('条件に一致する明細はありません');
+ const before=await page.evaluate(()=>window.auditDashboard.loadCalls);
+ await page.locator('#include-forecast').check();await page.locator('#include-forecast').uncheck();
+ expect(await page.evaluate(()=>window.auditDashboard.loadCalls)).toBe(before);
  await page.evaluate(()=>window.auditDashboard.pauseRead());await page.locator('#payroll-refresh-data').click();
  await expect.poll(()=>page.evaluate(()=>window.auditDashboard.readPaused)).toBe(true);
+ await page.locator('#include-forecast').check();
  await expect(page.locator('#fiscal-year')).toBeEnabled();await page.locator('#fiscal-year').selectOption('2024');
  await expect(page.locator('#fiscal-year')).toHaveValue('2024');await page.evaluate(()=>window.auditDashboard.releaseRead());
  await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
- await expect(page.locator('#fiscal-year')).toHaveValue('2024');await page.locator('#fiscal-year').selectOption('2026');
+ await expect(page.locator('#fiscal-year')).toHaveValue('2024');await expect(page.locator('#include-forecast')).toBeChecked();await page.locator('#include-forecast').uncheck();await page.locator('#fiscal-year').selectOption('2026');
  await expect.poll(()=>page.evaluate(()=>window.auditDashboard.loading)).toBe(false);
  await page.evaluate(()=>window.auditDashboard.setFail());await page.locator('#fiscal-year').selectOption('2024');
  await expect(page.locator('#fixture-toast')).toContainText('synthetic missing year');await expect(page.locator('#fiscal-year')).toHaveValue('2026');

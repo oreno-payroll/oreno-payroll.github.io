@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
+import {annualForecastReferenceYears} from '../src/forecast/payrollCalendar.ts';
 const source=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const main=source('src/main.ts'),edit=source('src/edit.ts');
 assert.doesNotMatch(main+edit,/pendingDeletion|deletionPending|commitPendingDeletion/);
@@ -45,13 +46,13 @@ console.log('PASS: immediate confirm, cancellation, stale/auth rejection, double
 // Use the actual home rendering path. Only a current, successful deletion
 // bypasses the cloud reload; the same render path updates the empty state,
 // employer labels, filters, totals and freshness metadata.
-const refreshSource=main.slice(main.indexOf('async function refreshDashboard('),main.indexOf('// Foreground events'));
+const refreshSource=main.slice(main.indexOf('function dashboardReadYears('),main.indexOf('function clearDashboardFigures('))+main.slice(main.indexOf('async function refreshDashboard('),main.indexOf('// Foreground events'));
 for(const mode of ['current','invalidated','partial','explicit','selection-failure','selection-invalidated']){
  let loads=0,cacheReads=0,renders=0,epoch='after';
  const directory=[{id:'synthetic-employer'}],rows=[{id:8,form:{job:'main'}}];
  const indicator={dataset:{}},control={disabled:false};
  const selecting=mode.startsWith('selection-');
- const ctx={dashboardReconnecting:false,captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},dashboardLoadedYears:[],cacheAccess:null,cacheSelectionRevision:0,lastDashboardAttempt:0,lastDashboardAttemptEpoch:'',networkRestoredDuringRead:false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,scope:{active:true},capturePdfHandoffAuthorization:()=>()=>true,dashboardLoading:false,dashboardHasView:true,dashboardStale:false,dashboardMutationEpoch:selecting?epoch:'before',saved:[{id:7,form:{job:'side'}}],employerDirectory:[],legacyDirectory:[],initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',exportingSideZip:false,
+ const ctx={annualForecastReferenceYears,dashboardReconnecting:false,captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},dashboardLoadedYears:[],cacheAccess:null,cacheSelectionRevision:0,lastDashboardAttempt:0,lastDashboardAttemptEpoch:'',networkRestoredDuringRead:false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,scope:{active:true},capturePdfHandoffAuthorization:()=>()=>true,dashboardLoading:false,dashboardHasView:true,dashboardStale:false,dashboardMutationEpoch:selecting?epoch:'before',saved:[{id:7,form:{job:'side'}}],employerDirectory:[],legacyDirectory:[],initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',exportingSideZip:false,
   appStatus:{element:{dataset:{}},begin:()=>({}),show(){},clear(){}},document:{getElementById:()=>indicator,querySelector:()=>control,querySelectorAll:()=>[]},
   periodLabel:{setAttribute(){},removeAttribute(){},style:{removeProperty(){}}},yearSelect:{disabled:false},bonusToggle:{},forecastToggle:{},sideZipButton:{},registrationPanel:{},
   deletionBusy:()=>false,renderList(){},dashboardFreshnessLabel:x=>x,updateDeletionControls(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,updatePeriodControls(){},
@@ -60,7 +61,7 @@ for(const mode of ['current','invalidated','partial','explicit','selection-failu
   console,noticeReason:()=>undefined};
  runInNewContext(stripTypeScriptTypes(refreshSource,{mode:'strip'})+'\nglobalThis.run=refreshDashboard;',ctx);
  const view={records:[],directory,years:['2026'],epoch,isCurrent:()=>mode==='current'||mode==='partial'};
- if(selecting){await ctx.run(false,undefined,undefined,{year:2023,mode:'fiscal',forecast:false});assert.equal(ctx.saved[0].id,7);assert.equal(ctx.displayedYear,2026);assert.equal(ctx.dashboardStale,mode==='selection-invalidated');assert.equal(indicator.dataset.freshness,mode==='selection-invalidated'?'stale':'verified');assert.equal(ctx.dashboardLoading,false);continue;}
+ if(selecting){await ctx.run(false,undefined,undefined,{year:2023,mode:'fiscal'});assert.equal(ctx.saved[0].id,7);assert.equal(ctx.displayedYear,2026);assert.equal(ctx.dashboardStale,mode==='selection-invalidated');assert.equal(indicator.dataset.freshness,mode==='selection-invalidated'?'stale':'verified');assert.equal(ctx.dashboardLoading,false);continue;}
  await ctx.run(true,mode==='explicit'?undefined:{kind:mode==='partial'?'partial':'success',message:'synthetic'},mode==='explicit'?undefined:view);
  assert.equal(loads,mode==='current'?0:1);assert.equal(cacheReads,loads);assert.equal(renders,1);
  assert.equal(ctx.saved.length,mode==='current'?0:1);assert.equal(ctx.employerDirectory,directory);

@@ -4,7 +4,7 @@
  */
 import { amountOrMissing } from '../storage/payrollValidation.ts';
 import { isZeroIfMissingSummaryKey } from './missingPolicy.ts';
-import { monthIndex, targetMonthOf, salaryPaymentLag, monthStringFromIndex } from './payrollCalendar.ts';
+import { monthIndex, targetMonthOf, salaryPaymentLag, monthStringFromIndex, fiscalYearOfTargetMonth, annualForecastReferenceYears } from './payrollCalendar.ts';
 import {forecastEmployerScope,type ForecastEmployerSetting} from './activeEmployer.ts';
 import {defaultEmployerForecast,type SalaryForecastMethod} from '../storage/employerForecast.ts';
 
@@ -217,8 +217,9 @@ export function calculateAnnualForecast(
   const fiscalStart = selectedYear * 12 + 3; // 4月
   const fiscalEnd = (selectedYear + 1) * 12 + 2; // 翌3月
   const jobs = {} as Record<ForecastJob, JobForecast>;
+  const referenceYears=new Set(annualForecastReferenceYears(selectedYear));
   for (const job of ['main', 'side'] as const) {
-    const allSalaries = records.filter(({ form }) => form.job === job && form.kind === 'salary');
+    const allSalaries = records.filter(({ form }) => form.job === job && form.kind === 'salary' && referenceYears.has(String(fiscalYearOfTargetMonth(form.targetMonth))));
     const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
     const scope=forecastEmployerScope(allSalaries,job,todayIso,directory);
     const salaries=scope.samples;
@@ -270,7 +271,7 @@ export function calculateAnnualForecast(
       : undefined;
 
     const pendingBonusMonths=pendingForecastBonusMonths(records,job,scope,bonusMonths,fiscalStart,fiscalEnd,todayIso,applicable,includeBonus,true);
-    // 賞与は給与見込みの設定・サンプル期間と独立して、最後の支給済み通常給与を参照する。
+    // 賞与は直近6か月の給与サンプルとは独立して、当年度・前年度の最後の支給済み通常給与を参照する。
     const latestBonusSalary = pendingBonusMonths.length ? [...salaries].sort((a,b)=>b.form.paymentDate.localeCompare(a.form.paymentDate))[0] : undefined;
     const bonusSampleMonth = latestBonusSalary?.form.paymentDate?.slice(0,7);
     const bonusEstimates = latestBonusSalary ? pendingBonusMonths.flatMap(month=>{
@@ -278,6 +279,7 @@ export function calculateAnnualForecast(
     }):[];
     const bonusReason = scope.inactive ? '現在の勤務先が未設定のため、見込みを計算しません。'
       : !bonusMonths.length ? '賞与見込みを算出しない設定です。'
+      : pendingBonusMonths.length&&!latestBonusSalary ? '当年度・前年度に支給済みの通常給与がないため、見込み賞与を算出できません。'
       : pendingBonusMonths.length&&!bonusEstimates.length ? '賞与の参考になる通常給与の内訳が不足しているため、見込み賞与を算出できません。' : undefined;
 
     jobs[job] = { job, salaryMethod,bonusMonths, sampleMonths, pendingMonths, estimates, bonusEstimates, pendingBonusMonths,

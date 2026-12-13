@@ -187,6 +187,10 @@ test('PWA manifest and app icons resolve on all application pages',async({page})
  }
  await page.goto('/index.html');
  const result=await page.evaluate(async()=>{
+  const logo=document.querySelector('img.brand__icon');
+  if(!logo||logo.src!==document.querySelector('link[rel="icon"][type="image/svg+xml"]').href)throw Error('Header and favicon differ');
+  await logo.decode();
+  if(logo.naturalWidth!==100||logo.naturalHeight!==100||logo.getBoundingClientRect().width!==39||logo.getBoundingClientRect().height!==39)throw Error('Header icon dimensions mismatch');
   const url=document.querySelector('link[rel="manifest"]').href;
   const response=await fetch(url);if(!response.ok)throw Error('Manifest request failed');
   const manifest=await response.json();
@@ -329,6 +333,8 @@ test('dark-mode control persists across page reload', async ({ page }) => {
   await expect(toggle).toHaveAttribute('aria-pressed', after);
   await page.reload();
   await expect(page.locator('[data-theme-toggle]').first()).toHaveAttribute('aria-pressed', after);
+  await expect(page.locator('img.brand__icon')).toHaveAttribute('src','./favicon.svg');
+  await expect(page.locator('img.brand__icon')).toHaveCSS('width','39px');
   const viewport = page.viewportSize();
   const nav = page.getByRole('navigation', { name: 'メインナビゲーション' });
   for (const width of [320,390,1280]) {
@@ -395,7 +401,7 @@ test('year-end directory is reachable without any real employee data', async ({ 
   await expect(page.locator('#yea-open-manage,#yea-manage-dialog,#yea-create-details')).toHaveCount(0);
   await expect(page.locator('.yea-upload-savebar')).toHaveCSS('box-shadow','none');
   await expect(page.locator('#yea-drop-heading')).toHaveText('PDFを追加する');
-  await expect(page.locator('.brand__icon use')).toHaveAttribute('href','#icon-ledger');
+  await expect(page.locator('img.brand__icon')).toHaveAttribute('src','./favicon.svg');
   await expect(page.locator('#yea-year-memo')).toHaveAttribute('maxlength','16000');
 });
 

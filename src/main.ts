@@ -20,7 +20,7 @@ import { setMissingIndicator } from './ui/missingIndicator';
 import { createSidePdfZip } from './export/sidePdfs';
 import { calculateAnnualForecast, type MonthEstimate, type AnnualForecast } from './forecast/annualForecast';
 import { selectDashboardPeriod, selectDashboardIncome, selectDashboardStatements, type StatementKindFilter } from './forecast/dashboardSelection';
-import { fiscalYearOfTargetMonth } from './forecast/payrollCalendar';
+import { fiscalYearOfTargetMonth, annualForecastReferenceYears } from './forecast/payrollCalendar';
 import { calendarYearOfPaymentDate, calculateCalendarForecast, type CalendarForecast } from './forecast/calendarForecast';
 import { monthlySalaryRegistration } from './forecast/monthlyRegistration';
 import {employerDisplayName,legacyEmployers,type LegacyEmployer} from './ui/employerSelection';
@@ -245,7 +245,7 @@ function renderForecastExplanation(plan: AnnualForecast | CalendarForecast): voi
   const explanation = document.createElement('p');
   explanation.className = 'forecast-note';
   explanation.textContent = periodMode === 'fiscal'
-    ? '通常給与は支給時期を考慮した未登録対象月を、勤務先ごとに設定した方法で推計します。直近6か月の支給済み通常給与を参照し、立替経費は繰り返し計上しません。賞与は年度内の実績と予定月を照合します。対象年月を優先し、一致しない場合は支給年月も確認して、未登録の予定月に最新の通常給与1件から交通費・立替経費を除いた参考額を加算します。業績給は含めません。'
+    ? '通常給与は支給時期を考慮した未登録対象月を、勤務先ごとに設定した方法で推計します。当年度・前年度の通常給与を参照し、直近6か月の対象月から最大3件を抽出します。支給時期の推定には同じ範囲の直近6件を使用し、立替経費は繰り返し計上しません。賞与は年度内の実績と予定月を照合します。対象年月を優先し、一致しない場合は支給年月も確認して、未登録の予定月に当年度・前年度の最新の支給済み通常給与1件から交通費・立替経費を除いた参考額を加算します。業績給は含めません。'
     : '通常給与は最後の実績支給月の翌月と現在月の遅い方から12月まで、勤務先ごとに設定した方法で推計します。現在月より前の未登録給与月は補完しません。立替経費は繰り返し計上しません。賞与は支給予定月が未登録の場合に、最新の通常給与1件から交通費・立替経費を除いた参考額を加算します。業績給は含めません。';
   const methodology = document.createElement('details');
   methodology.className = 'forecast-methodology';
@@ -536,7 +536,7 @@ function renderMonthlyRegistration(year: number, isCalendar: boolean): void {
 
 function render(): void {
   if(cacheAccess&&!cacheAccess.current()){clearCachedDashboard();return;}
-  if(dashboardHasView&&!hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,needsAllYears(displayedYear,periodMode,forecastToggle.checked))){
+  if(dashboardHasView&&!hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,periodMode==='calendar')){
     clearDashboardFigures('未取得の年度があります。最新データを確認してください。');
     return;
   }
@@ -555,16 +555,18 @@ function render(): void {
   sideZipButton.disabled = exportingSideZip || exportCount === 0 || dashboardLoading || dashboardStale;
   sideZipButton.textContent = `PDFをZIP保存（全${exportCount}件）`;
   sideZipButton.title = exportCount ? `選択期間の副業PDF全${exportCount}件をZIP保存（賞与を含む）` : '選択期間の副業PDFはありません';
-  const forecast = forecastToggle.checked
+  const forecastReady = !forecastToggle.checked || hasForecastCoverage(registeredYears,dashboardLoadedYears,year,periodMode);
+  const forecast = forecastToggle.checked && forecastReady
     ? isCalendar ? calculateCalendarForecast(saved, year, new Date(), bonusToggle.checked,employerDirectory)
       : calculateAnnualForecast(saved, year, new Date(), bonusToggle.checked,employerDirectory)
     : null;
   const projected = forecast?.estimates ?? [];
-  periodLabel.textContent += forecastToggle.checked ? ' / 見込みは画面表示のみ' : '';
-  forecastPanel.hidden = !forecast;
-  forecastStatus.hidden = !forecast;
+  periodLabel.textContent += forecastToggle.checked ? (forecastReady?' / 見込みは画面表示のみ':' / 見込みデータ未取得（実績のみ）') : '';
+  forecastPanel.hidden = !forecastToggle.checked;
+  forecastStatus.hidden = !forecastToggle.checked;
   forecastHeading.textContent = isCalendar ? '12月までの見込み計算根拠' : '3月までの見込み計算根拠';
   if (forecast) renderForecastExplanation(forecast);
+  else if(forecastToggle.checked){forecastStatus.textContent='見込み計算に必要な年度のデータが未取得です。通常の同期完了後に表示します。';forecastDetails.replaceChildren();}
   for (const element of Array.from(document.querySelectorAll<HTMLElement>('[data-amount-period]'))) {
     element.textContent = isCalendar ? '年間総支給額' : '年度総支給額';
   }
@@ -582,11 +584,11 @@ function render(): void {
 }
 function changeMode(mode: PeriodMode): void {
   if (!dashboardHasView || periodMode === mode) return;
-  void refreshDashboard(false,undefined,undefined,{year:displayedYear,mode,forecast:forecastToggle.checked});
+  void refreshDashboard(false,undefined,undefined,{year:displayedYear,mode});
 }
 fiscalModeButton.addEventListener('click', () => changeMode('fiscal'));
 calendarModeButton.addEventListener('click', () => changeMode('calendar'));
-yearSelect.addEventListener('change', () => { const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);if(!dashboardHasView||year===displayedYear)return;void refreshDashboard(false,undefined,undefined,{year,mode:periodMode,forecast:forecastToggle.checked}); });
+yearSelect.addEventListener('change', () => { const year=Number(yearSelect.value);yearSelect.value=String(displayedYear);if(!dashboardHasView||year===displayedYear)return;void refreshDashboard(false,undefined,undefined,{year,mode:periodMode}); });
 bonusToggle.addEventListener('change', () => {if(dashboardHasView){persistPeriodSelection();render();}});
 for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="statement-kind"]'))) {
   input.addEventListener('change', () => {
@@ -596,7 +598,7 @@ for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('inpu
     if (dashboardHasView) {persistPeriodSelection();render();}
   });
 }
-forecastToggle.addEventListener('change', () => {const forecast=forecastToggle.checked;forecastToggle.checked=!forecast;if(!dashboardHasView)return;forecastPanel.open=false;void refreshDashboard(false,undefined,undefined,{year:displayedYear,mode:periodMode,forecast}); });
+forecastToggle.addEventListener('change', changeForecastDisplay);
 let dashboardMutationEpoch='';
 let dashboardLoading=false;
 let dashboardReconnecting=false;
@@ -608,8 +610,16 @@ let dashboardLoadedYears:string[]=[];
 let lastDashboardAttempt=0;
 let lastDashboardAttemptEpoch='';
 let networkRestoredDuringRead=false;
-function needsAllYears(year:number,mode:PeriodMode,forecast:boolean):boolean {
- return mode==='calendar'||(forecast&&year===currentFiscalYear());
+// Forecast is a local display option, not a request for a different inventory.
+function changeForecastDisplay():void {
+ if(!dashboardHasView)return;
+ forecastPanel.open=false;persistPeriodSelection();render();
+}
+function dashboardReadYears(year:number,mode:PeriodMode):string[] {
+ return mode==='fiscal'&&year===currentFiscalYear()?annualForecastReferenceYears(year):[String(year)];
+}
+function hasForecastCoverage(years:readonly string[],loaded:readonly string[],year:number,mode:PeriodMode):boolean {
+ return mode==='calendar'?hasDisplayCoverage(years,loaded,year,true):dashboardReadYears(year,mode).every(value=>!years.includes(value)||loaded.includes(value));
 }
 function clearDashboardFigures(message:string):void {
  for(const prefix of ['total','main','side'] as const)updateSummary(prefix,summary([]),0,[],[]);
@@ -630,8 +640,8 @@ function setCacheFreshness(state:'rechecking'|'stale'|'unavailable',reauth=false
  if(indicator){indicator.dataset.freshness=state;indicator.textContent=dashboardFreshnessLabel(state);if(cacheAccess&&state==='stale')indicator.textContent=`前回確認：${new Date(cacheAccess.snapshot.confirmedAt).toLocaleString('ja-JP')}・最新未確認`;}
  const reconnect=document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect');if(reconnect)reconnect.hidden=!reauth;
 }
-function selectCachedPeriod(selection:{year:number;mode:PeriodMode;forecast:boolean}):void {
- displayedYear=selection.year;periodMode=selection.mode;forecastToggle.checked=selection.forecast;
+function selectCachedPeriod(selection:{year:number;mode:PeriodMode}):void {
+ displayedYear=selection.year;periodMode=selection.mode;
  cacheSelectionRevision++;visibleCounts.main=50;visibleCounts.side=50;
  updateYearOptions();yearSelect.value=String(displayedYear);persistPeriodSelection();render();
 }
@@ -652,11 +662,11 @@ function updatePeriodControls():void{
  const reconnect=document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect');
  if(reconnect)reconnect.disabled=dashboardLoading||dashboardReconnecting||exportingSideZip;
 }
-async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>,selection?:{year:number;mode:PeriodMode;forecast:boolean},manualRefresh=false): Promise<void> {
+async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind;message:string},confirmed?:Awaited<ReturnType<typeof deleteRecords>>,selection?:{year:number;mode:PeriodMode},manualRefresh=false): Promise<void> {
   if(cacheAccess&&!cacheAccess.current())clearCachedDashboard();
   if(selection&&dashboardHasView&&!deletionBusy()&&!exportingSideZip&&(cacheAccess||dashboardLoading)){
     selectCachedPeriod(selection);
-    if(dashboardLoading||hasDisplayCoverage(registeredYears,dashboardLoadedYears,selection.year,needsAllYears(selection.year,selection.mode,selection.forecast)))return;
+    if(dashboardLoading||hasForecastCoverage(registeredYears,dashboardLoadedYears,selection.year,selection.mode))return;
   }
   if(dashboardLoading||dashboardReconnecting||deletionBusy()||exportingSideZip)return;
   const cached=cacheAccess,selectionRevision=cacheSelectionRevision;
@@ -680,11 +690,10 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   document.querySelectorAll<HTMLButtonElement>('.statement-item__actions [data-record-id]').forEach(button=>{button.disabled=true;});
   updateDeletionControls();
   const preferred=selection?.year??(hadView?displayedYear:initialYear??currentPeriodYear());
-  const nextMode=selection?.mode??periodMode,nextForecast=selection?.forecast??forecastToggle.checked;
-  // Payment dates are not bounded by the storage year. Calendar totals and
-  // active fiscal forecasts (latest paid salary / payment lag) may use any shard.
-  // An inactive fiscal forecast never adds an estimate.
-  const allYears=nextMode==='calendar'||(nextForecast&&preferred===currentFiscalYear());
+  const nextMode=selection?.mode??periodMode;
+  // Payment dates are not bounded by the storage year. Exact calendar totals
+  // retain complete coverage; fiscal forecasts prepare only two target years.
+  const allYears=nextMode==='calendar';
   let loadedYears:string[]=[];
   let unconfirmed:(()=>boolean)|undefined;
   periodLabel.setAttribute('aria-busy','true');
@@ -702,7 +711,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       onLoadedYears:(years:string[])=>{loadedYears=years;},
       onUnconfirmedDisplay:current=>{unconfirmed=current;},
       ...(!hadView&&!forceFresh&&!selection?{canStartupReconnect:()=>scope.active&&!dashboardHasView}:{}),
-      priorityYears:hadView&&!forceFresh&&!dashboardStale?[String(preferred)]:[String(preferred),String(preferred-1)],
+      priorityYears:dashboardReadYears(preferred,nextMode),
       allYears,onRegisteredYears:years=>{nextYears=years;},
       onProgress:message=>{
         // A successful initial unlock can reset the pre-auth notification scope.
@@ -722,9 +731,9 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       if(!cached.current()||cacheAccess!==cached){if(cacheAccess===cached)clearCachedDashboard();return;}
     }
     if(accepted)loadedYears=accepted.years;
-    if(selectionRevision!==cacheSelectionRevision&&!hasDisplayCoverage(nextYears,loadedYears,displayedYear,needsAllYears(displayedYear,periodMode,forecastToggle.checked))){repeatSelection=true;dashboardStale=true;return;}
+    if(selectionRevision!==cacheSelectionRevision&&!hasForecastCoverage(nextYears,loadedYears,displayedYear,periodMode)){repeatSelection=true;dashboardStale=true;return;}
     saved=nextSaved;registeredYears=nextYears;dashboardLoadedYears=loadedYears;employerDirectory=nextDirectory;legacyDirectory=legacyEmployers(saved,employerDirectory);
-    if(selectionRevision===cacheSelectionRevision){displayedYear=preferred;periodMode=nextMode;forecastToggle.checked=nextForecast;}
+    if(selectionRevision===cacheSelectionRevision){displayedYear=preferred;periodMode=nextMode;}
     if(!unconfirmed)cacheAccess=null;
     const reconnect=document.querySelector<HTMLButtonElement>('#payroll-cache-reconnect');if(reconnect)reconnect.hidden=true;
     if(selection){visibleCounts.main=50;visibleCounts.side=50;}
@@ -874,10 +883,10 @@ void (async()=>{
  const perf=beginPerfOperation('payroll-dashboard-initial-display');
  const cached=await perf.measure('dashboard-local-display',restoreCachedDashboard);
  dashboardLoading=false;
- const initialData=cached&&hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,needsAllYears(displayedYear,periodMode,forecastToggle.checked));
+ const initialData=cached&&hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,periodMode==='calendar');
  if(initialData)perf.finish(true);
  if(scope.active)await refreshDashboard();
- if(!initialData)perf.finish(dashboardHasView&&!dashboardStale&&hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,needsAllYears(displayedYear,periodMode,forecastToggle.checked)));
+ if(!initialData)perf.finish(dashboardHasView&&!dashboardStale&&hasDisplayCoverage(registeredYears,dashboardLoadedYears,displayedYear,periodMode==='calendar'));
 })();
 scope.blockWhile(()=>deletionBusy()||exportingSideZip);
 }

@@ -6,6 +6,7 @@ import {selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements} f
 import {employerDisplayName} from '../src/ui/employerSelection.ts';
 import {summary,withEstimates} from '../src/forecast/summary.ts';
 import {estimateFromSamples,estimateMainBonus,calculateAnnualForecast} from '../src/forecast/annualForecast.ts';
+import {annualForecastReferenceYears} from '../src/forecast/payrollCalendar.ts';
 const rec=(id,job,kind,targetMonth,paymentDate,gross,taxable,nonTaxable)=>({id,form:{job,kind,targetMonth,paymentDate,gross:String(gross),net:String(gross*0.8),taxable,nonTaxable,transportation:'0',reimbursedExpenses:'0'}});
 const records=[rec(1,'main','salary','2026-04','2026-05-01',100000,'90000','10000'),rec(2,'main','bonus','2026-08','2026-08-01',50000,'50000','0'),rec(3,'side','salary','2026-12','2027-01-01',20000,'',''),rec(4,'side','bonus','2026-12','2026-12-01',10000,'10000','0'),rec(5,'side','salary','2027-04','2027-04-01',30000,'30000','0')];
 const fiscal=selectDashboardPeriod(records,2026,'fiscal');
@@ -56,13 +57,14 @@ for(const prefix of ['total','main','side'])for(const key of ['taxable','non-tax
 const selector=src.slice(src.indexOf('function selectedPeriodRecords()'),src.indexOf("sideZipButton.addEventListener('click'"));
 const render=src.slice(src.indexOf('function render(): void'),src.indexOf('function changeMode('));
 const update=src.slice(src.indexOf('function updateSummary('),src.indexOf('function renderList('));
+const coverageFunctions=src.slice(src.indexOf('function dashboardReadYears('),src.indexOf('function clearDashboardFigures('));
 const fields=new Map(),lists=new Map();
 const A='emp_'+'a'.repeat(32),B='emp_'+'b'.repeat(32);records[0].employerId=A;records[1].employerId=A;records[2].employerId=B;
 const el=id=>{if(!fields.has(id))fields.set(id,{textContent:''});return fields.get(id);};
 const button={disabled:false,title:''};
 const bonusToggle={checked:true};
-const ctx={dashboardHasView:false,dashboardLoadedYears:[],registeredYears:[],cacheAccess:null,saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},updateDeletionControls(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
-runInNewContext(stripTypeScriptTypes(selector+render+update,{mode:'strip'})+'\nglobalThis.doRender=render;globalThis.exportSelection=()=>selectedPeriodRecords().filter(r=>r.form.job===\'side\');',ctx);
+const ctx={annualForecastReferenceYears,currentFiscalYear:()=>2026,forecastDetails:{replaceChildren(){}},dashboardHasView:false,dashboardLoadedYears:[],registeredYears:[],cacheAccess:null,saved:records,yearSelect:{value:'2026'},periodMode:'fiscal',statementKind:'all',bonusToggle,forecastToggle:{checked:false},periodLabel:el('period'),registrationPanel:{},renderMonthlyRegistration(){},updateDeletionControls(){},sideZipButton:button,sideZipStatus:el('zip-status'),exportingSideZip:false,dashboardLoading:false,dashboardStale:false,forecastPanel:{},forecastStatus:{},forecastHeading:el('forecast-heading'),selectDashboardPeriod,selectDashboardIncome,selectDashboardStatements,employerDirectory:[{id:A,name:'Synthetic A',role:'main',current:true},{id:B,name:'Synthetic B',role:'side',current:true}],legacyDirectory:[],employerDisplayName,summary,withEstimates,document:{querySelectorAll:()=>[],getElementById:el,createElement:()=>({value:'',textContent:''})},required:s=>el(s.slice(1)),setMissingIndicator(){},yen:n=>String(n),renderList:(job,items)=>lists.set(job,ids(items))};
+runInNewContext(stripTypeScriptTypes(selector+render+update+coverageFunctions,{mode:'strip'})+'\nglobalThis.doRender=render;globalThis.exportSelection=()=>selectedPeriodRecords().filter(r=>r.form.job===\'side\');',ctx);
 ctx.doRender();assert.equal(el('total-gross').textContent,'180000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);assert.equal(button.textContent,'PDFをZIP保存（全2件）');
 bonusToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'120000');assert.deepEqual(lists.get('main'),[1,2]);assert.deepEqual(lists.get('side'),[3,4]);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);
 ctx.statementKind='bonus';ctx.doRender();assert.deepEqual(lists.get('main'),[2]);assert.deepEqual(lists.get('side'),[4]);assert.equal(el('total-gross').textContent,'120000');assert.equal(el('total-taxable').textContent,'90000');assert.equal(el('total-deductions').textContent,'24000');assert.doesNotMatch(html,/id="total-net-rate"/);assert.deepEqual(ids(ctx.exportSelection()),[3,4]);assert.equal(button.disabled,false);assert.equal(button.textContent,'PDFをZIP保存（全2件）');
@@ -81,8 +83,8 @@ ctx.renderForecastExplanation=()=>{};ctx.dashboardStale=false;ctx.forecastToggle
 assert.equal(el('main-gross').textContent,'100000');assert.equal(el('side-gross').textContent,'45000');assert.equal(el('total-gross').textContent,'145000');assert.deepEqual(lists.get('side'),[12,13]);
 ctx.forecastToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'125000');
 ctx.forecastToggle.checked=true;bonusToggle.checked=false;ctx.doRender();assert.equal(el('total-gross').textContent,'120000');assert.deepEqual(lists.get('side'),[12,13]);
-// A registered but unfetched year is not zero; calendar and active forecasts
-// require all registered shards, while a known absent year is a verified empty.
+// A registered but unfetched year is not zero. Fiscal actuals require only
+// the selected shard; forecast coverage is bounded independently.
 const cacheSource=readFileSync(new URL('../src/cloud/displayCache.ts',import.meta.url),'utf8');
 const hasDisplayCoverage=runInNewContext(stripTypeScriptTypes(cacheSource.slice(cacheSource.indexOf('export function hasDisplayCoverage('),cacheSource.indexOf('export function cachedDisplayRecords(')).replace('export ',''),{mode:'strip'})+'\nhasDisplayCoverage',{});
 assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2025,false),false);
@@ -90,8 +92,14 @@ assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2026,false),true);
 assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2024,false),true);
 assert.equal(hasDisplayCoverage(['2025','2026'],['2026'],2026,true),false);
 assert.equal(hasDisplayCoverage(['2025','2026'],['2025','2026'],2026,true),true);
-let unavailable='';Object.assign(ctx,{dashboardHasView:true,registeredYears:['2025','2026'],dashboardLoadedYears:['2026'],cacheAccess:{current:()=>true,snapshot:{years:['2025','2026'],annual:[{year:'2026'}]}},displayedYear:2025,hasDisplayCoverage,needsAllYears:(_year,mode,forecast)=>mode==='calendar'||forecast,clearDashboardFigures:message=>{unavailable=message;}});
-ctx.doRender();assert.match(unavailable,/未取得/);ctx.cacheAccess=null;ctx.dashboardHasView=false;
+let unavailable='';Object.assign(ctx,{dashboardHasView:true,registeredYears:['2025','2026'],dashboardLoadedYears:['2026'],cacheAccess:{current:()=>true,snapshot:{years:['2025','2026'],annual:[{year:'2026'}]}},displayedYear:2025,hasDisplayCoverage,clearDashboardFigures:message=>{unavailable=message;}});
+ctx.doRender();assert.match(unavailable,/未取得/);
+// An incomplete older cache must not erase verified actuals or present a partial forecast.
+ctx.displayedYear=2026;ctx.yearSelect.value='2026';ctx.forecastToggle.checked=true;bonusToggle.checked=true;unavailable='';
+ctx.doRender();assert.equal(unavailable,'');assert.equal(el('total-gross').textContent,'125000');assert.match(ctx.periodLabel.textContent,/見込みデータ未取得/);assert.match(ctx.forecastStatus.textContent,/未取得/);
+ctx.dashboardLoadedYears=['2025','2026'];ctx.registeredYears=['2001','2025','2026'];ctx.doRender();assert.equal(el('total-gross').textContent,'145000');assert.doesNotMatch(ctx.periodLabel.textContent,/未取得/);
+ctx.periodMode='calendar';ctx.doRender();assert.match(unavailable,/未取得/,'calendar must not silently omit an old retroactive payment');
+ctx.periodMode='fiscal';ctx.cacheAccess=null;ctx.dashboardHasView=false;
 // Execute the real detail action: actual records, forecast-only values and the guarded edit route.
 const drilldown=src.slice(src.indexOf('function showMissingRecords('),src.indexOf('function updateSummary('));
 let request,guard,authorized=true;

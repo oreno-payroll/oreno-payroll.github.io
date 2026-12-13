@@ -6,6 +6,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {navigationFeedback} from '../src/ui/navigationNotice.ts';
 import {dashboardFreshnessLabel} from '../src/ui/operationFeedback.ts';
+import {annualForecastReferenceYears} from '../src/forecast/payrollCalendar.ts';
 const src=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 for(const state of ['checking','rechecking','verified','stale','unavailable']){
  assert.ok(dashboardFreshnessLabel(state).length>3);
@@ -49,7 +50,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const controls=dashboard.slice(dashboard.indexOf('function updateDeletionControls()'),dashboard.indexOf("scope.on(window,'beforeunload'"));
  const foreground=dashboard.slice(dashboard.indexOf('function recheckOnReturn(',finish),dashboard.indexOf('// Back/forward cache',finish));
  const body=stripTypeScriptTypes(controls+dashboard.slice(begin,finish)+foreground,{mode:'strip'})+
-  '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading,cacheAccess});globalThis.phase5Restore=restoreCachedDashboard;globalThis.phase5UpdateDeletion=updateDeletionControls;globalThis.phase5Return=recheckOnReturn;';
+  '\nglobalThis.phase5Refresh=refreshDashboard;globalThis.phase5State=()=>({dashboardHasView,dashboardStale,dashboardLoading,cacheAccess});globalThis.phase5Restore=restoreCachedDashboard;globalThis.phase5UpdateDeletion=updateDeletionControls;globalThis.phase5Return=recheckOnReturn;globalThis.phase5Forecast=changeForecastDisplay;';
  const indicator={textContent:'',dataset:{}};
  const button={disabled:false,dataset:{recordId:'17'}};
  const refresh={disabled:false};
@@ -62,7 +63,7 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
  let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},tryDashboardReconnect:async()=>false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
+ const ctx={annualForecastReferenceYears,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},tryDashboardReconnect:async()=>false,isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
@@ -131,21 +132,26 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(notifications.at(-1)[0],'clear');
  assert.deepEqual(requested[0],{years:['2026','2025'],all:false});
  failSelection=true;const priorRows=ctx.saved,priorRenders=renders;
- await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(ctx.displayedYear,2026);assert.equal(ctx.yearSelect.value,'2026');assert.equal(ctx.saved,priorRows);
  assert.equal(renders,priorRenders+1,'failed selection renders only the previous complete view');
  assert.equal(ctx.phase5State().dashboardStale,false);assert.equal(button.disabled,false);assert.equal(sideZipButton.disabled,false);assert.equal(indicator.dataset.freshness,'verified');
- failSelection=false;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ failSelection=false;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(ctx.displayedYear,2024);assert.equal(ctx.yearSelect.value,'2024');assert.deepEqual(Array.from(ctx.registeredYears),['2023','2024','2025','2026']);
- await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'calendar',forecast:false});
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'calendar'});
  assert.equal(ctx.periodMode,'calendar');assert.equal(requested.at(-1).all,true);
- await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal',forecast:true});
- assert.equal(requested.at(-1).all,true);assert.equal(ctx.forecastToggle.checked,true);
- await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:true});
+ let beforeForecastReads=requested.length,beforeForecastRenders=renders;
+ ctx.forecastToggle.checked=true;ctx.phase5Forecast();ctx.forecastToggle.checked=false;ctx.phase5Forecast();
+ assert.equal(requested.length,beforeForecastReads,'calendar toggle performs no online read');assert.equal(renders,beforeForecastRenders+2);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});
+ assert.deepEqual(requested.at(-1),{years:['2026','2025'],all:false},'current fiscal view prepares both reference years even with forecast off');
+ beforeForecastReads=requested.length;beforeForecastRenders=renders;
+ ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(requested.length,beforeForecastReads,'fiscal toggle performs no online read');assert.equal(renders,beforeForecastRenders+1);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.deepEqual(requested.at(-1),{years:['2024'],all:false});assert.equal(ctx.forecastToggle.checked,true);
- await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'calendar',forecast:true});
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'calendar'});
  assert.equal(requested.at(-1).all,true,'past calendar totals can include retroactive payments from other shards');
- warmRead=true;const noticeCount=notifications.length;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});
+ warmRead=true;const noticeCount=notifications.length;await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
  assert.equal(notifications.slice(noticeCount).some(([kind])=>kind==='loading'),false,'cached selection is rendered without loading toast');
  // Run the same dashboard state machine with a durable local observation and
  // explicitly suspended remote read, including a selection made mid-sync.
@@ -162,21 +168,23 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(await ctx.phase5Restore(),true);
  assert.equal(ctx.saved,cacheRows);assert.equal(remoteCalls,0,'local display does not invoke online access');
  assert.equal(ctx.phase5State().dashboardStale,true);assert.equal(button.disabled,true);
+ ctx.forecastToggle.checked=false;ctx.phase5Forecast();ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,0,'cache-only toggles never start sync');
  const remotePending=ctx.phase5Refresh();assert.equal(remoteCalls,1);assert.equal(ctx.phase5State().dashboardLoading,true);
  assert.ok(periodControls.every(x=>!x.disabled),'cached local controls stay enabled while sync is pending');
  ctx.phase5Return();ctx.phase5Return();assert.equal(remoteCalls,1,'foreground events cannot duplicate the pending sync');
- await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal',forecast:false});assert.equal(ctx.yearSelect.value,'2026');
- await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal',forecast:false});assert.equal(ctx.yearSelect.value,'2024');assert.equal(remoteCalls,1,'local selection joins, not duplicates, sync');
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});assert.equal(ctx.yearSelect.value,'2026');
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});assert.equal(ctx.yearSelect.value,'2024');assert.equal(remoteCalls,1,'local selection joins, not duplicates, sync');
  rejectRemote(Error('reauth'));await remotePending;
  assert.equal(ctx.saved,cacheRows);assert.equal(indicator.dataset.freshness,'stale');assert.equal(revocations,0);assert.equal(button.disabled,true);
  const recovered=ctx.phase5Refresh(true);ctx.phase5Return(true);resolveRemote();await recovered;
  assert.equal(remoteCalls,2,'online event during successful read must not start another read');
  ctx.phase5Return();assert.equal(remoteCalls,2,'immediately following foreground event is coalesced');
  assert.equal(ctx.displayedYear,2024);assert.equal(ctx.saved[0].id,226);assert.equal(ctx.phase5State().cacheAccess,null);assert.equal(indicator.dataset.freshness,'verified');
- Object.assign(ctx,{loadRecordSummaries:opts=>{remoteCalls++;return new Promise(resolve=>{resolveRemote=()=>{opts.onRegisteredYears(['2024','2025','2026']);opts.onLoadedYears(['2024','2026']);resolve([{id:327,form:{job:'main'}}]);};});}});
+ Object.assign(ctx,{loadRecordSummaries:opts=>{remoteCalls++;return new Promise(resolve=>{resolveRemote=()=>{opts.onRegisteredYears(['2024','2025','2026']);opts.onLoadedYears(['2024','2025','2026']);resolve([{id:327,form:{job:'main'}}]);};});}});
  const livePending=ctx.phase5Refresh(true);assert.ok(periodControls.every(x=>!x.disabled),'online verified view remains filterable during sync');
- await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal',forecast:false});assert.equal(ctx.displayedYear,2026);
- resolveRemote();await livePending;assert.equal(ctx.displayedYear,2026,'late sync must preserve newer live selection');assert.equal(ctx.saved[0].id,327);
+ const readsBeforeToggle=remoteCalls;ctx.forecastToggle.checked=false;ctx.phase5Forecast();ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,readsBeforeToggle);
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});assert.equal(ctx.displayedYear,2026);
+ resolveRemote();await livePending;assert.equal(ctx.displayedYear,2026,'late sync must preserve newer live selection');assert.equal(ctx.saved[0].id,327);assert.equal(ctx.forecastToggle.checked,true,'late sync must preserve the local forecast choice');
  Object.assign(ctx,{loadRecordSummaries:opts=>{remoteCalls++;assert.equal(opts.background,access);return new Promise((resolve,reject)=>{rejectRemote=reject;});}});
  assert.equal(await ctx.phase5Restore(),true);const denied=ctx.phase5Refresh(true);rejectRemote(Error('revoked'));await denied;
  assert.equal(revocations,1);assert.equal(ctx.saved.length,0);assert.equal(ctx.phase5State().dashboardHasView,false);assert.equal(indicator.dataset.freshness,'unavailable');

@@ -20,13 +20,11 @@ BASE=$(git rev-parse HEAD); TREE=$(git write-tree)
 [[ "$TREE" != "$(git rev-parse 'HEAD^{tree}')" ]] || fail 'ステージされた変更がありません。'
 git diff --cached --check
 T=$(mktemp -d "${TMPDIR:-/tmp}/payroll-delivery.XXXXXXXX")
-STAGE=''; FIRST="$T/first"; SECOND="$T/second"
+STAGE=''; CHECKOUT="$T/checkout"
 cleanup(){
   local rc=$?
   trap - EXIT
-  for work in "$FIRST" "$SECOND"; do
-    if [[ -e "$work/.git" ]]; then git -C "$ROOT" worktree remove --force "$work" || rc=1; fi
-  done
+  if [[ -e "$CHECKOUT/.git" ]]; then git -C "$ROOT" worktree remove --force "$CHECKOUT" || rc=1; fi
   rm -rf "$T"
   if [[ -n "$STAGE" ]]; then rm -rf "$STAGE"; fi
   exit "$rc"
@@ -35,32 +33,24 @@ trap cleanup EXIT
 # Patch is the exact immutable staged tree, not an enumeration of the working directory.
 git diff --binary --full-index --no-ext-diff --no-textconv --no-renames "$BASE" "$TREE" > "$T/changes.patch"
 printf '%s\n' "$BASE" > "$T/base.txt"; printf '%s\n' "$TREE" > "$T/tree.txt"
-phase='第1検証: 基準ソースへの適用'
-git worktree add --detach "$FIRST" "$BASE"
-git -C "$FIRST" apply --index "$T/changes.patch"
-[[ "$(git -C "$FIRST" write-tree)" == "$TREE" ]] || fail '第1検証treeが不一致です。'
-phase='第1検証: 全検証'
-(cd "$FIRST" && bash scripts/verify-delivery.sh)
-[[ "$(git -C "$FIRST" write-tree)" == "$TREE" ]] || fail '第1検証後treeが不一致です。'
-git -C "$FIRST" diff --quiet || fail '第1検証後にソースが変化しました。'
 phase='一時ZIP作成'
-cp "$FIRST/scripts/apply-delivery-patch.sh" "$T/apply-payroll-patch.sh"
+# Read the entry point from the exact staged tree, before any validation.
+git show "$TREE:scripts/apply-delivery-patch.sh" > "$T/apply-payroll-patch.sh"
 # Hidden temporary directory on the output filesystem enables atomic no-clobber publication.
 STAGE=$(mktemp -d "$(dirname "$OUT")/.payroll-delivery.XXXXXXXX")
 CANDIDATE="$STAGE/candidate.zip"
 (cd "$T" && zip -q "$CANDIDATE" base.txt tree.txt changes.patch apply-payroll-patch.sh)
 unzip -tq "$CANDIDATE"
-phase='第2検証: 配布実ZIPの適用リハーサル'
-git worktree add --detach "$SECOND" "$BASE"
-unzip -p "$CANDIDATE" apply-payroll-patch.sh | bash -s -- "$CANDIDATE" "$SECOND"
-[[ "$(git -C "$SECOND" write-tree)" == "$TREE" ]] || fail '第2検証後treeが不一致です。'
-git -C "$SECOND" diff --quiet || fail '第2検証後にソースが変化しました。'
+phase='配布実ZIPの適用・全検証（1回）'
+git worktree add --detach "$CHECKOUT" "$BASE"
+unzip -p "$CANDIDATE" apply-payroll-patch.sh | bash -s -- "$CANDIDATE" "$CHECKOUT"
+[[ "$(git -C "$CHECKOUT" write-tree)" == "$TREE" ]] || fail '実ZIP検証後treeが不一致です。'
+git -C "$CHECKOUT" diff --quiet || fail '実ZIP検証後にソースが変化しました。'
 phase='正式出力前の確認'
 [[ "$(git rev-parse HEAD)" == "$BASE" && "$(git write-tree)" == "$TREE" ]] || fail '検証中に元のHEADまたはステージが変化しました。'
 git diff --quiet || fail '検証中に元の作業ファイルが変化しました。'
 [[ -z "$(git ls-files --others --exclude-standard)" ]] || fail '検証中に元の未追跡ソースが増えました。'
-git worktree remove --force "$FIRST"
-git worktree remove --force "$SECOND"
+git worktree remove --force "$CHECKOUT"
 # Atomic publication without overwriting an existing ZIP. No final path before all checks.
 phase='正式ZIP出力'
 node --input-type=module - "$CANDIDATE" "$OUT" <<'JS'

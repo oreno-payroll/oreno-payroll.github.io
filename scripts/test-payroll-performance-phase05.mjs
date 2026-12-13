@@ -63,7 +63,9 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  const periodControls=[yearSelect,bonusToggle,forecastToggle,fiscalModeButton,calendarModeButton,...radios];
  let warmRead=false,tries=0,failInitial=true,renders=0,requested=[],failSelection=false;
  const notifications=[];const toastElement={dataset:{}};let activeScope,generation=0,pauseRead,releaseRead;let nextNotice={operation:'upload-saved',count:3};
- const ctx={annualForecastReferenceYears,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},recordSignature:r=>JSON.stringify(r),isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
+ const coverageSource=src('src/cloud/displayCache.ts');
+ const coverage=runInNewContext(stripTypeScriptTypes(coverageSource.slice(coverageSource.indexOf('export function hasDisplayCoverage('),coverageSource.indexOf('export function cachedDisplayRecords(')).replace('export ',''),{mode:'strip'})+'\nhasDisplayCoverage',{});
+ const ctx={annualForecastReferenceYears,hasDisplayCoverage:coverage,forecastPanel:{open:false},navigator:{onLine:true},captureOperationAuthorization:()=>()=>true,completeDashboardReconnect(){},recordSignature:r=>JSON.stringify(r),isCachedDisplayRevoked:()=>false,isCachedDisplayReauth:()=>false,revokeDashboardAccess(){},scope:{active:true,syncNavigation(){}},capturePdfHandoffAuthorization:()=>()=>true,noticeReason,notificationGeneration:()=>generation,
   dashboardFreshnessLabel,registrationPanel,periodLabel,yearSelect,bonusToggle,forecastToggle,sideZipButton,fiscalModeButton,calendarModeButton,
   selectedPeriodRecords:()=>[{form:{job:'side'}}],exportingSideZip:false,
   deletionBusy:()=>false,renderList(){},initialYear:2026,displayedYear:2026,registeredYears:['2026'],periodMode:'fiscal',visibleCounts:{main:50,side:50},persistPeriodSelection(){},currentPeriodYear:()=>2026,currentFiscalYear:()=>2026,
@@ -156,8 +158,6 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  // Run the same dashboard state machine with a durable local observation and
  // explicitly suspended remote read, including a selection made mid-sync.
  const originalRender=ctx.render;ctx.render=()=>{originalRender();ctx.phase5UpdateDeletion();};
- const coverageSource=src('src/cloud/displayCache.ts');
- const coverage=runInNewContext(stripTypeScriptTypes(coverageSource.slice(coverageSource.indexOf('export function hasDisplayCoverage('),coverageSource.indexOf('export function cachedDisplayRecords(')).replace('export ',''),{mode:'strip'})+'\nhasDisplayCoverage',{});
  let permit=true,revocations=0,resolveRemote,rejectRemote,remoteCalls=0;
  const cacheRows=[{id:124,form:{job:'main'}},{id:126,form:{job:'main'}}];
  const access={snapshot:{confirmedAt:Date.now(),years:['2024','2025','2026'],directory:[{name:'Synthetic cache'}],annual:[{year:'2024'},{year:'2026'}]},current:()=>permit,revoke(){permit=false;revocations++;}};
@@ -170,13 +170,23 @@ assert.doesNotMatch(upload,/localStorage\.setItem\(|sessionStorage\.setItem\(/);
  assert.equal(ctx.phase5State().dashboardStale,true);assert.equal(button.disabled,true);
  ctx.forecastToggle.checked=false;ctx.phase5Forecast();ctx.forecastToggle.checked=true;ctx.phase5Forecast();assert.equal(remoteCalls,0,'cache-only toggles never start sync');
  const remotePending=ctx.phase5Refresh();assert.equal(remoteCalls,1);assert.equal(ctx.phase5State().dashboardLoading,true);
+ assert.equal(toastElement.dataset.state,'loading','cached background sync immediately reports progress');
  assert.ok(periodControls.every(x=>!x.disabled),'cached local controls stay enabled while sync is pending');
  ctx.phase5Return();ctx.phase5Return();assert.equal(remoteCalls,1,'foreground events cannot duplicate the pending sync');
  await ctx.phase5Refresh(false,undefined,undefined,{year:2026,mode:'fiscal'});assert.equal(ctx.yearSelect.value,'2026');
  await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});assert.equal(ctx.yearSelect.value,'2024');assert.equal(remoteCalls,1,'local selection joins, not duplicates, sync');
  rejectRemote(Error('reauth'));await remotePending;
  assert.equal(ctx.saved,cacheRows);assert.equal(indicator.dataset.freshness,'stale');assert.equal(revocations,0);assert.equal(button.disabled,true);
- const recovered=ctx.phase5Refresh(true);ctx.phase5Return(true);resolveRemote();await recovered;
+ assert.deepEqual(notifications.at(-1),['warning','Microsoftアカウントへの再接続が必要です。']);
+ // Select a cached fiscal year whose forecast needs a missing reference shard.
+ ctx.forecastToggle.checked=false;ctx.phase5Forecast();
+ ctx.displayedYear=2026;ctx.yearSelect.value='2026';
+ ctx.forecastToggle.checked=true;const recovered=ctx.phase5Forecast();
+ assert.equal(remoteCalls,2,'incomplete forecast starts its own read when idle');
+ assert.equal(toastElement.dataset.state,'loading');
+ ctx.phase5Forecast();assert.equal(remoteCalls,2,'pending forecast read is not duplicated');
+ await ctx.phase5Refresh(false,undefined,undefined,{year:2024,mode:'fiscal'});
+ ctx.phase5Return(true);resolveRemote();await recovered;
  assert.equal(remoteCalls,2,'online event during successful read must not start another read');
  ctx.phase5Return();assert.equal(remoteCalls,2,'immediately following foreground event is coalesced');
  assert.equal(ctx.displayedYear,2024);assert.equal(ctx.saved[0].id,226);assert.equal(ctx.phase5State().cacheAccess,null);assert.equal(indicator.dataset.freshness,'verified');

@@ -568,7 +568,7 @@ function render(): void {
   forecastStatus.hidden = !forecastToggle.checked;
   forecastHeading.textContent = isCalendar ? '12月までの見込み計算根拠' : '3月までの見込み計算根拠';
   if (forecast) renderForecastExplanation(forecast);
-  else if(forecastToggle.checked){forecastStatus.textContent='見込み計算に必要な年度のデータが未取得です。通常の同期完了後に表示します。';forecastDetails.replaceChildren();}
+  else if(forecastToggle.checked){forecastStatus.textContent='見込み計算に必要な年度のデータが未取得です。取得できない場合は「最新データを確認」から再試行してください。';forecastDetails.replaceChildren();}
   for (const element of Array.from(document.querySelectorAll<HTMLElement>('[data-amount-period]'))) {
     element.textContent = isCalendar ? '年間総支給額' : '年度総支給額';
   }
@@ -613,10 +613,12 @@ let dashboardRenderedDay='';
 let lastDashboardAttempt=0;
 let lastDashboardAttemptEpoch='';
 let networkRestoredDuringRead=false;
-// Forecast is a local display option, not a request for a different inventory.
-function changeForecastDisplay():void {
+// Reuse local coverage; only enabling an incomplete forecast needs a read.
+function changeForecastDisplay():void|Promise<void> {
  if(!dashboardHasView)return;
  forecastPanel.open=false;persistPeriodSelection();render();
+ if(forecastToggle.checked&&!dashboardLoading&&!hasForecastCoverage(registeredYears,dashboardLoadedYears,displayedYear,periodMode))
+  return refreshDashboard(true,undefined,undefined,undefined,true);
 }
 function dashboardReadYears(year:number,mode:PeriodMode):string[] {
  return mode==='fiscal'&&year===currentFiscalYear()?annualForecastReferenceYears(year):[String(year)];
@@ -681,11 +683,11 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   const selectionAuthEpoch=authEpoch(),authorized=captureOperationAuthorization();
   dashboardLoading=true;
   if(!hadView){registrationPanel.hidden = true;renderList('main',[],'読み込み中…');renderList('side',[],'読み込み中…');}
-  // Use the same progress toast as the other pages. Do not cover a pending
-  // error/partial result, and clear only this read's own progress on completion.
-  const preserveNotice=['partial','error'].includes(appStatus.element.dataset.state??'');
-  let readNotice=preserveNotice||cached&&!manualRefresh?undefined:appStatus.begin('home');
-  if(readNotice&&(!hadView||manualRefresh))appStatus.show('loading',hadView?'最新データを確認しています…':'明細を読み込んでいます…',false,{scope:readNotice});
+  // Actual reads always use the existing toast, even with a displayed cache.
+  // Automatic reads must not cover unresolved mutation outcomes; an explicit
+  // retry or selection can replace an old notice.
+  const preserveNotice=['partial','error'].includes(appStatus.element.dataset.state??'')&&!manualRefresh&&!selection;
+  let readNotice:ReturnType<typeof appStatus.begin>|undefined;
   const indicator=document.getElementById('payroll-data-freshness');
   const freshness=hadView?'rechecking':'checking';
   if(indicator){indicator.textContent=dashboardFreshnessLabel(freshness);indicator.dataset.freshness=freshness;}
@@ -704,6 +706,13 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
   sideZipButton.disabled=true;
   try {
     const accepted=completion?.kind==='success'&&confirmed?.isCurrent()?confirmed:null;
+    if(!accepted&&!preserveNotice){
+      readNotice=appStatus.begin('home');
+      // A verified, fully covered selection can be served from memory. Its
+      // progress callback still reports a read if the vault actually needs one.
+      if(!selection||!hadView||cached||forceFresh||dashboardStale||dashboardMutationEpoch!==mutationEpoch()||!hasForecastCoverage(registeredYears,dashboardLoadedYears,preferred,nextMode))
+        appStatus.show('loading',hadView?'最新データを確認しています…':'明細を読み込んでいます…',false,{scope:readNotice});
+    }
     let nextDirectory:EmployerEntry[]=accepted?.directory??[];
     let nextYears=accepted?.years??registeredYears;
     const nextSaved = accepted?accepted.records:await loadRecordSummaries({
@@ -719,7 +728,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
       onProgress:message=>{
         // A successful initial unlock can reset the pre-auth notification scope.
         if(!scope.active||!readNotice||['partial','error'].includes(appStatus.element.dataset.state??''))return;
-        if(!hadView&&!readNotice.dismissed&&readNotice.generation!==notificationGeneration())readNotice=appStatus.begin('home');
+        if(!readNotice.dismissed&&readNotice.generation!==notificationGeneration()&&(!hadView||authorized()))readNotice=appStatus.begin('home');
         appStatus.show('loading',message,false,{scope:readNotice});
       },
     });
@@ -737,7 +746,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     // A failed final confirmation must not displace an already usable observation.
     if(unconfirmed&&hadView){
       dashboardStale=true;setCacheFreshness('stale');
-      if(manualRefresh)appStatus.show('warning','データを取得しましたが、最新状態の確認に失敗しました。',false,{record:false});
+      if(!preserveNotice)appStatus.show('warning','データを取得しましたが、最新状態の確認に失敗しました。最新データを確認してください。',false,{record:false});
       return;
     }
     if(selectionRevision!==cacheSelectionRevision&&!hasForecastCoverage(nextYears,loadedYears,displayedYear,periodMode)){repeatSelection=true;dashboardStale=true;return;}
@@ -784,7 +793,7 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
     dashboardMutationEpoch=nextEpoch;
     if(unconfirmed){
       if(indicator){indicator.textContent='取得済みデータ・最新未確認（変更操作は停止）';indicator.dataset.freshness='stale';}
-      if(manualRefresh)appStatus.show('warning','データを取得しましたが、最新状態の確認に失敗しました。',false,{record:false});
+      if(!preserveNotice)appStatus.show('warning','データを取得しましたが、最新状態の確認に失敗しました。最新データを確認してください。',false,{record:false});
       return;
     }
     if(!accepted&&!selection)completeDashboardReconnect();
@@ -804,13 +813,16 @@ async function refreshDashboard(forceFresh=false,completion?:{kind:AppStatusKind
         if(cacheAccess===cached)clearCachedDashboard();
         setCacheFreshness('unavailable',isCachedDisplayReauth(error));
       }else if(cacheAccess===cached){dashboardStale=true;setCacheFreshness('stale',isCachedDisplayReauth(error));}
-      if(manualRefresh)appStatus.show('error',isCachedDisplayReauth(error)?'Microsoftアカウントへの再接続が必要です。':'最新データを確認できませんでした。通信状態を確認して再試行してください。',false,{reason:noticeReason(error)});
+      if(!preserveNotice)appStatus.show(manualRefresh||selection?'error':'warning',isCachedDisplayReauth(error)?'Microsoftアカウントへの再接続が必要です。':'最新データを確認できませんでした。通信状態を確認して再試行してください。',false,{reason:noticeReason(error)});
       return;
     }
     if(hadView&&(selectionAuthEpoch!==authEpoch()||!authorized())){clearCachedDashboard();return;}
     if(hadView&&isCachedDisplayRevoked(error)){revokeDashboardAccess();clearCachedDashboard();setCacheFreshness('unavailable',true);return;}
     console.error('保存済み明細を読み込めませんでした。');
-    if(!hadView||manualRefresh||selection||completion)appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
+    if(!preserveNotice||completion){
+      if(!hadView||manualRefresh||selection||completion)appStatus.show('error',`${completion?completion.message+'\n':''}明細を読み込めませんでした：${error instanceof Error?error.message:String(error)}`,false,{reason:noticeReason(error)});
+      else appStatus.show('warning',isCachedDisplayReauth(error)?'Microsoftアカウントへの再接続が必要です。':'最新データを確認できませんでした。通信状態を確認して再試行してください。',false,{reason:noticeReason(error)});
+    }
     // A failed additional display read leaves the previous authenticated coverage intact.
     let keepView=Boolean(selectionAuthorized?.()&&selectionAuthEpoch===authEpoch()&&!dashboardStale&&dashboardMutationEpoch===mutationEpoch());
     if(keepView){

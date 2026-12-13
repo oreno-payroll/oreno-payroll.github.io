@@ -18,7 +18,7 @@
 ## 開発・公開
 
 - 最新main・ローカル差分・既存PR・関連テストを確認する。`npm ci`、`npm run build`、`npm test`、`npm run test:e2e`。E2Eは `scripts/e2e-payroll-spec.mjs`、設定は `scripts/playwright-config.mjs`。UI変更時は呼出元・fixture・E2Eの期待値を併せて確認し、利用者の操作と観測結果で検証する。固定待ち・skip・期待値緩和で不具合を隠さない。架空データを使用する。
-- アプリ改修の正式ZIPは `scripts/create-patch.sh` と `scripts/verify-delivery.sh` の既存手順を用い、隔離環境で適用・検証する。失敗や未実施は明示し、未検証のアプリ改修を正式版と称さない。README/AGENTS等だけの変更は文書差分・リンク・公開内容の確認で足り、ローカルのアプリビルド・回帰・E2E・正式アプリ改修ZIP工程は不要。
+- アプリ改修の正式ZIPは `scripts/create-patch.sh` と `scripts/verify-delivery.sh` の既存手順を用い、隔離環境で適用・検証する。配布実ZIPをクリーンなworktreeへ適用して全納品検証を1回実行する。同じ基準HEAD・検証済みtreeのローカル適用では明示的な `--local-build <tree>` を使い、ビルドと生成物監査のみ再実行する。単独のZIP適用は既定で全検証とする。CI・Gitフックは変更しない。失敗や未実施は明示し、未検証のアプリ改修を正式版と称さない。README/AGENTS等だけの変更は文書差分・リンク・公開内容の確認で足り、ローカルのアプリビルド・回帰・E2E・正式アプリ改修ZIP工程は不要。
 - 既存Gitフックと必須CIは維持する。非公開辞書はリポジトリ外に置き、外部実装環境に提供しない。CIは `.github/workflows/deploy.yml` と `scripts/audit-ci-workflow.mjs` のレビュー済みハッシュ、main専用 `payroll-private-audit` 環境、暗号化成果物の独立監査を維持。main直接push・保護の迂回は禁止。
 - 公開単位のSemVer・履歴は `package.json`、lockfile、`public/release-notes.json` を更新。`CHANGELOG.md`・HTMLのビルド情報は生成し手編集しない。公開日（JST）・PR・統計は確認済みの値だけを使い、過去履歴を作り替えない。文書のみの変更ではバージョンを上げない。
 - 実給与データ・PDF・個人情報・鍵をGitに追加しない。明示した変更だけをステージし、差分・既存監査を確認。利用者のブラウザ・localhost・OneDriveを勝手に操作しない。承認後にPR・マージ・公開を進め、main同期と今回のブランチ整理まで行う。

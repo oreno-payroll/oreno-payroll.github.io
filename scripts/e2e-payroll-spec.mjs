@@ -77,6 +77,8 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await expect(page.locator('#main-records')).toContainText('synthetic-2026.pdf');
  await expect.poll(()=>page.evaluate(()=>typeof window.syntheticCacheAuth?.fail==='function')).toBe(true);
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','rechecking');
+ const readToast=page.locator('.app-status[data-state=loading]');
+ await expect(readToast).toContainText('最新データを確認しています');
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  await expect(page.locator('#main-records [data-record-id]')).toBeDisabled();
  await expect(page.locator('#fiscal-year')).toBeEnabled();
@@ -95,6 +97,7 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.locator('#mode-calendar').click();
  await expect(page.locator('#total-gross')).toHaveText('--');
+ await expect(readToast).toBeVisible();
  await page.locator('#mode-fiscal').click();
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.evaluate(()=>window.syntheticCacheAuth.fail());
@@ -104,10 +107,15 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
  expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
- // Reconnection and the immediately following foreground notifications must
- // share a single pending synchronization, without hiding the cached data.
- await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
+ // Enabling an incomplete forecast after a failed sync starts a new read.
+ // Foreground events must join it instead of creating duplicate requests.
+ await expect(page.locator('.app-status[data-state=warning]')).toContainText('最新データを確認できませんでした');
+ await page.locator('#include-forecast').check();
+ await expect(readToast).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
+ await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
+ await page.locator('#include-forecast').uncheck();
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  // Save the identity of the displayed row and the current scroll position,
  // after the user's latest interaction, not the position at startup.
@@ -124,6 +132,7 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  expect(await page.evaluate(()=>window.syntheticCacheRow===document.querySelector('#main-records .statement-item'))).toBe(true);
  expect(Math.abs(await page.evaluate(()=>window.scrollY)-beforeAuthFailure)).toBeLessThanOrEqual(2);
  await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
+ await expect(page.locator('.app-status[data-state=error]')).toContainText('Microsoftアカウントへの再接続が必要です');
  expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(0);
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
  expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);

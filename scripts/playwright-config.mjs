@@ -27,7 +27,16 @@ export default defineConfig({
     { name: 'mobile-chromium', use: { ...devices['Pixel 7'], browserName: 'chromium', headless: true } },
   ],
   webServer: {
-    command: 'python3 -m http.server 4177 --bind 127.0.0.1 --directory dist',
+    // Python's default request logger writes every asset GET to stderr.
+    // Keep HTTP errors and exceptions visible, suppress successful requests.
+    command: `python3 -u -c 'import os
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+class Handler(SimpleHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        if str(code).startswith(("4", "5")):
+            super().log_request(code, size)
+os.chdir("dist")
+ThreadingHTTPServer(("127.0.0.1", 4177), Handler).serve_forever()'`,
     url: baseURL + '/index.html',
     cwd: '..',
     reuseExistingServer: false,

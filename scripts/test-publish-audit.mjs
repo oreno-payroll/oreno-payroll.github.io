@@ -81,6 +81,12 @@ for(const base of ['https://example.invalid/','https://example.invalid/payroll/'
  for(const key of ['id','start_url','scope'])assert.equal(new URL(manifest[key],url).href,base);
  for(const file of ['index.html','upload/index.html','edit/index.html','backup/index.html','view/index.html','year-end-assist/index.html']){
   const html=fs.readFileSync(path.join(root,'public',file),'utf8');
+  if(file!=='view/index.html'){
+   const logos=[...html.matchAll(/<img class="brand__icon" src="([^"]+)" width="39" height="39" alt="">/g)];
+   assert.equal(logos.length,1,file);
+   assert.equal(new URL(logos[0][1],new URL('index.html',base)).href,new URL('favicon.svg',base).href,file);
+   assert.doesNotMatch(html,/#icon-ledger|id="icon-ledger"/,file);
+  }
   const links=[...html.matchAll(/<link rel="manifest" href="([^"]+)"/g)];
   assert.equal(links.length,1,file);
   assert.equal(new URL(links[0][1],new URL(file==='view/index.html'?file:'index.html',base)).href,url.href,file);

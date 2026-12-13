@@ -1,6 +1,19 @@
 [
   {
+    "version": "2.1.3",
+    "title": "ヘッダーのブランドアイコンを統一",
+    "summary": "アプリ内のヘッダーにもファビコンと同じPモノグラムを採用しました。",
+    "sections": {
+      "ux": [
+        "ホーム、PDF追加・編集、年末調整、設定のヘッダーアイコンを統一しました。"
+      ]
+    }
+  },
+  {
     "version": "2.1.2",
+    "date": "2026-12-13",
+    "dateKind": "merged",
+    "link": "https://github.com/oreno-payroll/oreno-payroll.github.io/pull/49",
     "title": "Payrollのアプリアイコンを刷新",
     "summary": "Pモノグラムを採用し、ブラウザとホーム画面のアイコンを統一しました。",
     "sections": {

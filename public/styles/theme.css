@@ -72,7 +72,6 @@ html[data-theme="dark"] .tag--warning { background:#483925; color:var(--color-wa
 html[data-theme="dark"] .tag--danger { background:#452c39; color:var(--color-danger); }
 html[data-theme="dark"] .notice { background:#213350; color:#bed2fc; border-color:#38527b; }
 html[data-theme="dark"] .field__label { color:#ced9e7; }
-html[data-theme="dark"] .brand__icon { color:var(--color-muted); }
 html[data-theme="dark"] .input::placeholder,
 html[data-theme="dark"] .textarea::placeholder,
 html[data-theme="dark"] input::placeholder { color:#899bb4; opacity:1; }

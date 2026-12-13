@@ -98,6 +98,8 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  await page.locator('#mode-fiscal').click();
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.evaluate(()=>window.syntheticCacheAuth.fail());
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ await page.evaluate(()=>window.syntheticCacheAuth.fail());
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await expect(page.locator('#payroll-cloud-gate')).toHaveCount(0);
@@ -105,19 +107,19 @@ test('remembered dashboard renders before delayed authentication, keeps local fi
  // Reconnection and the immediately following foreground notifications must
  // share a single pending synchronization, without hiding the cached data.
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
- await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.evaluate(()=>window.syntheticCacheAuth.fail('login_required'));
  await expect(page.locator('#payroll-data-freshness')).toHaveAttribute('data-freshness','stale');
  await expect(page.locator('#payroll-cache-reconnect')).toBeVisible();
  expect(await page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(1);
  await page.evaluate(()=>{window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));});
- expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  // The primary refresh button now recovers the already known auth failure
- // using the same explicit redirect route, without a third silent request.
+ // using the same explicit redirect route, without another silent request.
  await page.locator('#payroll-refresh-data').click();
  await expect.poll(()=>page.evaluate(()=>window.syntheticCacheAuth.redirects)).toBe(2);
- expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(2);
+ expect(await page.evaluate(()=>window.syntheticCacheAuth.calls)).toBe(3);
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
  await page.reload();
  await expect(page.locator('#total-gross')).toHaveText('123,456円');
@@ -246,20 +248,20 @@ test('dashboard requires a vault unlock before salary data becomes available', a
 
 // Exercise the actual built startup/gate with a synthetic MSAL vendor module.
 // The existing remembered-key E2E below covers the real encrypted vault resume path.
-for(const scenario of ['cache','missing','different','signed-out','redirect','redirect-exhausted','temporary']){
+for(const scenario of ['cache','missing','different','signed-out','redirect','redirect-exhausted','redirect-expired','temporary']){
  test(`Microsoft startup restoration: ${scenario}`,async({page})=>{
   await page.addInitScript(mode=>{
    const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
    localStorage.setItem('finance-onedrive-public-client-id-v1',id);
    if(mode!=='signed-out')localStorage.setItem('payroll-msal-last-account-v1:'+id,'synthetic-account-a');
-   if(mode==='redirect-exhausted')sessionStorage.setItem('payroll-msal-startup-reconnect-v1','1');
+   if(mode==='redirect-exhausted'||mode==='redirect-expired')sessionStorage.setItem('payroll-msal-startup-reconnect-v1',String(Date.now()-(mode==='redirect-expired'?6*60_000:0)));
    window.syntheticMsalMode=mode;window.syntheticMsalCalls=[];
   },scenario);
   await page.route('**/vendor/msal/msal-browser.bundle.js',route=>route.fulfill({
    contentType:'application/javascript',body:`
    const mode=window.syntheticMsalMode,calls=window.syntheticMsalCalls;
-   const a={homeAccountId:'synthetic-account-a'},b={homeAccountId:'synthetic-account-b'};
-   let accounts=mode==='different'?[b]:['cache','redirect','redirect-exhausted','temporary'].includes(mode)?[a]:[],active=null;
+   const a={homeAccountId:'synthetic-account-a',loginHint:'synthetic-hint-a'},b={homeAccountId:'synthetic-account-b'};
+   let accounts=mode==='different'?[b]:['cache','redirect','redirect-exhausted','redirect-expired','temporary'].includes(mode)?[a]:[],active=null;
    export class PublicClientApplication {
     async initialize(){calls.push('initialize');}
     async handleRedirectPromise(){return null;}
@@ -268,16 +270,16 @@ for(const scenario of ['cache','missing','different','signed-out','redirect','re
     setActiveAccount(user){active=user;calls.push('active:'+user.homeAccountId);}
     async ssoSilent(){calls.push('sso');throw Error('unexpected independent SSO');}
     async acquireTokenSilent({account,forceRefresh}){calls.push('token:'+account.homeAccountId);if(forceRefresh)calls.push('fresh');
-     if(mode==='redirect'||mode==='redirect-exhausted')throw {errorCode:'login_required'};
+     if(mode==='redirect'||mode==='redirect-exhausted'||mode==='redirect-expired')throw {errorCode:'login_required'};
      if(mode==='temporary'&&calls.filter(c=>c.startsWith('token:')).length===1)throw {errorCode:'network_error'};
      return {account,accessToken:'synthetic-token',expiresOn:new Date(Date.now()+120000)};}
-    async loginRedirect(){if(mode==='missing'){calls.push('reconnect:missing');throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
-    async acquireTokenRedirect({account}){if(mode==='redirect'||mode==='redirect-exhausted'){calls.push('reconnect:'+account.homeAccountId);throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+    async loginRedirect({prompt}){if(mode==='missing'){if(prompt)throw Error('unexpected forced account selection');calls.push('reconnect:missing');throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
+    async acquireTokenRedirect({account,loginHint}){if(loginHint!==a.loginHint)throw Error('missing login hint');if(mode==='redirect'||mode==='redirect-exhausted'||mode==='redirect-expired'){calls.push('reconnect:'+account.homeAccountId);throw Error('synthetic redirect unavailable');}calls.push('unexpected-redirect');throw Error('unexpected redirect');}
    }` }));
   // Root path is the manifest start_url, /index.html is the normal browser URL.
   await page.goto(scenario==='cache'?'/':'/index.html');
   const gate=page.locator('#payroll-cloud-gate');
-  const connected=scenario==='cache';
+  const connected=['cache','temporary'].includes(scenario);
   await expect(gate.locator(connected?'#payroll-cloud-unlock-form':'#payroll-cloud-login-form')).toBeVisible();
   await expect(gate.locator(connected?'#payroll-cloud-login-form':'#payroll-cloud-unlock-form')).toBeHidden();
   const state=await page.evaluate(()=>({calls:window.syntheticMsalCalls,pin:localStorage.getItem('payroll-msal-last-account-v1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')}));
@@ -285,20 +287,16 @@ for(const scenario of ['cache','missing','different','signed-out','redirect','re
   expect(state.calls.filter(c=>c==='sso')).toHaveLength(0);
   expect(state.calls).not.toContain('unexpected-redirect');
   expect(state.calls).not.toContain('active:synthetic-account-b');
-  expect(state.calls.filter(c=>c.startsWith('token:'))).toHaveLength(connected||['redirect','redirect-exhausted','temporary'].includes(scenario)?1:0);
+  expect(state.calls.filter(c=>c.startsWith('token:'))).toHaveLength(scenario==='temporary'?2:connected||['redirect','redirect-exhausted','redirect-expired'].includes(scenario)?1:0);
   expect(state.calls.filter(c=>c==='fresh')).toHaveLength(0);
-  expect(state.calls.filter(c=>c==='reconnect:synthetic-account-a')).toHaveLength(scenario==='redirect'?1:0);
+  expect(state.calls.filter(c=>c==='reconnect:synthetic-account-a')).toHaveLength(['redirect','redirect-expired'].includes(scenario)?1:0);
   expect(state.calls.filter(c=>c==='reconnect:missing')).toHaveLength(scenario==='missing'?1:0);
-  if(['redirect','redirect-exhausted'].includes(scenario)){
+  if(['redirect','redirect-exhausted','redirect-expired'].includes(scenario)){
    await gate.locator('#payroll-login').click();
-   await expect.poll(()=>page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c==='reconnect:synthetic-account-a').length)).toBe(scenario==='redirect'?2:1);
+   await expect.poll(()=>page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c==='reconnect:synthetic-account-a').length)).toBe(scenario==='redirect-exhausted'?1:2);
    expect(await page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c.startsWith('token:')).length)).toBe(1);
   }
-  if(scenario==='temporary'){
-   await gate.locator('#payroll-login').click();
-   await expect(gate.locator('#payroll-cloud-unlock-form')).toBeVisible();
-   expect(await page.evaluate(()=>window.syntheticMsalCalls.filter(c=>c.startsWith('token:')).length)).toBe(2);
-  }else if(!connected)await expect(gate.locator('#payroll-cloud-login-form')).toBeVisible();
+  if(!connected)await expect(gate.locator('#payroll-cloud-login-form')).toBeVisible();
   expect(state.pin).toBe(scenario==='signed-out'?null:'synthetic-account-a');
  });
 }

@@ -19,7 +19,7 @@ if(typeof window!=='undefined')window.addEventListener('pageshow',event=>{
  if(event.persisted && authEpoch()!==pageAuthEpoch)window.location.reload();
 });
 const SCOPES=['Files.ReadWrite.AppFolder'];
-interface Account {homeAccountId:string;username?:string}
+interface Account {homeAccountId:string;username?:string;loginHint?:string}
 interface Token {accessToken:string;account:Account|null;expiresOn?:Date|null}
 interface Msal {
  initialize():Promise<void>;
@@ -29,7 +29,7 @@ interface Msal {
  setActiveAccount(account:Account):void;
  loginRedirect(request:{scopes:string[];prompt?:string}):Promise<void>;
  acquireTokenSilent(request:{scopes:string[];account:Account;forceRefresh?:boolean}):Promise<Token>;
- acquireTokenRedirect(request:{scopes:string[];account:Account}):Promise<void>;
+ acquireTokenRedirect(request:{scopes:string[];account:Account;loginHint?:string}):Promise<void>;
  logoutRedirect(request?:{postLogoutRedirectUri?:string}):Promise<void>;
 }
 interface MsalBundle {PublicClientApplication:new(config:object)=>Msal}
@@ -43,6 +43,7 @@ let tokenCache:{scope:string;value:string;validUntil:number}|undefined;
 let tokenPending:{scope:string;force:boolean;promise:Promise<string>}|undefined;
 let mustRefreshToken=false;
 const STARTUP_RECONNECT_KEY='payroll-msal-startup-reconnect-v1';
+const STARTUP_RECONNECT_COOLDOWN_MS=5*60_000;
 let remoteLockInProgress=false;
 const tabLocks=createTabLockCoordinator(()=>{
  if(remoteLockInProgress)return;
@@ -140,6 +141,11 @@ async function getMsal():Promise<Msal> {
    if(previousAccountId(id)!==selected.homeAccountId)resetNotificationHistory();
    app.setActiveAccount(selected);pinAccount(id,selected);
   }
+  // A completed OAuth return is a new cooldown boundary even if the user
+  // took a long time to finish login. This guard is not an authentication state.
+  if(result&&selected&&intent?.mode==='reconnect'){
+   try{sessionStorage.setItem(STARTUP_RECONNECT_KEY,String(Date.now()));}catch{/* No automatic redirect without session storage. */}
+  }
   msalClientId=id;
   return (msal=app);
  })();
@@ -193,8 +199,16 @@ async function token(forceRefresh=false,rejected?:string):Promise<string> {
     throw microsoftSilentTemporaryError(error,offline());
    }finally{if(timer!==undefined)clearTimeout(timer);}
   };
-  // MSAL owns silent renewal. Do not repeat a failed acquisition at startup.
-  const result=await acquire(forceRefresh);
+  // Retry a settled transient transport/service failure once. Do not start a
+  // second silent operation after a timeout (the first may still be running).
+  let result:Token;
+  try{result=await acquire(forceRefresh);}catch(error){
+   if(forceRefresh||offline()||!(error instanceof MicrosoftTemporaryError)||!['network','service'].includes(error.reason))throw error;
+   await new Promise<void>(resolve=>setTimeout(resolve,500));
+   checkIdentity();
+   if(offline())throw error;
+   result=await acquire(false);
+  }
   requireCurrentLockEpoch(startLockEpoch);
   if(authEpoch()!==startAuthEpoch||clientId()!==id||account(app)?.homeAccountId!==user.homeAccountId)
    throw new MicrosoftSignInRequiredError('接続アカウントが変更されました。もう一度接続を確認してください。');
@@ -236,10 +250,12 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
   requireCurrentLockEpoch(lockEpoch);
   if(clientId()!==id||authEpoch()!==epoch||account(app))throw new MicrosoftSignInRequiredError();
   const pinned=previousAccountId(id);
-  // A stale pinned account can be reauthenticated, but another account must not replace it.
+  // With no cached account, let Microsoft reuse its browser session. If a
+  // different cached account exists, let the user select the pinned identity.
+  const accountCount=app.getAllAccounts().length;
   stageRedirectIntent(id,pinned?{mode:'reconnect',expectedAccountId:pinned}:{mode:'signin'});
   try{
-   await app.loginRedirect({scopes:SCOPES,...(pinned||app.getAllAccounts().length>1?{prompt:'select_account'}:{})});
+   await app.loginRedirect({scopes:SCOPES,...((pinned?accountCount>0:accountCount>1)?{prompt:'select_account'}:{})});
   }catch(error){clearRedirectIntent(id);throw error;}
   return;
  }
@@ -251,29 +267,31 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
   }
  }
  requireCurrentLockEpoch(lockEpoch);
- // Silent iframe timeouts can require a top-level login, but only after a user click.
+ // Explicit reconnect can recover a timed-out silent iframe without another silent attempt.
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。通信を確認して再試行してください。','network');
  if(clientId()!==id||authEpoch()!==epoch||account(app)?.homeAccountId!==user.homeAccountId)
   throw new MicrosoftSignInRequiredError('再接続中にMicrosoftアカウントまたは接続状態が変更されました。もう一度確認してください。');
  stageRedirectIntent(id,{mode:'reconnect',expectedAccountId:user.homeAccountId});
- try{await app.acquireTokenRedirect({scopes:SCOPES,account:user});}
+ try{await app.acquireTokenRedirect({scopes:SCOPES,account:user,...(user.loginHint||user.username?{loginHint:user.loginHint||user.username}:{})});}
  catch(error){clearRedirectIntent(id);throw error;}
 }
-/** A dashboard may recover its pinned account once, including when a local view is visible.
- * Keep the budget through the entire OAuth + OneDrive round trip, not just token acquisition. */
+/** A dashboard may recover its pinned account, including when a local view is visible.
+ * A time-bounded redirect cooldown prevents loops without tying future Microsoft
+ * recovery to successful OneDrive synchronization. Old boolean markers expire. */
 async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown,canNavigate:()=>boolean):Promise<boolean>{
  const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),pinned=previousAccountId(id);
  if(!pinned||(user?pinned!==user.homeAccountId:app.getAllAccounts().length!==0)||epoch!==pageAuthEpoch||offline()||!canNavigate()||
     !isCachedDisplayReauth(error)||isCachedDisplayRevoked(error))return false;
  try{
-  if(sessionStorage.getItem(STARTUP_RECONNECT_KEY)!==null)return false;
-  sessionStorage.setItem(STARTUP_RECONNECT_KEY,'1');
+  const at=Number(sessionStorage.getItem(STARTUP_RECONNECT_KEY));
+  if(Number.isFinite(at)&&at>1&&Math.abs(Date.now()-at)<STARTUP_RECONNECT_COOLDOWN_MS)return false;
+  sessionStorage.setItem(STARTUP_RECONNECT_KEY,String(Date.now()));
  }catch{return false;}
  try{
   requireCurrentLockEpoch(lockEpoch);
   if(!canNavigate()||msal!==app||msalClientId!==id||authEpoch()!==epoch||clientId()!==id||previousAccountId(id)!==pinned||account(app)?.homeAccountId!==user?.homeAccountId||(!user&&app.getAllAccounts().length!==0))return false;
   stageRedirectIntent(id,{mode:'reconnect',expectedAccountId:pinned});
-  if(user)await app.acquireTokenRedirect({scopes:SCOPES,account:user});
+  if(user)await app.acquireTokenRedirect({scopes:SCOPES,account:user,...(user.loginHint||user.username?{loginHint:user.loginHint||user.username}:{})});
   else await app.loginRedirect({scopes:SCOPES});
   return true;
  }catch{clearRedirectIntent(id);return false;}
@@ -284,7 +302,7 @@ export async function tryDashboardReconnect(error:unknown,canNavigate:()=>boolea
  const app=msal;
  return app?tryStartupReconnect(app,account(app),error,canNavigate):false;
 }
-/** A verified live dashboard, not a cached view or an access token, completes recovery. */
+/** A verified live dashboard may release the cooldown early. Without it, the cooldown expires independently. */
 export function completeDashboardReconnect():void {
  try{sessionStorage.removeItem(STARTUP_RECONNECT_KEY);}catch{}
 }

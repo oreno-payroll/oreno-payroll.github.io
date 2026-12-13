@@ -33,8 +33,8 @@ assert.equal(microsoftSilentTemporaryError({errorCode:'something_unrecognized'})
 console.log('PASS: pinned identity, explicit switch, silent timeout vs genuine network outage');
 
 const source=readFileSync(new URL('../src/cloud/auth.ts',import.meta.url),'utf8');
-const start=source.indexOf('export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<void>{');
-const end=source.indexOf('/** A dashboard without a local view may recover',start);
+const start=source.indexOf('export async function reconnectMicrosoftAccount(');
+const end=source.indexOf('/** Recover the pinned account',start);
 assert.ok(start>0&&end>start,'real reconnect entrypoint exists');
 const js=stripTypeScriptTypes(source.slice(start,end).replace(/^export /,''),{mode:'strip'});
 assert.match(source,/const intent=consumeRedirectIntent\(id,Boolean\(result\)\)/,'MSAL callback must consume single-use intent');
@@ -148,12 +148,12 @@ for(const failure of [new MicrosoftTemporaryError('failed fetch','network'),new 
  assert.deepEqual(v.calls.map(x=>x[0]),['token','intent','redirect','clear'],
   'failed interactive initiation must remove one-shot intent');
 }
-console.log('PASS: real reconnect entrypoint, user click only, old account preserved, timeout fallback, offline safety, abort and recovery');
+console.log('PASS: real reconnect entrypoint, explicit fallback, old account preserved, timeout fallback, offline safety, abort and recovery');
 
 // Execute the real MSAL initializer with only the vendor import substituted.
 // No real Microsoft session, tokens or network are used.
 const initStart=source.indexOf('async function getMsal(');
-const initEnd=source.indexOf('\nfunction invalidateTokenCache()',initStart);
+const initEnd=source.indexOf('\n/** Presentation metadata only.',initStart);
 assert.ok(initStart>=0&&initEnd>initStart);
 const initJs=stripTypeScriptTypes(source.slice(initStart,initEnd)
  .replaceAll('import.meta.url',JSON.stringify('https://example.test/main.js'))
@@ -209,15 +209,15 @@ for(const options of [{changeEpoch:true,cached:[a]},{cached:[b],redirect:b,inten
 }
 console.log('PASS: real MSAL initializer prioritizes cache, rejects stale/mismatched redirects and does not attempt independent iframe restoration');
 
-// Exercise the real token acquisition and startup-only redirect paths, not a mock
+// Exercise the real token acquisition and shared automatic redirect paths, not a mock
 // of the retry policy. No live Microsoft account or remote requests.
 const tokenStart=source.indexOf('function invalidateTokenCache()');
 const tokenEnd=source.indexOf('/** A 401 invalidates',tokenStart);
 const redirectStart=source.indexOf('async function tryStartupReconnect(');
 const redirectEnd=source.indexOf('type GateUI =',redirectStart);
 const classification=source.slice(source.indexOf('export function isCachedDisplayRevoked('),source.indexOf('/** Inspect the current Microsoft account'));
-const startupJs=stripTypeScriptTypes((source.slice(tokenStart,tokenEnd)+'\n'+source.slice(redirectStart,redirectEnd)+'\n'+classification).replaceAll(/\bexport /g,''),{mode:'strip'});
-function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change=false,redirectFails=false,storageFails=false,user=a,accounts=user?[user]:[]}={}){
+const startupJs=stripTypeScriptTypes((source.slice(tokenStart,tokenEnd)+'\n'+source.slice(start,end)+'\n'+source.slice(redirectStart,redirectEnd)+'\n'+classification).replaceAll(/\bexport /g,''),{mode:'strip'});
+function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change=false,redirectFails=false,storageFails=false,locked=false,user=a,accounts=user?[user]:[]}={}){
  const calls=[],markers=new Map();let epoch=1;
  const app={getAllAccounts:()=>accounts,async loginRedirect(){calls.push('login');if(redirectFails)throw Error('synthetic redirect failed');},async acquireTokenSilent({account,forceRefresh}){
   calls.push(forceRefresh?'fresh':'normal');
@@ -225,17 +225,18 @@ function startupFixture({failures=[],pinned=a.homeAccountId,offline=false,change
   const failure=failures.shift();if(failure)throw failure;
   return {account,accessToken:'synthetic-token',expiresOn:new Date(Date.now()+120000)};
  },async acquireTokenRedirect({account,loginHint}){assert.equal(loginHint,account.loginHint||account.username);calls.push('redirect:'+account.homeAccountId);if(redirectFails)throw Error('synthetic redirect failed');}};
- const ctx={Promise,Date,Error,GraphError,RememberedKeyMismatchError:class extends Error{},MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,microsoftSilentTemporaryError,needsMicrosoftInteraction,
+ const window={dispatchEvent:()=>true};window.top=window.self=window;
+ const ctx={window,document:{querySelector:()=>null},Event,automaticReconnect:undefined,Promise,Date,Error,GraphError,RememberedKeyMismatchError:class extends Error{},MicrosoftSignInRequiredError,MicrosoftAccountMismatchError,MicrosoftTemporaryError,microsoftSilentTemporaryError,needsMicrosoftInteraction,
   msal:app,msalClientId:'fixture',pageAuthEpoch:1,clientId:()=> 'fixture',authEpoch:()=>epoch,getMsal:async()=>app,
   account:()=>user,sessionScope:()=> 'fixture:account',previousAccountId:()=>pinned,pinAccount:()=>{},offline:()=>offline,
-  tabLocks:{epoch:()=> 'lock'},requireCurrentLockEpoch:()=>{},SCOPES:['Files.ReadWrite.AppFolder'],
+  tabLocks:{epoch:()=> 'lock',check:()=>true,canResume:()=>!locked,canAutoResumePersistent:()=>!locked},requireCurrentLockEpoch:()=>{},SCOPES:['Files.ReadWrite.AppFolder'],
   tokenCache:undefined,tokenPending:undefined,mustRefreshToken:false,
   measureAuth:(_phase,work)=>work(),
   STARTUP_RECONNECT_KEY:'fixture-reconnect',STARTUP_RECONNECT_COOLDOWN_MS:5*60_000,setTimeout,clearTimeout,
   sessionStorage:{getItem:key=>{if(storageFails)throw Error('storage');return markers.get(key)??null;},setItem:(key,value)=>markers.set(key,value),removeItem:key=>markers.delete(key)},
   stageRedirectIntent:(_id,intent)=>calls.push('intent:'+intent.expectedAccountId),clearRedirectIntent:()=>calls.push('clear-intent'),
  };
- vm.runInNewContext(startupJs+'\nglobalThis.api={token,invalidateAfter401,tryStartupReconnect,completeDashboardReconnect};',ctx);
+ vm.runInNewContext(startupJs+'\nglobalThis.api={token,invalidateAfter401,tryStartupReconnect,recoverMicrosoftRead,completeDashboardReconnect};',ctx);
  return {ctx,app,calls,markers,token:ctx.api.token,reconnect:(err,allowed=true)=>ctx.api.tryStartupReconnect(app,user,err,()=>allowed)};
 }
 const interaction={errorCode:'login_required'};
@@ -304,7 +305,7 @@ for(const code of ['network_error','temporarily_unavailable']){
  assert.equal(await x.reconnect(new MicrosoftTemporaryError('timeout','timeout')),false);
  assert.deepEqual(x.calls,['normal','intent:'+a.homeAccountId,'redirect:'+a.homeAccountId]);
 }
-for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true}]){
+for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true},{locked:true}]){
  const x=startupFixture(options);assert.equal(await x.reconnect(new MicrosoftSignInRequiredError()),false);assert.deepEqual(x.calls,[]);
 }
 {
@@ -323,5 +324,17 @@ for(const options of [{pinned:b.homeAccountId},{offline:true},{storageFails:true
  const x=startupFixture({user:null});assert.equal(await x.reconnect(new MicrosoftSignInRequiredError()),true);
  assert.deepEqual(x.calls,['intent:'+a.homeAccountId,'login']);
  const y=startupFixture({user:null,accounts:[b]});assert.equal(await y.reconnect(new MicrosoftSignInRequiredError()),false);assert.deepEqual(y.calls,[]);
+}
+{
+ const x=startupFixture();let fail,entered;
+ const started=new Promise(resolve=>{entered=resolve;});
+ x.app.acquireTokenRedirect=async()=>{x.calls.push('automatic');entered();await new Promise((_,reject)=>{fail=reject;});};
+ const one=x.ctx.api.recoverMicrosoftRead(new MicrosoftSignInRequiredError());await started;
+ const two=x.ctx.api.recoverMicrosoftRead(new MicrosoftSignInRequiredError());
+ assert.equal(x.calls.filter(c=>c==='automatic').length,1);
+ fail(new Error('synthetic failed redirect'));await Promise.all([one,two]);
+ await x.ctx.api.recoverMicrosoftRead(new MicrosoftSignInRequiredError());assert.equal(x.calls.filter(c=>c==='automatic').length,1);
+ const y=startupFixture();y.ctx.window.dispatchEvent=()=>false;
+ await y.ctx.api.recoverMicrosoftRead(new MicrosoftSignInRequiredError());assert.deepEqual(y.calls,[],'dirty input must not be discarded');
 }
 console.log('PASS: bounded silent retries, concurrent 401 deduplication, pinned account, bounded redirect, no network/service redirect and manual fallback');

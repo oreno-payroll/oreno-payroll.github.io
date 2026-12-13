@@ -1290,6 +1290,12 @@ function bind(){
  yearSelect.addEventListener('change',()=>{void changeActiveYear();});
  $<HTMLFormElement>('yea-person-create').addEventListener('submit',e=>{e.preventDefault();if(busy||peopleStale||!peopleLoaded||selected||!createDialog.open)return;const name=createName.value,authorized=captureOperationAuthorization();void action('従業員の登録',async()=>{const created=await repo.createPerson(name,'');if(!authorized())throw new Error('認証状態が変更されました。');createDialog.close();people=[...people,{...created,state:'active' as const}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt));renderPeople();},true,'ye-person-create',undefined,createStatus);});
  yearRetry.addEventListener('click',()=>{if(!busy&&selected){if(!data)void action('暦年データの再読み込み',loadYear,false,'yearEnd',undefined,undefined,true,true);else if(fileQueue.some(q=>q.nameCheckPending))void action('他年度の氏名照合',compareQueuedNames,false);}});
+ scope.on(window,'online',()=>{
+  if(busy||document.querySelector('dialog[open]'))return;
+  if(!selected&&(!peopleLoaded||peopleStale)&&!personList.querySelector('.yea-person-rename'))void action('従業員一覧の確認',()=>loadPeople(true),false,'yearEnd',undefined,undefined,true,true);
+  else if(selected&&!data)void action('暦年データの再読み込み',loadYear,false,'yearEnd',undefined,undefined,true,true);
+  else if(selected&&fileQueue.some(q=>q.nameCheckPending))void action('他年度の氏名照合',compareQueuedNames,false);
+ });
  memoInput.addEventListener('input',()=>{if(busy||!data)return;memoDirty=Boolean(memoConflict)||memoInput.value!==memoBaseline;updateMemoControls();});
  memoReview.addEventListener('click',reviewMemoConflict);
  scope.on(window,'pagehide',()=>{clearMemoConflict();updateMemoControls();});
@@ -1310,7 +1316,7 @@ function bind(){
    if(bonusDraft)restoreBonusInput(bonusDraft);
   },true,'ye-memo-save');
  });
- scope.on(window,'beforeunload',event=>{if(memoDirty||pendingEdits()||forecastDirty||bonusDirty){event.preventDefault();event.returnValue='';}});
+ scope.on(window,'beforeunload',event=>{if(busy&&!viewReading||memoDirty||pendingEdits()||forecastDirty||bonusDirty){event.preventDefault();event.returnValue='';}});
  methodChoices.addEventListener('change',event=>{
   if(!(event.target instanceof HTMLInputElement)||event.target.type!=='radio')return;
   markForecastDirty();

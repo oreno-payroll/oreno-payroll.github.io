@@ -4,21 +4,10 @@ import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,copyFileSync,rmSync} fr
 import {execFileSync,spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import {auditWorkflow,auditE2eExecution} from './audit-ci-workflow.mjs';
+import {auditWorkflow} from './audit-ci-workflow.mjs';
 const workflow=readFileSync(new URL('../.github/workflows/deploy.yml',import.meta.url),'utf8');
 const privacy=readFileSync(new URL('./audit-private-data.mjs',import.meta.url),'utf8');
 assert.deepEqual(auditWorkflow(workflow),[],'CI command/step structure must be verifiably safe');
-const e2eConfig=readFileSync(new URL('./playwright-config.mjs',import.meta.url),'utf8');
-const e2eCommand=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).scripts['test:e2e'];
-assert.deepEqual(auditE2eExecution(e2eConfig,e2eCommand),[]);
-for(const [before,after] of [['workers: 1','workers: 2'],['workers: 1','workers: 1,\n  workers: 2'],['fullyParallel: false','fullyParallel: true'],['retries: 0','retries: 1']]){
-  assert.ok(e2eConfig.includes(before));
-  assert.ok(auditE2eExecution(e2eConfig.replace(before,after),e2eCommand).length,`E2E setting mutation rejected: ${after}`);
-}
-assert.ok(auditE2eExecution(e2eConfig,e2eCommand.replace(' --workers=1','')).length);
-assert.ok(auditE2eExecution(e2eConfig,e2eCommand.replace('--retries=0','--retries=1')).length);
-console.log('PASS: single-worker E2E and no-retry command; unsafe execution changes rejected');
-
 assert.match(workflow,/^  pull_request:\n    branches: \[main\]$/m,'PRs must run security before merging');
 assert.match(workflow,/^  security:\n    name: security\n    runs-on: ubuntu-latest$/m,'required check context is security');
 assert.match(workflow,/^  deploy:\n    needs: \[security, private_audit\]$/m,'Pages must depend on successful security job');

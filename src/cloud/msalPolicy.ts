@@ -24,7 +24,7 @@ export function microsoftSilentTemporaryError(error:unknown,offline=false):Micro
   'get_request_failed',
  ].includes(code))
   return new MicrosoftTemporaryError('Microsoftとの通信に失敗しました。接続状態を確認して再試行してください。','network');
- if(['temporarily_unavailable','service_unavailable','server_error'].includes(code))
+ if(['temporarily_unavailable','service_unavailable','server_error','interaction_in_progress'].includes(code))
   return new MicrosoftTemporaryError('Microsoft側で認証処理を完了できませんでした。少し後で再接続してください。','service');
  if(['monitor_window_timeout','timed_out','iframe_closed_prematurely'].includes(code))
   return new MicrosoftTemporaryError('Microsoftのサイレント認証が時間内に完了しませんでした。再接続を選ぶとMicrosoftの認証画面で確認できます。','timeout');

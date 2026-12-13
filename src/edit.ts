@@ -128,6 +128,7 @@ function refreshEmployerOnReturn():void{
  void refreshEmployerDirectory(false);
 }
 scope.on(window,'focus',refreshEmployerOnReturn);
+scope.on(window,'online',()=>{if(record&&!employerRefresh.hidden)void refreshEmployerDirectory(false);});
 scope.on(window,'storage',event=>{if(event.key===NAVIGATION_MUTATION_KEY)refreshEmployerOnReturn();});
 scope.on(document,'visibilitychange',refreshEmployerOnReturn);
 employerInput.addEventListener('change',()=>{clearRetryableSaveFailure();employerRoleSelectionRequired=false;reviewApproval=null;clearInlineError(errorView);updateUI();});
@@ -473,7 +474,7 @@ async function confirmRecordDeletion():Promise<void>{
   }
 }
 scope.on(window,'beforeunload', event => {
-  if (leavingAfterSave || (!hasUnsavedChanges()&&!saving&&!badPayrollNumberInputs(form).length)) return;
+  if (leavingAfterSave || (!hasUnsavedChanges()&&!saving&&!deletionConfirming&&!badPayrollNumberInputs(form).length)) return;
   event.preventDefault();
   event.returnValue = '';
 });
@@ -492,7 +493,7 @@ function renderRecord(next:SavedPayrollSummary,directory:EmployerEntry[]):void{
   historyReview.querySelector<HTMLElement>('[data-review-history-date]')!.textContent=next.reviewedAt?`確認日時：${new Date(next.reviewedAt).toLocaleString('ja-JP')}`:'確認日時：未記録';
   for(const issue of issues){const li=document.createElement('li');li.textContent=issue;list.append(li);}
  }
- editor.hidden=false;updateUI();
+ clearInlineError(errorView);editor.hidden=false;updateUI();
 }
 // The original bytes are fetched and verified on demand, including from a
 // preview. The one-use handoff still binds the current vault authorization.
@@ -551,7 +552,8 @@ async function verifyRecord(id:number,yearHint?:string,initialDisplay=false):Pro
   else showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));
  }
 }
-void (async () => {
+async function initializeEditor():Promise<void>{
+ verification='checking';
  const rawId=originParams.get('id')??'',id=Number(rawId);
  if(originParams.getAll('id').length!==1||!/^\d+$/.test(rawId)||!Number.isSafeInteger(id)||id<=0){verification='failed';showError('明細IDが不正です。ホームに戻って選び直してください。');return;}
  const yearHint=originParams.get('hintYear')??undefined;
@@ -570,9 +572,16 @@ void (async () => {
   completed=true;
  }catch(error){if(!scope.active)return;verification='failed';showError(error instanceof Error?error.message:'明細の読み込みに失敗しました。',noticeReason(error));return;}
  finally{perf.finish(completed);}
- recheckButton.addEventListener('click',()=>{if((verification==='failed'||verification==='preview')&&editAuthorized()&&!saving&&!pdfDownloading&&!deletionConfirming&&!employerRefreshing)void verifyRecord(id,yearHint);});
  if(verification!=='preview')await verifyRecord(id,yearHint,true);
-})();
+}
+const recheckRecord=()=>{
+ if((verification!=='failed'&&verification!=='preview')||saving||pdfDownloading||deletionConfirming||employerRefreshing)return;
+ if(editAuthorized())void verifyRecord(Number(originParams.get('id')),originParams.get('hintYear')??undefined);
+ else if(!record)void initializeEditor();
+};
+recheckButton.addEventListener('click',recheckRecord);
+scope.on(window,'online',recheckRecord);
+void initializeEditor();
 scope.blockWhile(()=>!leavingAfterSave&&(saving||deletionConfirming));
 }
 registerPage('edit',mountScreen);

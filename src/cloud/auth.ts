@@ -39,6 +39,7 @@ let pending:Promise<Msal>|undefined;
 let vault:PayrollVault|undefined;
 let unlocking:Promise<PayrollVault>|undefined;
 let backgroundUnlocking:Promise<PayrollVault>|undefined;
+let automaticReconnect:Promise<void>|undefined;
 let tokenCache:{scope:string;value:string;validUntil:number}|undefined;
 let tokenPending:{scope:string;force:boolean;promise:Promise<string>}|undefined;
 let mustRefreshToken=false;
@@ -86,9 +87,18 @@ function pinAccount(id:string,user:Account):void {
 }
 const REDIRECT_INTENT_PREFIX='payroll-msal-redirect-intent-v1:';
 const offline=():boolean=>typeof navigator!=='undefined'&&navigator.onLine===false;
-/** Only the expected account ID and intent are stored, never OAuth tokens or passphrases. */
+/** Session-only reconnect intent and presentation route; never OAuth tokens or passphrases. */
 function stageRedirectIntent(id:string,intent:PayrollRedirectIntent):void {
- try{sessionStorage.setItem(REDIRECT_INTENT_PREFIX+id,JSON.stringify({...intent,at:Date.now()}));}
+ try{
+  // Preserve only the already-sanitized client-side presentation route, never
+  // a draft, key, token or decrypted data. The marker is consumed on return.
+  const state=typeof window!=='undefined'?window.history?.state:undefined;
+  const view=intent.mode==='reconnect'&&typeof state?.payrollRoute==='string'?{
+   payrollRoute:state.payrollRoute,payrollHomeRoute:state.payrollHomeRoute,
+   scrollY:Number.isFinite(window.scrollY)?window.scrollY:0,
+  }:undefined;
+  sessionStorage.setItem(REDIRECT_INTENT_PREFIX+id,JSON.stringify({...intent,at:Date.now(),view}));
+ }
  catch{throw new MicrosoftTemporaryError('Microsoft再接続のアカウント確認情報を保存できません。ブラウザのセッション保存設定を確認してください。');}
  observeAuthTiming('redirect-start',0,'start');
 }
@@ -152,6 +162,17 @@ async function getMsal():Promise<Msal> {
  const operation=pending;
  try{return await operation;}finally{if(pending===operation)pending=undefined;}
 }
+/** Presentation metadata only. The router applies its normal route whitelist;
+ * the actual account and cache authorization are still checked by getMsal. */
+export function pendingReconnectView():{payrollRoute:string;payrollHomeRoute?:string;scrollY:number}|undefined{
+ try{
+  const id=clientId(),pinned=previousAccountId(id),raw=sessionStorage.getItem(REDIRECT_INTENT_PREFIX+id);
+  if(!validId(id)||!pinned||!raw)return;
+  const intent=JSON.parse(raw),view=intent.view;
+  if(intent.mode!=='reconnect'||intent.expectedAccountId!==pinned||!Number.isFinite(intent.at)||intent.at>Date.now()||Date.now()-intent.at>15*60_000||typeof view?.payrollRoute!=='string')return;
+  return {payrollRoute:view.payrollRoute,payrollHomeRoute:view.payrollHomeRoute,scrollY:Number.isFinite(view.scrollY)?Math.max(0,view.scrollY):0};
+ }catch{return undefined;}
+}
 function invalidateTokenCache():void {tokenCache=undefined;}
 function invalidateAfter401(rejected?:string):void {
  // A late 401 from an older request must not discard a refreshed token.
@@ -159,7 +180,7 @@ function invalidateAfter401(rejected?:string):void {
  tokenCache=undefined;
  if(!tokenPending?.force)mustRefreshToken=true;
 }
-/** All background paths stay non-interactive, including the Graph 401 recovery. */
+/** MSAL silent token acquisition and Graph 401 refresh share the same in-flight request. */
 async function token(forceRefresh=false,rejected?:string):Promise<string> {
  const startLockEpoch=tabLocks.epoch(),initialAuthEpoch=authEpoch();
  requireCurrentLockEpoch(startLockEpoch);
@@ -240,11 +261,12 @@ function payrollGraph():PayrollGraph {
  },{
   invalidate:rejected=>{guard();invalidateAfter401(rejected);},
   refresh:rejected=>boundToken(true,rejected),
- },guard,true);
+ },guard,true,async error=>{guard();await recoverMicrosoftRead(error);guard();});
 }
-/** Called only from an explicit user click. Background operations never redirect. */
-export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<void>{
+/** Explicit reconnect is also the fallback after automatic recovery is exhausted. */
+export async function reconnectMicrosoftAccount(reauthRequired=false,expected?:{pinned:string;current:()=>boolean}):Promise<void>{
  const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),app=await getMsal(),user=account(app);
+ if(expected&&(!expected.current()||previousAccountId(id)!==expected.pinned||(user?user.homeAccountId!==expected.pinned:app.getAllAccounts().length!==0)))throw new MicrosoftSignInRequiredError();
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。通信を確認して再試行してください。','network');
  if(!user){
   requireCurrentLockEpoch(lockEpoch);
@@ -275,12 +297,13 @@ export async function reconnectMicrosoftAccount(reauthRequired=false):Promise<vo
  try{await app.acquireTokenRedirect({scopes:SCOPES,account:user,...(user.loginHint||user.username?{loginHint:user.loginHint||user.username}:{})});}
  catch(error){clearRedirectIntent(id);throw error;}
 }
-/** A dashboard without a local view may recover its pinned account.
+/** Recover the pinned account after silent authentication fails.
  * A time-bounded redirect cooldown prevents loops without tying future Microsoft
  * recovery to successful OneDrive synchronization. Old boolean markers expire. */
 async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown,canNavigate:()=>boolean):Promise<boolean>{
  const id=clientId(),epoch=authEpoch(),lockEpoch=tabLocks.epoch(),pinned=previousAccountId(id);
  if(!pinned||(user?pinned!==user.homeAccountId:app.getAllAccounts().length!==0)||epoch!==pageAuthEpoch||offline()||!canNavigate()||
+    !(tabLocks.canResume()||tabLocks.canAutoResumePersistent())||
     !isCachedDisplayReauth(error)||isCachedDisplayRevoked(error))return false;
  try{
   const at=Number(sessionStorage.getItem(STARTUP_RECONNECT_KEY));
@@ -290,11 +313,35 @@ async function tryStartupReconnect(app:Msal,user:Account|undefined,error:unknown
  try{
   requireCurrentLockEpoch(lockEpoch);
   if(!canNavigate()||msal!==app||msalClientId!==id||authEpoch()!==epoch||clientId()!==id||previousAccountId(id)!==pinned||account(app)?.homeAccountId!==user?.homeAccountId||(!user&&app.getAllAccounts().length!==0))return false;
-  stageRedirectIntent(id,{mode:'reconnect',expectedAccountId:pinned});
-  if(user)await app.acquireTokenRedirect({scopes:SCOPES,account:user,...(user.loginHint||user.username?{loginHint:user.loginHint||user.username}:{})});
-  else await app.loginRedirect({scopes:SCOPES});
+  await reconnectMicrosoftAccount(true,{pinned,current:()=>canNavigate()&&msal===app&&msalClientId===id&&authEpoch()===epoch&&clientId()===id&&tabLocks.check()&&tabLocks.epoch()===lockEpoch&&account(app)?.homeAccountId===user?.homeAccountId&&(tabLocks.canResume()||tabLocks.canAutoResumePersistent())});
   return true;
- }catch{clearRedirectIntent(id);return false;}
+ }catch{return false;}
+}
+/** Use the existing navigation guard without requesting confirmation or discarding drafts. */
+function canRecoverByNavigation():boolean {
+ if(typeof window==='undefined'||window.top!==window.self||!tabLocks.check())return false;
+ if(document.querySelector('dialog[open]'))return false;
+ return window.dispatchEvent(new Event('beforeunload',{cancelable:true}));
+}
+/** Shared by initial unlock, safe Graph reads and the settings connection check.
+ * Never turn a confirmed account/key mismatch into a reconnect. A successful
+ * redirect leaves this document; callers must not publish a failure meanwhile. */
+async function recoverMicrosoftRead(error:unknown,canNavigate:()=>boolean=()=>true):Promise<void> {
+ if(!isCachedDisplayReauth(error)||isCachedDisplayRevoked(error)||!canNavigate()||!canRecoverByNavigation())return;
+ const app=msal;if(!app)return;
+ if(!automaticReconnect){
+  const id=clientId();
+  const operation=(async()=>{
+   if(await tryStartupReconnect(app,account(app),error,()=>canNavigate()&&canRecoverByNavigation())){
+    // MSAL owns the navigation wait. If its call settles in this document,
+    // do not add another artificial timeout or leave an orphaned intent.
+    clearRedirectIntent(id);
+   }
+  })();
+  automaticReconnect=operation;
+  void operation.then(()=>{if(automaticReconnect===operation)automaticReconnect=undefined;},()=>{if(automaticReconnect===operation)automaticReconnect=undefined;});
+ }
+ await automaticReconnect;
 }
 /** A verified live dashboard may release the cooldown early. Without it, the cooldown expires independently. */
 export function completeDashboardReconnect():void {
@@ -403,6 +450,26 @@ async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):
  ui.id.addEventListener('input',onClientIdEdited);
  ui.id.addEventListener('change',onClientIdEdited);
  const ready=new Promise<PayrollVault>((resolve)=>{
+  const onOnline=()=>{
+   if(!ui.panel.isConnected){window.removeEventListener('online',onOnline);return;}
+   const state=ui.loginForm.dataset.connectionState;
+   if(!['temporary','reauth','error'].includes(state??'')||ui.login.disabled||ui.id.value.trim()!==clientId()||ui.password.value||!previousAccountId(clientId())||!tabLocks.check())return;
+   cancelCheck();const version=++checkVersion;
+   showAccount(ui,'checking');clearGateError(ui.loginError);
+   void (async()=>{
+    try{
+     const restored=await resumeOrPrompt(false,()=>allowCheckUpdate(version));
+     if(!allowCheckUpdate(version))return;
+     window.removeEventListener('online',onOnline);ui.panel.remove();resolve(restored);
+    }catch(error){
+     if(!allowCheckUpdate(version))return;
+     // A missing remembered key is not a login failure; keep actual password input available.
+     try{await token();if(!allowCheckUpdate(version))return;showAccount(ui,'connected');void showRememberedOption(ui);}
+     catch(authError){if(allowCheckUpdate(version)){showAccount(ui,authError instanceof MicrosoftSignInRequiredError?'reauth':'temporary');showGateError(ui.loginError,microsoftDiagnostic(authError,offline()).message);}}
+    }
+   })();
+  };
+  window.addEventListener('online',onOnline);
   ui.loginForm.addEventListener('submit',event=>{event.preventDefault();cancelCheck();void(async()=>{
    clearGateError(ui.loginError);
    ui.login.disabled=true;
@@ -489,7 +556,7 @@ async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):
      try {await forgetRememberedBrowserKey(scope);}catch{storageNotice='以前のブラウザ記憶を削除できませんでした。設定から解除してください。';}
     }
     requireCurrentLockEpoch(startEpoch);
-    ui.password.value='';vault=candidate;ui.panel.remove();installHomeLock(scope);resolve(candidate);
+    ui.password.value='';vault=candidate;window.removeEventListener('online',onOnline);ui.panel.remove();installHomeLock(scope);resolve(candidate);
     if(storageNotice){const status=createAppStatus(document.querySelector<HTMLElement>('.app-status'));if(storedSuccessfully)status.success(storageNotice);else status.error(storageNotice);}
 
    }catch(e){
@@ -529,7 +596,7 @@ async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):
     requireCurrentLockEpoch(startEpoch);
     if(!tabLocks.acceptUnlock(startEpoch))throw new Error('保管庫のロック状態が変更されました。');
     const automaticAllowed=tabLocks.permitPersistentAutoResume(startEpoch);
-    vault=candidate;ui.panel.remove();installHomeLock(scope);resolve(candidate);
+    vault=candidate;window.removeEventListener('online',onOnline);ui.panel.remove();installHomeLock(scope);resolve(candidate);
     if(!automaticAllowed)createAppStatus(document.querySelector<HTMLElement>('.app-status')).error('鍵は利用できましたが、自動解除の許可を保存できませんでした。');
    }catch(error){
     if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError){
@@ -559,7 +626,7 @@ async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):
    const user=account(app);
    if(!user){
     const error=checked?.error??(offline()?new MicrosoftTemporaryError('ネットワークに接続されていません。','network'):new MicrosoftSignInRequiredError());
-    if(canStartupReconnect&&await tryStartupReconnect(app,undefined,error,()=>active()&&canStartupReconnect()&&ui.id.value.trim()===clientId()))return;
+    await recoverMicrosoftRead(error,()=>active()&&(canStartupReconnect?.()??true)&&ui.id.value.trim()===clientId());
     if(active()){
      const pinned=Boolean(previousAccountId(clientId()));
      showAccount(ui,pinned?(error instanceof MicrosoftTemporaryError?'temporary':'reauth'):'disconnected');
@@ -574,7 +641,7 @@ async function beginUnlock(canStartupReconnect?:()=>boolean,checked?:GateCheck):
     showAccount(ui,'connected');void showRememberedOption(ui);ui.password.focus();
    }catch(error){
     if(!active())return;
-    if(canStartupReconnect&&await tryStartupReconnect(app,user,error,()=>active()&&canStartupReconnect()&&ui.id.value.trim()===clientId()))return;
+    await recoverMicrosoftRead(error,()=>active()&&(canStartupReconnect?.()??true)&&ui.id.value.trim()===clientId());
     if(!active())return;
     showAccount(ui,error instanceof MicrosoftSignInRequiredError?'reauth':'temporary');
     showGateError(ui.loginError,microsoftDiagnostic(error,offline()).message);
@@ -643,7 +710,7 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
    }
    if(user) {
     // Before restoring a memory or remembered key, validate MSAL identity.
-    // Network/auth failure is handled by the gate, never by a background redirect.
+    // Silent acquisition first; a pinned session can recover automatically on failure.
     try{await token();}catch(error){checked.error=error;throw error;}
     const scope=sessionScope(id,user);
     // The discontinued tab storage is never read; expire all old raw-key records.
@@ -709,8 +776,14 @@ async function resumeOrPrompt(allowPrompt=true,canStartupReconnect?:()=>boolean)
    }
   }catch(error) { resumeFailure=error; /* Microsoft認証が必要ならモーダルで案内する */ }
  }
+ // Both cache-backed and ordinary startup use the same bounded recovery.
+ // Missing keys, explicit locks and other vault failures are not OAuth errors.
+ if(resumeFailure){
+  await recoverMicrosoftRead(resumeFailure,canStartupReconnect);
+  if(checked&&isCachedDisplayReauth(resumeFailure)&&!isCachedDisplayRevoked(resumeFailure))checked.error=resumeFailure;
+ }
  if(indexReadFailure&&!allowPrompt)throw indexReadFailure;
- if(!allowPrompt)throw resumeFailure??new MicrosoftSignInRequiredError();
+ if(!allowPrompt)throw resumeFailure??new Error('保管庫を開くには暗号鍵の確認が必要です。');
  return beginUnlock(canStartupReconnect,checked);
 }
 /** An asynchronous confirmation must not authorize an operation after an account or lock change. */
@@ -758,11 +831,12 @@ export async function cloudVault(onConnectStart?:()=>void,canStartupReconnect?:(
 }
 
 
-/** Background directory loading can reuse an already authorized session, but cannot show the unlock gate or redirect. */
+/** Background directory loading can reuse an authorized session and bounded recovery, without opening the unlock gate. */
 export async function tryResumeCloudVault():Promise<PayrollVault|undefined>{
  if(typeof window!=='undefined'&&window.top!==window.self)return undefined;
  if(!tabLocks.check())return undefined;
  if(vault?.isUnlocked())return vault;
+ if(backgroundUnlocking){try{return await backgroundUnlocking;}catch{return undefined;}}
  if(unlocking||!validId(clientId()))return undefined;
  const pendingResume=resumeOrPrompt(false);unlocking=pendingResume;backgroundUnlocking=pendingResume;
  try{return await pendingResume;}catch{return undefined;}
@@ -783,8 +857,18 @@ export async function readCachedDashboard():Promise<CachedDashboardAccess|null>{
  const scope=sessionScope(id,{homeAccountId:pinned});
  const current=()=>{
   if(!authorized()||!tabLocks.canAutoResumePersistent()||previousAccountId(id)!==pinned)return false;
-  try{return sessionStorage.getItem(REDIRECT_INTENT_PREFIX+id)===null;}catch{return false;}
+  try{
+   const raw=sessionStorage.getItem(REDIRECT_INTENT_PREFIX+id);
+   if(raw===null)return true;
+   // While this document initiates a same-account recovery, its authorized
+   // view remains visible. A returned/new document must validate MSAL first.
+   const intent=JSON.parse(raw) as PayrollRedirectIntent;
+   return Boolean(automaticReconnect&&intent.mode==='reconnect'&&intent.expectedAccountId===pinned);
+  }catch{return false;}
  };
+ // An OAuth return must validate the pinned account before restoring its cache.
+ // Ordinary startup still displays the local cache without waiting for MSAL.
+ try{if(sessionStorage.getItem(REDIRECT_INTENT_PREFIX+id)!==null)await getMsal();}catch{return null;}
  if(!current())return null;
  const opened=await openDisplayCache(scope,current);
  if(!opened?.snapshot||!current())return null;
@@ -799,7 +883,7 @@ export async function readCachedDashboard():Promise<CachedDashboardAccess|null>{
   void clearDisplayCacheForScope(scope).catch(()=>{});
  }};
 }
-/** An existing cache never triggers the interactive gate or a redirect on its own. */
+/** A displayed cache never opens the unlock gate, but safe authentication recovery is shared. */
 export async function cloudVaultForDisplaySync():Promise<PayrollVault>{
  if(offline())throw new MicrosoftTemporaryError('ネットワークに接続されていません。','network');
  if(typeof window!=='undefined'&&window.top!==window.self||!tabLocks.check())throw new MicrosoftSignInRequiredError();
@@ -824,7 +908,7 @@ export function isCachedDisplayRevoked(error:unknown):boolean {
 }
 export function isCachedDisplayReauth(error:unknown):boolean {
  for(let depth=0;depth<6&&error instanceof Error;depth++,error=error.cause){
-  if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError&&error.reason==='timeout'||error instanceof GraphError&&error.status===401)return true;
+  if(error instanceof MicrosoftSignInRequiredError||error instanceof MicrosoftTemporaryError&&['timeout','other'].includes(error.reason)||error instanceof GraphError&&error.status===401)return true;
  }
  return false;
 }
@@ -915,11 +999,13 @@ export async function cloudConnectionState():Promise<{clientId:string;user:strin
   if(!user){
    if(!previousAccountId(id))return {clientId:id,user:null,status:'disconnected'};
    const error=offline()?new MicrosoftTemporaryError('ネットワークに接続されていません。','network'):new MicrosoftSignInRequiredError();
+   await recoverMicrosoftRead(error);
    const diagnostic=microsoftDiagnostic(error,offline());
    return {clientId:id,user:null,status:offline()?'temporary':'reauth',error:diagnostic.message,diagnosticCode:diagnostic.code};
   }
   try {await token();return {clientId:id,user:label,status:'connected'};}
   catch(error){
+   await recoverMicrosoftRead(error);
    const diagnostic=microsoftDiagnostic(error,offline());
    const status=error instanceof MicrosoftSignInRequiredError?'reauth':'temporary';
    return {clientId:id,user:label,status,error:diagnostic.message,diagnosticCode:diagnostic.code};

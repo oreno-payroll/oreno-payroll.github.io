@@ -69,10 +69,15 @@ const node=()=>({hidden:true,disabled:false,textContent:'',dataset:{},value:'',s
  const ctx={scope:{active:true,syncNavigation(){}},noticeReason,employerLoading:false,employerLoadFailed:false,employerRefreshRequested:false,appStatus:{clear(){}},recordNotification(){},employerDirectory:prior,employerLoad,employerInput,employerStatus,entries:[{form:{job:'main'},employerId:'fixture'}],selectedEntry:()=>ctx.entries[0],saving:false,uploadSaveRecoveryChecking:false,selectedId:null,duplicated:()=>new Set(),reviewForm:{querySelectorAll:()=>[]},captureOperationAuthorization:()=>()=>true,defaultEmployer(){},setReviewed(){},render(){},notice(){},cloudVault:async()=>({captureUploadDisplay:()=>({records:[],complete:true,current:()=>true}),isUnlocked:()=>true,loadDisplayYears:async()=>{if(fail)throw new Error('fixture');return {directory:prior,records:[]};},readEmployerDirectory:async()=>{if(fail)throw new Error('fixture');return prior;}}),duplicateBaseline:{complete:true,current:()=>true,authorized:()=>true,records:[]},mutationEpoch:()=>'fixture',sharedNavigationEpoch:()=>'fixture',employerObservedEpoch:'fixture',recoveryUpload:()=>false,duplicateBaselineCurrent:()=>Boolean(ctx.duplicateBaseline)};
  const controls=section(upload,'function updateSaveState(): void {','  updateFilePickerState();')+'\n}';
  execute(section(upload,'async function loadUploadDisplay(','function defaultEmployer(')+section(upload,'async function refreshEmployerChoices(','const readResult =')+controls,ctx,'globalThis.load=refreshEmployerChoices;globalThis.sync=updateSaveState;');
+ let attempts=0;const waits=[];
+ ctx.setTimeout=(resolve,ms)=>{waits.push(ms);resolve();};
  ctx.sync();assert.equal(employerLoad.hidden,true);ctx.employerRefreshRequested=true;ctx.sync();assert.equal(employerLoad.hidden,false);assert.equal(employerLoad.textContent,'勤務先一覧を更新');
  assert.equal(await ctx.load(),false);assert.equal(ctx.employerDirectory,prior);assert.equal(employerLoad.hidden,false);assert.equal(employerLoad.disabled,false);assert.equal(employerLoad.textContent,'再読み込み');
+ assert.deepEqual(waits,[250,900]);
  fail=false;assert.equal(await ctx.load(),true);assert.equal(employerLoad.hidden,true);assert.equal(employerStatus.textContent,'');
- ctx.employerDirectory=undefined;ctx.tryResumeCloudVault=async()=>undefined;assert.equal(await ctx.load(false),false);assert.equal(employerLoad.hidden,false);assert.equal(employerLoad.textContent,'保管庫を開く');assert.equal(ctx.employerLoading,false);
+ waits.length=0;
+ ctx.employerDirectory=undefined;ctx.tryResumeCloudVault=async()=>{attempts++;return undefined;};assert.equal(await ctx.load(false),false);assert.equal(employerLoad.hidden,false);assert.equal(employerLoad.textContent,'保管庫を開く');assert.equal(ctx.employerLoading,false);
+ assert.equal(attempts,3);assert.deepEqual(waits,[250,900]);
 }
 // Settings: directory-only reads and explicit organization inventory, with independent failure recovery.
 {

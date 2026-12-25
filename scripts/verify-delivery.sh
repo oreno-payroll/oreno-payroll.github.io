@@ -8,6 +8,7 @@ resume(){
     '型チェック・正式ビルド') printf '%s\n' '[対処] 上に表示された型・ビルドエラーを修正してください。' >&2;;
     '全回帰テスト'|'全E2E') printf '%s\n' '[対処] 失敗したテストの原因を修正してください。' >&2;;
   esac
+  [[ "${PAYROLL_DELIVERY_TEMP:-}" != 1 ]] || return 0
   printf '[再開] 原因修正後: cd %q && bash scripts/verify-delivery.sh %s\n' "$PWD" "${MODE:---full}" >&2
 }
 trap 'rc=$?; printf "[停止] %s (終了コード %s、行 %s)\n" "$phase" "$rc" "$LINENO" >&2; resume; exit "$rc"' ERR

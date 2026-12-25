@@ -43,7 +43,7 @@ CANDIDATE="$STAGE/candidate.zip"
 unzip -tq "$CANDIDATE"
 phase='配布実ZIPの適用・全検証（1回）'
 git worktree add --detach "$CHECKOUT" "$BASE"
-unzip -p "$CANDIDATE" apply-payroll-patch.sh | bash -s -- "$CANDIDATE" "$CHECKOUT" --full
+unzip -p "$CANDIDATE" apply-payroll-patch.sh | PAYROLL_DELIVERY_TEMP=1 bash -s -- "$CANDIDATE" "$CHECKOUT" --full
 [[ "$(git -C "$CHECKOUT" write-tree)" == "$TREE" ]] || fail '実ZIP検証後treeが不一致です。'
 git -C "$CHECKOUT" diff --quiet || fail '実ZIP検証後にソースが変化しました。'
 phase='正式出力前の確認'

@@ -160,3 +160,27 @@ console.log('PASS PRA-01: independent owned originals overlap; same target, glob
  state.pauseDownload=deferred();state.downloadStarted=deferred();const pending=graph.readPeopleDisplaySnapshot(index,'index.enc',1000);await state.downloadStarted.promise;graph.readCacheEpoch++;state.pauseDownload.resolve();await assert.rejects(pending,/保存操作/);
  console.log('PASS Phase 5: employee display scope, one metadata GET, no version cache, strict detail and write epoch retained');
 }
+
+// Cold original folders and small annual inventories under the same owner.
+for(const prefix of [['payroll'],['payroll','versions','11111111-1111-4111-8111-111111111111']]){
+ const graph=new PayrollGraph('synthetic'),calls=[];
+ graph.rootId='root';graph.writeOwner={id:'lock',etag:'owner-etag',text:'owner'};
+ const month=[...prefix,'originals','2026','12'],annual=[...prefix,'statements'];
+ graph.readMetadata=async path=>{
+  calls.push(path);
+  if(path.startsWith('/me/drive/items/root:/'+month.join('/')+'?'))return {id:'month',name:'12',folder:{}};
+  if(path.startsWith('/me/drive/items/month/children?'))return {value:[]};
+  if(path==='/me/drive/items/root:/'+annual.join('/')+'/2026.enc')return {id:'year',name:'2026.enc',eTag:'v1',size:10};
+  throw Error('unexpected folder lookup');
+ };
+ assert.equal((await graph.listFolder(month,false,'strict')).length,0);
+ assert.equal(await graph.folder(month,true),'month');
+ const version=await graph.metadata(annual,'2026.enc');
+ assert.equal(version.etag,'v1');assert.equal(calls.length,3);
+ assert.equal(graph.updatePaths.get(JSON.stringify([...annual,'2026.enc'])).id,'year');
+ graph.clearEncryptedReadCache();assert.equal(graph.updatePaths.size,0);
+ graph.readMetadata=async()=>({id:'year',name:'other.enc',eTag:'v1',size:10});
+ await assert.rejects(graph.metadata(annual,'2026.enc'),/一致しません/);
+ assert.equal(graph.updatePaths.size,0);
+}
+console.log('PASS: locked month ID reuse, verified annual paths, invalidation and mismatched names');

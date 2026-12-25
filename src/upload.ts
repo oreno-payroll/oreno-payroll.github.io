@@ -118,7 +118,7 @@ function duplicateReasonLabel(reason:UploadDuplicateReason):string{
  }
 }
 function refreshDuplicateIfNeeded():void{
- if(scope.active&&entries.length&&!saving&&!employerLoading&&!employerLoadFailed&&!duplicateBaselineCurrent())void refreshEmployerChoices(false);
+ if(scope.active&&entries.length&&!saving&&!employerLoading&&!duplicateBaselineCurrent())void refreshEmployerChoices(false);
 }
 async function loadUploadDisplay(vault:PayrollVault,authorized:()=>boolean,forceFresh:boolean):Promise<EmployerEntry[]>{
  const epoch=mutationEpoch();
@@ -143,19 +143,37 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
  employerStatus.textContent=entries.length&&!saving&&!recoveryUpload()?'登録済み明細を確認しています…':'勤務先一覧を確認しています…';
  const authorized=captureOperationAuthorization();
  try{
-  const vault=allowPrompt?await cloudVault():await tryResumeCloudVault();
-  if(!scope.active)return false;
-  if(!vault){employerStatus.textContent='保管庫を開くと勤務先を選択できます。';return false;}
-  // Read the entire authenticated display coverage once per selection session.
-  // The current SPA cache satisfies this call without remote reads when complete.
-  let fresh:EmployerEntry[];
-  if(entries.length&&!saving&&!recoveryUpload()){
-   fresh=await loadUploadDisplay(vault,authorized,preserveSelection||employerLoadFailed||(allowPrompt&&employerDirectory!==undefined));
-  }else{
-   fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
-   // A file may have been chosen while initial directory loading was in flight.
-   if(entries.length&&!saving&&!recoveryUpload()&&!duplicateBaselineCurrent()){
-    fresh=await loadUploadDisplay(vault,authorized,false);
+  // Only retry silent reads. Never repeat a prompt or a save.
+  let vault:PayrollVault|null|undefined;
+  let fresh:EmployerEntry[]=[];
+  for(let attempt=0;;attempt++){
+   try{
+    vault??=allowPrompt&&attempt===0?await cloudVault():await tryResumeCloudVault();
+    if(!scope.active||!authorized())return false;
+    if(!vault&&entries.length&&!allowPrompt&&attempt<2)throw new Error('保管庫の接続を確認中です。');
+    if(!vault){employerStatus.textContent='保管庫を開くと勤務先を選択できます。';return false;}
+    const force=preserveSelection||employerLoadFailed||employerRefreshRequested||(allowPrompt&&employerDirectory!==undefined);
+    if(!entries.length||saving||recoveryUpload()||(!employerDirectory&&!force)){
+     fresh=await vault.readEmployerDirectory(!allowPrompt&&!preserveSelection);
+     if(!scope.active||!authorized())return false;
+     // Directory availability does not depend on loading every year's records.
+     if(!employerDirectory&&!saving&&!preserveSelection){
+      employerDirectory=fresh;
+      for(const entry of entries)defaultEmployer(entry);
+      if(entries.length)render();
+     }
+    }
+    if(entries.length&&!saving&&!recoveryUpload()){
+     employerStatus.textContent='登録済み明細を確認しています…';
+     fresh=await loadUploadDisplay(vault,authorized,force);
+    }
+    break;
+   }catch(error){
+    if(!scope.active||!authorized())return false;
+    if(saving||recoveryUpload()||attempt>=2||(!vault&&allowPrompt))throw error;
+    employerStatus.textContent='自動で再確認しています…';
+    await new Promise<void>(resolve=>setTimeout(resolve,attempt===0?250:900));
+    if(!scope.active||!authorized())return false;
    }
   }
   if(!scope.active||!authorized())return false;
@@ -175,7 +193,7 @@ async function refreshEmployerChoices(allowPrompt=true,preserveSelection=false):
   render();
   if(allowPrompt&&!saving&&!unchanged)notice('info','勤務先の選択が更新されました。確認して保存してください。');
   return unchanged;
- }catch(error){if(!scope.active)return false;employerLoadFailed=true;if(!saving&&!recoveryUpload()){duplicateBaseline=undefined;render();}employerStatus.textContent='勤務先・登録済み明細を確認できませんでした。もう一度読み込んでください。';if(allowPrompt&&!saving){appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
+ }catch(error){if(!scope.active)return false;employerLoadFailed=true;if(!saving&&!recoveryUpload()){duplicateBaseline=undefined;render();}employerStatus.textContent=employerDirectory&&entries.length?'登録済み明細を確認できませんでした。':'勤務先一覧を確認できませんでした。';if(!saving){if(allowPrompt)appStatus.clear();recordNotification('upload','error',noticeReason(error));}return false;}
  finally{employerLoading=false;if(scope.active)updateSaveState();}
 }
 const readResult = $<HTMLDivElement>("read-result");
@@ -888,7 +906,7 @@ function refreshEmployerOnReturn():void{
  void refreshEmployerChoices(false,true).then(()=>{if(!employerLoadFailed&&!employerRefreshRequested)employerObservedEpoch=epoch;if(epoch!==sharedNavigationEpoch())refreshEmployerOnReturn();});
 }
 scope.on(window,'focus',()=>{if(!saving&&!duplicateBaselineCurrent()&&entries.length)render();refreshEmployerOnReturn();refreshDuplicateIfNeeded();});
-scope.on(window,'online',()=>{if(employerLoadFailed&&!saving&&!employerLoading&&!uploadSaveRecoveryChecking)void refreshEmployerChoices(false,true);});
+scope.on(window,'online',()=>{if(employerLoadFailed&&!saving&&!employerLoading&&!uploadSaveRecoveryChecking)void refreshEmployerChoices(false,employerManageOpened);});
 scope.on(window,'storage',event=>{if(!saving&&(event.key===NAVIGATION_MUTATION_KEY||event.key===null)){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
 scope.on(document,'visibilitychange',()=>{if(!document.hidden&&!saving){refreshEmployerOnReturn();render();refreshDuplicateIfNeeded();}});
 reviewForm.addEventListener("input", event => {
@@ -1284,6 +1302,7 @@ saveButton.addEventListener("click", async () => {
     saving = false;
     updateSaveState();
     if(window.matchMedia("(max-width:680px) and (min-height:400px)").matches)(uploadSaveRecoveryRequired?uploadRecovery:saveStatus).scrollIntoView({block:"end"});
+    if(employerRefreshRequested&&authorized()&&!recoveryUpload())void refreshEmployerChoices(false);
     if(authorized())recordNotification('upload-saved',writeState.payrollSaved||writeState.completed?'partial':'error',writeState.uncertain?'unknown':writeState.lock==='held'||writeState.lock==='unknown'?'lock':noticeReason(error));
     appStatus.clear();
   }

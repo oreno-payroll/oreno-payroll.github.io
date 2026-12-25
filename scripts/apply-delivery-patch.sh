@@ -2,7 +2,7 @@
 # This exact entry point is embedded in the ZIP and used in its rehearsal.
 set -Eeuo pipefail
 phase='事前確認'
-trap 'rc=$?; printf "[停止] %s (終了コード %s、行 %s)\n" "$phase" "$rc" "$LINENO" >&2; if [[ "$phase" == 'ローカルビルド・基本生成物確認' || "$phase" == '全納品検証' ]]; then printf "[再開] 適用済みの差分は保持されています。原因修正後: cd %q && bash scripts/verify-delivery.sh %s\n" "$PWD" "$MODE" >&2; else printf "[再開] 原因修正後、同じZIP適用コマンドを実行してください。\n" >&2; fi; exit "$rc"' ERR
+trap 'rc=$?; printf "[停止] %s (終了コード %s、行 %s)\n" "$phase" "$rc" "$LINENO" >&2; if [[ "${PAYROLL_DELIVERY_TEMP:-}" == 1 ]]; then :; elif [[ "$phase" == 'ローカルビルド・基本生成物確認' || "$phase" == '全納品検証' ]]; then printf "[再開] 適用済みの差分は保持されています。原因修正後: cd %q && bash scripts/verify-delivery.sh %s\n" "$PWD" "$MODE" >&2; else printf "[再開] 原因修正後、同じZIP適用コマンドを実行してください。\n" >&2; fi; exit "$rc"' ERR
 fail(){ printf '[停止] %s\n' "$*" >&2; exit 1; }
 for key in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX; do
   if [[ -n "${!key:-}" ]]; then fail "Git作業場所を変更する環境変数を解除してください: $key"; fi

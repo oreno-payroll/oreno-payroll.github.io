@@ -9,7 +9,7 @@ import path from 'node:path';
 const tmp=mkdtempSync(path.join(os.tmpdir(),'payroll-delivery-test-'));
 const root=path.join(tmp,'repo'),bin=path.join(tmp,'bin'),out=path.join(tmp,'fixture.zip');
 const env={...process.env,PATH:bin+path.delimiter+process.env.PATH};
-for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_PREFIX'])delete env[key];
+for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_PREFIX','PAYROLL_DELIVERY_TEMP'])delete env[key];
 const run=(cmd,args,cwd=root,extra={})=>{
  const r=spawnSync(cmd,args,{cwd,env:{...env,...extra},encoding:'utf8',timeout:60000});
  if(r.error)throw r.error;

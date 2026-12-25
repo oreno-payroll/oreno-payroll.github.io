@@ -581,7 +581,8 @@ console.log('PASS PRA-07: mixed transport/JSON failure shares one metadata retry
    if(fallbackMode==='unsupported')return new Response(null,{status:400});
    return Response.json({value:fallbackMode==='duplicate'?[item,item]:[item],...(fallbackMode==='page'?{'@odata.nextLink':'https://example.invalid/never-follow'}:{})});
   }
-  if(path.endsWith('/root:/payroll/originals/2026/05:/children'))return Response.json({value:[original]});
+  if(path.endsWith('/root:/payroll/originals/2026/05'))return Response.json({id:'month-id',name:'05',folder:{}});
+  if(path.endsWith('/month-id/children'))return Response.json({value:[original]});
   if(path.endsWith('/payroll-id:/statements'))return Response.json({id:'statement-folder',name:'statements',folder:{}});
   if(path.endsWith('/statement-folder/children'))return Response.json({value:[item]});
   throw Error('unexpected synthetic locked inventory request');
@@ -589,7 +590,9 @@ console.log('PASS PRA-07: mixed transport/JSON failure shares one metadata retry
  graph.writeOwner={id:'lock',etag:'owner',text:'synthetic'};graph.verifyWriteOwner=async()=>{};
  assert.equal((await graph.listFolder(parts,false,'strict'))[0].id,item.id);
  assert.equal(calls.length,2,'root and complete direct annual list only');
- const before=calls.length;assert.equal((await graph.listFolder(month,false,'strict'))[0].id,original.id);assert.equal(calls.length-before,1);
+ const before=calls.length;assert.equal((await graph.listFolder(month,false,'strict'))[0].id,original.id);
+ assert.deepEqual(calls.slice(before),['/v1.0/me/drive/items/root:/payroll/originals/2026/05','/v1.0/me/drive/items/month-id/children']);
+ assert.equal(graph.folders.get(month.join('/')),'month-id');
  assert.equal(graph.updatePaths.size,1);
  const receipt=await graph.write(parts,item.name,'new-encrypted-body',{id:item.id,etag:item.eTag,size:item.size},1000);
  assert.equal(receipt?.etag,'new-etag');assert.ok(!calls.some(path=>path.endsWith('/payroll-id:/statements')),'exact list proof avoids separate folder lookup before conditional write');

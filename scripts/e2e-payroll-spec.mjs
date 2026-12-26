@@ -2352,7 +2352,7 @@ function uploadRetryFixtureScript(stripTypeScriptTypes){
  let employerRefreshes=0,initialDirectoryReads=0,baselineReads=0,lockedDirectory=[],employerManageOpened=false,savedRecords=[],baselineFailure=false,epoch="synthetic-epoch";
  const employerStatus=$('employer-status'),setReviewed=()=>{};
  let capturedDisplay;
- const fakeVault={isUnlocked:()=>true,captureUploadDisplay:()=>capturedDisplay,loadDisplayYears:async(_years,_all,force)=>{baselineReads++;if(force)employerRefreshes++;if(baselineFailure)throw Error("fixture read failure");const at=epoch;capturedDisplay={records:savedRecords,complete:true,current:()=>epoch===at};return {directory:lockedDirectory,records:savedRecords};},readEmployerDirectory:async initial=>{if(initial)initialDirectoryReads++;else employerRefreshes++;return lockedDirectory;}};
+ const fakeVault={isUnlocked:()=>true,captureUploadDisplay:()=>capturedDisplay,loadDisplayYears:async(_years,_all,force)=>{baselineReads++;if(force)employerRefreshes++;if(baselineFailure){baselineFailure=false;throw Error("fixture read failure");}const at=epoch;capturedDisplay={records:savedRecords,complete:true,current:()=>epoch===at};return {directory:lockedDirectory,records:savedRecords};},readEmployerDirectory:async initial=>{if(initial)initialDirectoryReads++;else employerRefreshes++;return lockedDirectory;}};
  const cloudVault=async()=>fakeVault,tryResumeCloudVault=async()=>fakeVault;
  const sharedNavigationEpoch=()=>epoch,mutationEpoch=()=>epoch;let employerObservedEpoch=sharedNavigationEpoch();
  const currentEmployer=(directory,role)=>directory.find(e=>e.role===role&&e.current)?.id;
@@ -2439,7 +2439,19 @@ test('first upload resolves a previously unchosen default employer in the same s
  await page.evaluate(()=>window.uploadFixture.fail());
 });
 
-test('single upload rejects a changed default employer before writing and offers refresh',async({page})=>{
+test('upload automatically recovers a transient inventory failure without a manual refresh',async({page})=>{
+ const {stripTypeScriptTypes}=await import('node:module');
+ await standaloneScreenEntry(page,'upload');
+ await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
+ await page.goto('/index.html?screen=upload');
+ await page.evaluate(()=>window.uploadFixture.setBaselineFailure(true));
+ await page.locator('#file-input').setInputFiles({name:'synthetic-retry.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 synthetic')});
+ await expect(page.locator('#save-all')).toBeEnabled();
+ await expect(page.locator('#employer-load')).toBeHidden();
+ expect(await page.evaluate(()=>[window.uploadFixture.baselineReads,window.uploadFixture.writes])).toEqual([2,0]);
+});
+
+test('single upload rejects a changed default employer before writing and automatically refreshes',async({page})=>{
  const {stripTypeScriptTypes}=await import('node:module');
  await standaloneScreenEntry(page,'upload');
  await page.route('**/upload.js*',route=>route.fulfill({contentType:'application/javascript',body:uploadRetryFixtureScript(stripTypeScriptTypes)}));
@@ -2449,9 +2461,7 @@ test('single upload rejects a changed default employer before writing and offers
  await page.evaluate(()=>window.uploadFixture.staleEmployer());
  await page.locator('#save-all').click();
  await expect(page.locator('#save-status')).toContainText('勤務先一覧が更新されました');
- await expect(page.locator('#employer-load')).toBeVisible();
- expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([0,0]);
- await page.locator('#employer-load').click();
+ await expect(page.locator('#employer-load')).toBeHidden();
  await expect.poll(()=>page.evaluate(()=>window.uploadFixture.selectedEmployer)).toBe('emp_'+'a'.repeat(32));
  expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([0,1]);
 });
@@ -2466,9 +2476,9 @@ for(const stale of [false,true])test('warm batch employer choices are validated 
  await expect(page.locator('#save-all')).toBeEnabled();
  await page.evaluate(stale=>window.uploadFixture.batchEmployers(stale),stale);
  await page.locator('#save-all').click();
- if(stale){await expect(page.locator('#save-status')).toContainText('勤務先一覧が更新されました');await expect(page.locator('#employer-load')).toBeVisible();}
+ if(stale){await expect(page.locator('#save-status')).toContainText('勤務先一覧が更新されました');await expect(page.locator('#employer-load')).toBeHidden();}
  else{await expect.poll(()=>page.evaluate(()=>window.uploadFixture.ready)).toBe(true);await page.evaluate(()=>window.uploadFixture.fail());}
- expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([stale?0:1,0]);
+ expect(await page.evaluate(()=>[window.uploadFixture.writes,window.uploadFixture.employerRefreshes])).toEqual([stale?0:1,stale?1:0]);
 });
 
 // Real editor event and updateUI; use a synthetic validated form and delay only

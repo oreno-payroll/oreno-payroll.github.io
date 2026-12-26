@@ -736,6 +736,22 @@ export class PayrollGraph {
     // A rejected complete path must not fall back through stale ancestor IDs.
     if(fresh)for(const key of this.folders.keys())if(key===cacheKey||key.startsWith(cacheKey+'/'))this.folders.delete(key);
     const pending=(async():Promise<string|null>=>{
+      // A new month often has an existing year. Resolve that year from
+      // AppFolder in one read before falling back to hierarchical creation.
+      if(create&&!fresh&&this.writeOwner&&parts[0]==='payroll'&&parts.at(-2)==='originals'&&
+         /^(19|20|21)\d{2}$/.test(parts.at(-1)??'')&&
+         (parts.length===3||parts.length===5&&parts[1]==='versions'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(parts[2]))&&
+         !this.folders.has(parts.slice(0,-1).join('/'))){
+        const root=await this.root();
+        const path=`/me/drive/items/${encodeURIComponent(root)}:/${parts.map(encodeURIComponent).join('/')}?$select=id,name,folder`;
+        try{
+          const year=await this.readMetadata<Item>(path,'原本年度フォルダーの照会');
+          if(!year.id||year.name!==parts.at(-1)||!year.folder||typeof year.folder!=='object')throw new Error('原本年度フォルダー情報が不正です。');
+          this.assertCurrent();this.folders.set(cacheKey,year.id);return year.id;
+        }catch(error){
+          if(!(error instanceof GraphError&&[400,404,405,501].includes(error.status)))throw error;
+        }
+      }
       const parent=await this.folder(parts.slice(0,-1),create,fresh);
       if(!parent)return null;
       const name=parts[parts.length-1];
@@ -816,7 +832,14 @@ export class PayrollGraph {
     this.assertCurrent();
     if(!/^[A-Za-z0-9_.-]{1,100}$/.test(name))throw new Error('ファイル名が不正です。');
     this.updatePaths.delete(JSON.stringify([...parts,name]));
-    let location=await this.readLocation(parts,name,directChild);
+    // Small locked inventories use individual live probes instead of a listing.
+    // Use the same validated annual path as readIfChanged and keep the proof
+    // only for this owner and mutation epoch. The PUT remains conditional.
+    const owner=this.writeOwner,epoch=this.readCacheEpoch;
+    const annual=!!owner&&parts[0]==='payroll'&&parts.at(-1)==='statements'&&
+      (parts.length===2||parts.length===4&&parts[1]==='versions'&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(parts[2]))&&
+      /^(19|20|21)\d{2}\.enc$/.test(name);
+    let location=await this.readLocation(parts,name,directChild||annual);
     if(!location)return null;
     const fetchItem=({parent,relative}:{parent:string;relative:string})=>this.readMetadata<Item>(`/me/drive/items/${encodeURIComponent(parent)}:/${relative}`,'暗号ファイル情報の照会');
     let item:Item;
@@ -824,7 +847,7 @@ export class PayrollGraph {
       try{item=await fetchItem(location);}
       catch(e){
         if(!location.rootRelative||!this.relativeReadRejected(e))throw e;
-        location=await this.readLocation(parts,name,directChild,false);
+        location=await this.readLocation(parts,name,directChild||annual,false);
         if(!location)return null;
         item=await fetchItem(location);
       }
@@ -832,7 +855,10 @@ export class PayrollGraph {
     if(location.rootRelative&&(item.name!==name||item.folder))throw new GraphDiagnosticError('graph-item','暗号ファイルの直接参照先が一致しません。');
     if(!item.id||!item.eTag||item.folder)throw new GraphDiagnosticError('graph-item','クラウドファイルのIDまたはETagがありません。');
     this.assertCurrent();
-    return {id:item.id,etag:item.eTag,size:item.size};
+    const version={id:item.id,etag:item.eTag,size:item.size};
+    if(annual&&location.rootRelative&&owner===this.writeOwner&&epoch===this.readCacheEpoch)
+      this.rememberUpdatePath(parts,name,version,true);
+    return version;
   }
   async read(parts: string[], name: string, limit: number, directChild=false): Promise<RemoteFile|null> {
     this.assertCurrent();
@@ -1006,10 +1032,12 @@ export class PayrollGraph {
         if(observed.length===parts.length+1&&parts.every((part,i)=>part===observed[i]))this.updatePaths.delete(name);
       }
     }
-    if(directFolder==='display'||lockedDirect){
+    // Month uploads need the exact parent ID for the following conditional
+    // creation. Resolve it once, including empty folders, then list by ID.
+    if(directFolder==='display'||(lockedDirect&&directStatements)){
       // A complete locked inventory may use the same live path as a warm
       // display. Strict fallback still resolves and validates the folder ID.
-      if(reuseChildFolderIds||parts[0]!=='payroll'||!(directStatements||lockedDirect&&directMonth))throw new Error('年度一覧の直接参照先が不正です。');
+      if(reuseChildFolderIds||parts[0]!=='payroll'||!directStatements)throw new Error('年度一覧の直接参照先が不正です。');
       const anchorDepth=lockedDirect?0:generation?2:1;
       parent=await this.folder(parts.slice(0,anchorDepth),false);
       if(!parent)return null;
@@ -1017,14 +1045,19 @@ export class PayrollGraph {
       displayEndpoint=`/me/drive/items/${encodeURIComponent(parent)}:/${relative}:/children`;
     }else if(cached)parent=cached;
     else if(parts[0]==='payroll'&&((directFolder==='strict'&&(directMonth||directStatements))||(directFolder===true&&generation&&directStatements))){
-      const anchorDepth=generation?2:1;
+      const anchorDepth=lockedDirect&&directMonth?0:generation?2:1;
       const anchor=await this.folder(parts.slice(0,anchorDepth),false,resolveStrictFolder);
       if(!anchor)return null;
       const relative=parts.slice(anchorDepth).map(encodeURIComponent).join('/');
       const path=`/me/drive/items/${encodeURIComponent(anchor)}:/${relative}?$select=id,name,folder`;
       let item:Item;
       try{item=await this.readMetadata<Item>(path,'対象フォルダーの照会');}
-      catch(error){if(error instanceof GraphError&&error.status===404)return null;throw error;}
+      catch(error){
+        if(lockedDirect&&directMonth&&error instanceof GraphError&&[400,404,405,501].includes(error.status))
+          return this.listFolder(parts,false,'strict',true);
+        if(error instanceof GraphError&&error.status===404)return null;
+        throw error;
+      }
       if(!item.id||item.name!==parts.at(-1)||!item.folder||typeof item.folder!=='object')throw new Error('対象フォルダー情報が不正です。');
       this.assertCurrent();parent=item.id;
       // Strict inventory used the ordinary folder-ID cache before this fast path.
